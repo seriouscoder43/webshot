@@ -15,7 +15,7 @@
 namespace ws {
 namespace us = userver;
 using namespace text::literals;
-using namespace std::chrono_literals;
+using namespace ws::chrono_literals;
 
 namespace {
 
@@ -34,6 +34,7 @@ Config::Config(
       url_bytes_max_(usize{config["url_bytes_max"].As<size_t>()}),
       allowlist_only_(config["allowlist_only"].As<bool>()),
       https_only_(config["https_only"].As<bool>()),
+      crawler_assert_url_is_text_page_(config["crawler_assert_url_is_text_page"].As<bool>()),
       state_dir_(config["state_dir"].As<std::string>()), s3_mode_([&config]() {
           auto mode = config["s3_mode"].As<std::string>();
           if (mode == "local")
@@ -46,7 +47,7 @@ Config::Config(
       s3_endpoint_url_(ConfigText(config, "s3_endpoint")),
       s3_region_name_(ConfigText(config, "s3_region")),
       public_base_url_(ConfigText(config, "public_base_url")),
-      s3_timeout_duration_(config["s3_timeout_ms"].As<int>() * 1ms)
+      s3_timeout_duration_(config["s3_timeout_ms"].As<int>() * 1_ms)
 {
     Invariant(!state_dir_.empty(), "state_dir must not be empty"_t);
 }
@@ -69,6 +70,9 @@ properties:
   https_only:
     type: boolean
     description: Whether crawler egress is restricted to HTTPS and WSS URLs
+  crawler_assert_url_is_text_page:
+    type: boolean
+    description: Whether the crawler rejects non-UTF-8 main document bodies
   state_dir:
     type: string
     description: Runner-owned state directory for this webshotd instance
