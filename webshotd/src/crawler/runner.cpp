@@ -57,6 +57,7 @@
 #include <userver/utils/boost_uuid4.hpp>
 #include <userver/utils/datetime.hpp>
 #include <userver/utils/resources.hpp>
+#include <userver/utils/text_light.hpp>
 namespace chrono = ws::chrono;
 using namespace ws::chrono_literals;
 using namespace text::literals;
@@ -583,8 +584,6 @@ public:
         const std::string &fallback_body
     ) const
     {
-        if (!fallback_body.empty())
-            return RetainBody(fallback_body, budget);
         std::optional<String> body_request_id;
         {
             auto state = data_.Lock();
@@ -596,7 +595,11 @@ public:
         if (!body_request_id)
             return RetainBody(fallback_body, budget);
 
-        dto::NetworkGetResponseBodyParams params;
+        if (!fallback_body.empty()) {
+            return RetainBody(fallback_body, budget);
+        }
+
+        dto::NetworkGetResponseBodyParams params{};
         params.requestId = body_request_id->ToBytes();
         auto body = cdp_session.Send<dto::NetworkGetResponseBodyResult>(
             "Network.getResponseBody"_t, params
@@ -643,7 +646,7 @@ public:
                 continue;
             }
 
-            dto::NetworkGetResponseBodyParams params;
+            dto::NetworkGetResponseBodyParams params{};
             params.requestId = request_id.ToBytes();
             const auto body_value = cdp_session.Send<dto::NetworkGetResponseBodyResult>(
                 "Network.getResponseBody"_t, params
@@ -698,6 +701,14 @@ public:
         exchange.resources = std::move(resources);
         exchange.title = std::move(title);
         return exchange;
+    }
+
+    [[nodiscard]] bool IsCurrentMainDocumentRequestId(std::string_view request_id) const
+    {
+        auto state = data_.Lock();
+        return (state->main_request_id && state->main_request_id->View() == request_id) ||
+               (state->main_response_request_id &&
+                state->main_response_request_id->View() == request_id);
     }
 
 private:
@@ -1356,6 +1367,10 @@ private:
         browser_->MarkPhase("enable_fetch");
         dto::FetchEnableParams fetch_params;
         fetch_params.handleAuthRequests = true;
+        fetch_params.patterns = {
+            dto::FetchRequestPattern{.requestStage = "Request"},
+            dto::FetchRequestPattern{.requestStage = "Response"},
+        };
         TRY(SendSessionVoid("Fetch.enable"_t, fetch_params));
 
         browser_->MarkPhase("disable_cache");
@@ -1628,7 +1643,31 @@ private:
         }
 
         if (decision->allowed) {
-            dto::FetchContinueRequestParams params;
+            if (config_.CrawlerAssertUrlIsTextPage() && paused->responseStatusCode &&
+                paused->networkId &&
+                GetPageTracker().IsCurrentMainDocumentRequestId(*paused->networkId)) {
+                i64 status_code{*paused->responseStatusCode};
+                if ((paused->request.method != "HEAD") &&
+                    (status_code < 100_i64 || status_code >= 200_i64) && status_code != 204_i64 &&
+                    status_code != 304_i64) {
+                    dto::NetworkGetResponseBodyParams params{};
+                    params.requestId = paused->requestId;
+                    auto body = GrabValueOf(
+                        GetSession().Send<dto::NetworkGetResponseBodyResult>(
+                            "Fetch.getResponseBody"_t, params
+                        )
+                    );
+                    auto decoded_body =
+                        body.base64Encoded ? GrabValueOf(ws::crypto::Base64Decode(body.body, false))
+                                           : body.body;
+                    if (!us::utils::text::IsUtf8(decoded_body)) {
+                        GetPageTracker().Fail("main document body is not valid UTF-8"_t);
+                        return;
+                    }
+                }
+            }
+
+            dto::FetchContinueRequestParams params{};
             params.requestId = paused->requestId;
             auto continued = GetSession().SendVoid("Fetch.continueRequest"_t, params);
             if (!continued)
