@@ -19,6 +19,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type Secrets struct {
@@ -51,6 +54,7 @@ func (p *credentialProvider) set(v aws.Credentials) {
 }
 
 type Client struct {
+	tracer   trace.Tracer
 	api      *s3.Client
 	bucket   string
 	timeout  time.Duration
@@ -59,7 +63,7 @@ type Client struct {
 	config   config.Config
 }
 
-func New(ctx context.Context, c config.Config) (*Client, error) {
+func New(ctx context.Context, c config.Config, tracer trace.Tracer) (*Client, error) {
 	b, err := os.ReadFile(c.SecdistPath)
 	if err != nil {
 		return nil, fmt.Errorf("read credentials: %w", err)
@@ -89,6 +93,7 @@ func New(ctx context.Context, c config.Config) (*Client, error) {
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 	}
 	client := &Client{
+		tracer:  tracer,
 		bucket:  c.S3Bucket,
 		timeout: time.Duration(c.S3TimeoutMS) * time.Millisecond,
 		config:  c,
@@ -126,7 +131,14 @@ func New(ctx context.Context, c config.Config) (*Client, error) {
 	return client, nil
 }
 
-func (c *Client) refresh(ctx context.Context) error {
+func (c *Client) refresh(ctx context.Context) (err error) {
+	ctx, span := c.tracer.Start(ctx, "sts.AssumeRole", trace.WithSpanKind(trace.SpanKindClient))
+	defer func() {
+		if err != nil {
+			slog.ErrorContext(ctx, "STS refresh failed", "error", err)
+		}
+		telemetry.End(span, err)
+	}()
 	policy := fmt.Sprintf(
 		`{"Version":"2012-10-17","Statement":{"Sid":"access",`+
 			`"Effect":"Allow","Principal":"*",`+
@@ -194,12 +206,6 @@ func (c *Client) RefreshLoop(ctx context.Context) {
 		for {
 			if err := c.refresh(ctx); err == nil {
 				break
-			} else {
-				slog.Error(
-					"STS refresh failed",
-					"error",
-					err,
-				)
 			}
 
 			retry := time.NewTimer(time.Duration(c.config.STSRefreshRetrySec) * time.Second)
@@ -218,10 +224,19 @@ func (c *Client) Put(
 	ctx context.Context,
 	id uuid.UUID,
 	data []byte,
-) error {
+) (err error) {
+	ctx, span := c.tracer.Start(
+		ctx,
+		"s3.PutObject",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("rpc.system", "aws-api")),
+	)
+	defer func() {
+		telemetry.End(span, err)
+	}()
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	_, err := c.api.PutObject(
+	_, err = c.api.PutObject(
 		ctx,
 		&s3.PutObjectInput{
 			Bucket:      &c.bucket,
@@ -234,10 +249,19 @@ func (c *Client) Put(
 	return err
 }
 
-func (c *Client) Delete(ctx context.Context, id uuid.UUID) error {
+func (c *Client) Delete(ctx context.Context, id uuid.UUID) (err error) {
+	ctx, span := c.tracer.Start(
+		ctx,
+		"s3.DeleteObject",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("rpc.system", "aws-api")),
+	)
+	defer func() {
+		telemetry.End(span, err)
+	}()
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	_, err := c.api.DeleteObject(
+	_, err = c.api.DeleteObject(
 		ctx,
 		&s3.DeleteObjectInput{
 			Bucket: &c.bucket,

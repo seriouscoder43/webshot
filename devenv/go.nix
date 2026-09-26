@@ -34,7 +34,7 @@
       in
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"];
     };
-    vendorHash = "sha256-o7HLKraqbbm57ewn61/K+IW/3brA8o81RiI//kMpaj4=";
+    vendorHash = "sha256-xXh0xHrwKyJQY9pbWBtaHrrygsphz9z29dyvi2K3azM=";
     subPackages = ["cmd/webshotd" "cmd/webshot-runtime" "cmd/webshot-browser-helper"];
     env.CGO_ENABLED = "0";
     tags = ["netgo" "osusergo"];

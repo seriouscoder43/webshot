@@ -18,6 +18,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/store"
 	sql "github.com/seriouscoder43/webshot/sql"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 var postgresDSN string
@@ -196,7 +197,7 @@ func database(t *testing.T) (*store.Store, config.Config) {
 		}
 	}
 
-	db, err := store.Open(ctx, c)
+	db, err := store.Open(ctx, c, noop.NewTracerProvider().Tracer("test"))
 	if err != nil {
 		t.Fatal(err)
 	}

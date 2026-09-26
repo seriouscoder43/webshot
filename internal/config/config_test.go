@@ -48,6 +48,12 @@ crawler_size_limit_mib = 8
 			valid + "crawler_net_idle_wait_sec = -1\n",
 			false,
 		},
+		{"tracing", valid + "tracing_enabled = true\ntracing_endpoint = \"https://collector:4318/v1/traces\"\ntracing_sample_ratio = 0.5\n", true},
+		{"tracing URL", valid + "tracing_endpoint = \"collector:4318\"\n", false},
+		{"tracing path", valid + "tracing_endpoint = \"https://collector:4318\"\n", false},
+		{"tracing credentials", valid + "tracing_endpoint = \"https://user:secret@collector/v1/traces\"\n", false},
+		{"tracing ratio", valid + "tracing_sample_ratio = 1.1\n", false},
+		{"tracing NaN", valid + "tracing_sample_ratio = nan\n", false},
 	} {
 		t.Run(
 			tc.name,

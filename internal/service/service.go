@@ -15,6 +15,9 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var ErrSizeLimit = errors.New("capture exceeded archive size limit")
@@ -35,6 +38,7 @@ type Objects interface {
 }
 
 type Service struct {
+	tracer    trace.Tracer
 	Config    config.Config
 	DB        *store.Store
 	Objects   Objects
@@ -58,9 +62,11 @@ func New(
 	db *store.Store,
 	objects Objects,
 	crawler Crawler,
+	tracer trace.Tracer,
 ) *Service {
 	ctx, cancel := context.WithCancel(parent)
 	s := &Service{
+		tracer:   tracer,
 		Config:   c,
 		DB:       db,
 		Objects:  objects,
@@ -121,9 +127,10 @@ func (s *Service) Stop() {
 	s.wg.Wait()
 }
 
-func (s *Service) Error(subsystem, op string, err error) {
+func (s *Service) Error(ctx context.Context, subsystem, op string, err error) {
 	s.errors.WithLabelValues(subsystem, op).Inc()
-	slog.Error(
+	slog.ErrorContext(
+		ctx,
 		"operation failed",
 		"subsystem",
 		subsystem,
@@ -153,21 +160,28 @@ func (s *Service) Create(ctx context.Context, l link.Link) (*store.Job, error) {
 	if created {
 		s.jobs.Inc()
 		s.wg.Go(func() {
-			s.run(j.ID, l)
+			s.run(telemetry.Continue(s.ctx, ctx), j.ID, l)
 		})
 	}
 
 	return j, nil
 }
 
-func (s *Service) run(id uuid.UUID, l link.Link) {
+func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
+	ctx, span := s.tracer.Start(
+		ctx,
+		"capture.job",
+		trace.WithAttributes(attribute.String("webshot.job.id", id.String())),
+	)
+	defer span.End()
 	started := time.Now()
 	var result *store.Capture
 	var runErr error
 	category := "crawler_failed"
 	defer func() {
 		if v := recover(); v != nil {
-			slog.Error(
+			slog.ErrorContext(
+				ctx,
 				"capture panic",
 				"panic",
 				v,
@@ -176,7 +190,7 @@ func (s *Service) run(id uuid.UUID, l link.Link) {
 			category = "internal_server_error"
 		}
 		// An expired browser deadline must not suppress the terminal database update.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(telemetry.Continue(context.Background(), ctx), 5*time.Second)
 		defer cancel()
 		outcome := "succeeded"
 		message := ""
@@ -185,12 +199,15 @@ func (s *Service) run(id uuid.UUID, l link.Link) {
 			outcome = "failed"
 			message = runErr.Error()
 			s.Error(
+				ctx,
 				"crawler",
 				"run",
 				runErr,
 			)
 		}
 
+		telemetry.Fail(span, runErr)
+		span.SetAttributes(attribute.String("webshot.job.outcome", outcome))
 		if err := s.DB.Finish(
 			ctx,
 			id,
@@ -199,10 +216,13 @@ func (s *Service) run(id uuid.UUID, l link.Link) {
 			message,
 		); err != nil {
 			s.Error(
+				ctx,
 				"db",
 				"shared_state_write",
 				err,
 			)
+			telemetry.Fail(span, err)
+			span.SetAttributes(attribute.Bool("webshot.job.finalization_failed", true))
 
 			return
 		}
@@ -213,7 +233,7 @@ func (s *Service) run(id uuid.UUID, l link.Link) {
 		)
 	}()
 	ctx, cancel := context.WithTimeout(
-		s.ctx,
+		ctx,
 		time.Duration(s.Config.CrawlTimeoutSec+s.Config.CrawlOverheadSec)*time.Second,
 	)
 	defer cancel()
@@ -221,6 +241,7 @@ func (s *Service) run(id uuid.UUID, l link.Link) {
 		return
 	}
 
+	_, queueSpan := s.tracer.Start(ctx, "capture.wait")
 	select {
 	case s.slots <- struct{}{}:
 		defer func() {
@@ -228,8 +249,10 @@ func (s *Service) run(id uuid.UUID, l link.Link) {
 		}()
 	case <-ctx.Done():
 		runErr = ctx.Err()
+		telemetry.End(queueSpan, runErr)
 		return
 	}
+	queueSpan.End()
 
 	var reason string
 	reason, runErr = s.DB.Policy(
@@ -248,7 +271,13 @@ func (s *Service) run(id uuid.UUID, l link.Link) {
 	}
 
 	var a archive.Result
-	a, runErr = s.Crawler.Capture(ctx, l)
+	a, runErr = func() (result archive.Result, err error) {
+		crawlCtx, crawlSpan := s.tracer.Start(ctx, "capture.browser")
+		defer func() {
+			telemetry.End(crawlSpan, err)
+		}()
+		return s.Crawler.Capture(crawlCtx, l)
+	}()
 	if runErr != nil {
 		if errors.Is(runErr, ErrSizeLimit) {
 			category = "size_limit"
@@ -312,10 +341,11 @@ func (s *Service) run(id uuid.UUID, l link.Link) {
 	}
 
 	if runErr != nil {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanup, cancel := context.WithTimeout(telemetry.Continue(context.Background(), ctx), 5*time.Second)
 		defer cancel()
 		if err := s.Objects.Delete(cleanup, id); err != nil {
 			s.Error(
+				ctx,
 				"s3",
 				"delete_object",
 				err,
@@ -339,15 +369,20 @@ func (s *Service) Deny(ctx context.Context, prefix string) error {
 		return err
 	}
 
+	parent := telemetry.Continue(s.ctx, ctx)
 	s.wg.Go(
 		func() {
+			ctx, span := s.tracer.Start(parent, "capture.purge")
+			defer span.End()
 			ctx, cancel := context.WithTimeout(
-				s.ctx,
+				ctx,
 				time.Duration(s.Config.PurgeTimeoutSec)*time.Second,
 			)
 			defer cancel()
 			if err := s.purge(ctx, prefix); err != nil {
+				telemetry.Fail(span, err)
 				s.Error(
+					ctx,
 					"s3",
 					"purge",
 					err,
@@ -397,14 +432,17 @@ func (s *Service) cleanup() {
 		case <-s.ctx.Done():
 			return
 		case <-t.C:
-			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+			ctx, span := s.tracer.Start(s.ctx, "capture.cleanup")
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := s.DB.CleanupJobs(
 				ctx,
 				time.Now().Add(-time.Duration(s.Config.JobRetentionSec)*time.Second),
 			)
 			cancel()
+			telemetry.End(span, err)
 			if err != nil {
 				s.Error(
+					ctx,
 					"db",
 					"shared_state_write",
 					err,

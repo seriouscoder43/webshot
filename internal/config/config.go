@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +14,10 @@ import (
 )
 
 type Config struct {
+	TracingEnabled     bool    `toml:"tracing_enabled"`
+	TracingEndpoint    string  `toml:"tracing_endpoint"`
+	TracingSampleRatio float64 `toml:"tracing_sample_ratio"`
+
 	CgroupRoot                string `toml:"cgroup_root"`
 	Listen                    string `toml:"listen"`
 	AdminListen               string `toml:"admin_listen"`
@@ -75,6 +80,8 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{
+		TracingEndpoint:           "http://127.0.0.1:4318/v1/traces",
+		TracingSampleRatio:        1,
 		Listen:                    "127.0.0.1:8080",
 		AdminListen:               "127.0.0.1:8081",
 		StateDir:                  "/tmp/webshot/dev/webshotd",
@@ -138,7 +145,24 @@ func Load(path string) (Config, error) {
 	return c, c.Validate()
 }
 
+func (c Config) ValidateTracing() error {
+	if math.IsNaN(c.TracingSampleRatio) || c.TracingSampleRatio < 0 || c.TracingSampleRatio > 1 {
+		return fmt.Errorf("tracing_sample_ratio must be between 0 and 1")
+	}
+	u, err := url.Parse(c.TracingEndpoint)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path == "" {
+		return fmt.Errorf("tracing_endpoint must be an HTTP(S) URL with a path and without credentials, query or fragment")
+	}
+
+	return nil
+}
+
 func (c Config) Validate() error {
+	if err := c.ValidateTracing(); err != nil {
+		return err
+	}
+
 	for name, value := range map[string]int64{
 		"url_bytes_max":                        int64(c.URLBytesMax),
 		"captures_page_max":                    int64(c.CapturesPageMax),

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/seriouscoder43/webshot/internal/config"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestSTSCredentialsAndFailedRefresh(t *testing.T) {
@@ -76,7 +77,7 @@ func TestSTSCredentialsAndFailedRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client, err := New(t.Context(), c)
+	client, err := New(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
 	if err != nil {
 		t.Fatal(err)
 	}

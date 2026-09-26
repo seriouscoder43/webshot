@@ -11,6 +11,8 @@ import (
 
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/daemon"
+	"github.com/seriouscoder43/webshot/internal/telemetry"
+	"go.opentelemetry.io/otel"
 )
 
 func main() {
@@ -20,7 +22,10 @@ func main() {
 		"TOML configuration file",
 	)
 	flag.Parse()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	slog.SetDefault(slog.New(telemetry.LogHandler{Handler: slog.NewJSONHandler(os.Stderr, nil)}))
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		slog.Error("tracing error", "error", err)
+	}))
 	c, err := config.Load(*path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

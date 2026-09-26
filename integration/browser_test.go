@@ -20,6 +20,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/crawler"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/service"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 var browserConfig = flag.String(
@@ -318,6 +319,7 @@ func TestBrowserCaptures(t *testing.T) {
 				}
 
 				r := crawler.Runner{
+					Tracer: noop.NewTracerProvider().Tracer("test"),
 					Config: c,
 					Policy: db,
 				}

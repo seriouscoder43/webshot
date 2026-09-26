@@ -18,12 +18,18 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"github.com/felixge/httpsnoop"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/seriouscoder43/webshot/internal/api"
 	"github.com/seriouscoder43/webshot/internal/api/common"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -55,8 +61,10 @@ func fail(
 	)
 }
 
-func (s *Service) internalError(w http.ResponseWriter, err error) {
+func (s *Service) internalError(ctx context.Context, w http.ResponseWriter, err error) {
+	telemetry.Fail(trace.SpanFromContext(ctx), err)
 	s.Error(
+		ctx,
 		"http",
 		"request",
 		err,
@@ -232,13 +240,13 @@ func (s *Service) Handlers() (http.Handler, http.Handler) {
 		"GET /health/ready",
 		func(w http.ResponseWriter, r *http.Request) {
 			if err := s.DB.Capture.Ping(r.Context()); err != nil {
-				s.internalError(w, err)
+				s.internalError(r.Context(), w, err)
 
 				return
 			}
 
 			if err := s.DB.Shared.Ping(r.Context()); err != nil {
-				s.internalError(w, err)
+				s.internalError(r.Context(), w, err)
 
 				return
 			}
@@ -341,53 +349,93 @@ func docs(kind string) http.HandlerFunc {
 	}
 }
 
-func (s *Service) middleware(next http.Handler) http.Handler {
+func (s *Service) middleware(next *http.ServeMux) http.Handler {
 	slots := make(chan struct{}, s.Config.MaxRequests)
 
 	return http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
+			_, pattern := next.Handler(r)
+			route := pattern
+			if _, path, ok := strings.Cut(pattern, " "); ok {
+				route = path
+			}
+			name := r.Method
+			if route != "" {
+				name += " " + route
+			}
+			ctx := (propagation.TraceContext{}).Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+			ctx, span := s.tracer.Start(
+				ctx,
+				name,
+				trace.WithSpanKind(trace.SpanKindServer),
+				trace.WithAttributes(
+					attribute.String("http.request.method", r.Method),
+					attribute.String("http.route", route),
+				),
+			)
+			defer span.End()
+			r = r.WithContext(ctx)
+			metrics := httpsnoop.Metrics{Code: http.StatusOK}
 			defer func() {
-				if v := recover(); v != nil {
-					slog.Error(
-						"HTTP panic",
-						"panic",
-						v,
-					)
+				span.SetAttributes(attribute.Int("http.response.status_code", metrics.Code))
+				if metrics.Code >= 500 {
+					span.SetStatus(codes.Error, "HTTP server error")
+				}
+				slog.InfoContext(
+					ctx,
+					"HTTP request",
+					"method", r.Method,
+					"route", route,
+					"status", metrics.Code,
+					"duration_ms", metrics.Duration.Milliseconds(),
+				)
+			}()
+			metrics.CaptureMetrics(w, func(w http.ResponseWriter) {
+				defer func() {
+					if v := recover(); v != nil {
+						span.SetStatus(codes.Error, "HTTP panic")
+						slog.ErrorContext(
+							ctx,
+							"HTTP panic",
+							"panic",
+							v,
+						)
+						fail(
+							w,
+							500,
+							"internal server error",
+						)
+					}
+				}()
+
+				select {
+				case slots <- struct{}{}:
+					defer func() {
+						<-slots
+					}()
+				default:
 					fail(
 						w,
-						500,
-						"internal server error",
+						429,
+						"too many requests",
 					)
+					return
 				}
-			}()
 
-			select {
-			case slots <- struct{}{}:
-				defer func() {
-					<-slots
-				}()
-			default:
-				fail(
-					w,
-					429,
-					"too many requests",
-				)
-				return
-			}
+				timeout := 10 * time.Second
+				if r.URL.Path == "/v1/capture" {
+					timeout = time.Minute
+				} else if strings.HasPrefix(r.URL.Path, "/v1/capture/jobs/") {
+					timeout = 5 * time.Second
+				} else if strings.HasPrefix(r.URL.Path, "/v1/allowlist/") ||
+					r.URL.Path == "/v1/denylist/check" {
+					timeout = 2 * time.Second
+				}
 
-			timeout := 10 * time.Second
-			if r.URL.Path == "/v1/capture" {
-				timeout = time.Minute
-			} else if strings.HasPrefix(r.URL.Path, "/v1/capture/jobs/") {
-				timeout = 5 * time.Second
-			} else if strings.HasPrefix(r.URL.Path, "/v1/allowlist/") ||
-				r.URL.Path == "/v1/denylist/check" {
-				timeout = 2 * time.Second
-			}
-
-			ctx, cancel := context.WithTimeout(r.Context(), timeout)
-			defer cancel()
-			next.ServeHTTP(w, r.WithContext(ctx))
+				ctx, cancel := context.WithTimeout(r.Context(), timeout)
+				defer cancel()
+				next.ServeHTTP(w, r.WithContext(ctx))
+			})
 		},
 	)
 }
@@ -404,7 +452,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		s.Config.AllowlistOnly,
 	)
 	if err != nil {
-		s.internalError(w, err)
+		s.internalError(r.Context(), w, err)
 
 		return
 	}
@@ -421,7 +469,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 
 	j, err := s.Create(r.Context(), l)
 	if err != nil {
-		s.internalError(w, err)
+		s.internalError(r.Context(), w, err)
 
 		return
 	}
@@ -450,7 +498,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		s.Config.CapturesPageMax,
 	)
 	if err != nil {
-		s.pageError(w, err)
+		s.pageError(r.Context(), w, err)
 
 		return
 	}
@@ -496,7 +544,7 @@ func (s *Service) listPrefix(w http.ResponseWriter, r *http.Request) {
 		s.Config.CapturesPerLinkMax,
 	)
 	if err != nil {
-		s.pageError(w, err)
+		s.pageError(r.Context(), w, err)
 
 		return
 	}
@@ -525,7 +573,7 @@ func (s *Service) listPrefix(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-func (s *Service) pageError(w http.ResponseWriter, err error) {
+func (s *Service) pageError(ctx context.Context, w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrCursor) {
 		fail(
 			w,
@@ -533,7 +581,7 @@ func (s *Service) pageError(w http.ResponseWriter, err error) {
 			"page_token: invalid page_token",
 		)
 	} else {
-		s.internalError(w, err)
+		s.internalError(ctx, w, err)
 	}
 }
 
@@ -545,7 +593,7 @@ func (s *Service) job(w http.ResponseWriter, r *http.Request) {
 
 	j, err := s.DB.Job(r.Context(), id)
 	if err != nil {
-		s.internalError(w, err)
+		s.internalError(r.Context(), w, err)
 
 		return
 	}
@@ -575,7 +623,7 @@ func (s *Service) capture(w http.ResponseWriter, r *http.Request) {
 
 	c, err := s.DB.ByID(r.Context(), id)
 	if err != nil {
-		s.internalError(w, err)
+		s.internalError(r.Context(), w, err)
 
 		return
 	}
@@ -596,7 +644,7 @@ func (s *Service) capture(w http.ResponseWriter, r *http.Request) {
 		id,
 	)
 	if err != nil {
-		s.internalError(w, err)
+		s.internalError(r.Context(), w, err)
 
 		return
 	}
@@ -699,7 +747,7 @@ func (s *Service) policy(action string) http.HandlerFunc {
 		}
 
 		if err != nil {
-			s.internalError(w, err)
+			s.internalError(r.Context(), w, err)
 
 			return
 		}

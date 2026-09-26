@@ -20,6 +20,9 @@
       browser_helper = "${pkg}/bin/webshot-browser-helper";
       browser_closure_file = "${pkg}/share/webshot/browser-closure";
       browser_fontconfig = "${pkg}/share/webshot/fonts.conf";
+      tracing_enabled = cfg.tracing.enable;
+      tracing_endpoint = cfg.tracing.endpoint;
+      tracing_sample_ratio = cfg.tracing.sampleRatio;
     }
     // lib.optionalAttrs (cfg.pgMode == "local") {
       pg_capture_meta_db_dsn = "postgresql://postgres@127.0.0.1:5432/webshot_capture_meta_db";
@@ -64,6 +67,20 @@
 in {
   options.services.webshot = {
     enable = lib.mkEnableOption "webshot";
+
+    tracing = {
+      enable = lib.mkEnableOption "OTLP/HTTP tracing";
+      endpoint = lib.mkOption {
+        type = lib.types.str;
+        default = "http://127.0.0.1:4318/v1/traces";
+        description = "Full HTTP(S) collector URL, including the traces path.";
+      };
+      sampleRatio = lib.mkOption {
+        type = lib.types.numbers.between 0.0 1.0;
+        default = 1.0;
+        description = "Sampling probability for root traces; parent decisions are preserved.";
+      };
+    };
 
     # PostgreSQL data ownership requires a stable numeric user across restarts.
     user = lib.mkOption {

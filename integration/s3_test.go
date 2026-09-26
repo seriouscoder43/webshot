@@ -16,6 +16,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/testsupport"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestBrowserS3FaultRecovery(t *testing.T) {
@@ -28,7 +29,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 	c.CaptureDSN, c.SharedDSN = isolated.CaptureDSN, isolated.SharedDSN
 	c.LinkRatelimitSec = 60
 	c.S3Bucket = "ws-" + uuid.New().String()
-	objects, e := storage.New(t.Context(), c)
+	objects, e := storage.New(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -60,7 +61,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 	u.Host = gate.Address()
 	c.S3Endpoint = u.String()
 	c.S3TimeoutMS = 250
-	faulted, e := storage.New(t.Context(), c)
+	faulted, e := storage.New(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -80,6 +81,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 		db,
 		faulted,
 		crawl,
+		noop.NewTracerProvider().Tracer("test"),
 	)
 	t.Cleanup(s.Stop)
 	pub, adm := s.Handlers()

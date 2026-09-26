@@ -19,6 +19,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/telemetry"
 )
 
 type Ready struct {
@@ -35,13 +36,30 @@ func Run(ctx context.Context, c config.Config) error {
 		return err
 	}
 
-	db, err := store.Open(ctx, c)
+	provider, err := telemetry.New(ctx, c)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := provider.Shutdown(shutdown); err != nil {
+			slog.Error("flush tracing", "error", err)
+		}
+	}()
+	tracer := provider.Tracer("github.com/seriouscoder43/webshot")
+	slog.Info(
+		"tracing configured",
+		"enabled", c.TracingEnabled,
+		"sample_ratio", c.TracingSampleRatio,
+	)
+	db, err := store.Open(ctx, c, tracer)
 	if err != nil {
 		return err
 	}
 
 	defer db.Close()
-	objects, err := storage.New(ctx, c)
+	objects, err := storage.New(ctx, c, tracer)
 	if err != nil {
 		return err
 	}
@@ -56,7 +74,9 @@ func Run(ctx context.Context, c config.Config) error {
 		&crawler.Runner{
 			Config: c,
 			Policy: db,
+			Tracer: tracer,
 		},
+		tracer,
 	)
 	defer svc.Stop()
 	refreshDone := make(chan struct{})

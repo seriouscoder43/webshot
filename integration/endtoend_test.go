@@ -19,6 +19,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/daemon"
 	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestBrowserEndToEndReplay(t *testing.T) {
@@ -57,7 +58,7 @@ func TestBrowserEndToEndReplay(t *testing.T) {
 	c.AdminListen = "127.0.0.1:0"
 	c.S3Bucket = "ws-" + uuid.New().String()
 	c.PublicBaseURL = c.S3Endpoint + "/" + c.S3Bucket
-	objects, err := storage.New(t.Context(), c)
+	objects, err := storage.New(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
 	if err != nil {
 		t.Fatal(err)
 	}

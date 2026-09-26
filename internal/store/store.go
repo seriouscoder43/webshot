@@ -13,6 +13,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 	sql "github.com/seriouscoder43/webshot/sql"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type Capture struct {
@@ -51,13 +52,14 @@ type Store struct {
 	Capture, Shared *pgxpool.Pool
 }
 
-func Open(ctx context.Context, c config.Config) (*Store, error) {
-	open := func(dsn string) (*pgxpool.Pool, error) {
+func Open(ctx context.Context, c config.Config, tracer trace.Tracer) (*Store, error) {
+	open := func(dsn, database string) (*pgxpool.Pool, error) {
 		cfg, err := pgxpool.ParseConfig(dsn)
 		if err != nil {
 			return nil, err
 		}
 
+		cfg.ConnConfig.Tracer = newQueryTracer(tracer, database)
 		cfg.MaxConns = c.PGMaxConnections
 		cfg.MinConns = 1
 		cfg.ConnConfig.ConnectTimeout = 5 * time.Second
@@ -87,12 +89,12 @@ func Open(ctx context.Context, c config.Config) (*Store, error) {
 
 		return pool, nil
 	}
-	a, err := open(c.CaptureDSN)
+	a, err := open(c.CaptureDSN, "capture_meta_db")
 	if err != nil {
 		return nil, fmt.Errorf("capture database: %w", err)
 	}
 
-	b, err := open(c.SharedDSN)
+	b, err := open(c.SharedDSN, "shared_state_db")
 	if err != nil {
 		a.Close()
 

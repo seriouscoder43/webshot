@@ -26,9 +26,12 @@ import (
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/sandbox"
 	"github.com/seriouscoder43/webshot/internal/service"
+	"github.com/seriouscoder43/webshot/internal/telemetry"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type Runner struct {
+	Tracer trace.Tracer
 	Config config.Config
 	Policy Policy
 }
@@ -92,7 +95,11 @@ func copyTrust(source, destination string) error {
 	)
 }
 
-func (r *Runner) attempt(parent context.Context, seed string) (archive.Result, error) {
+func (r *Runner) attempt(parent context.Context, seed string) (result archive.Result, err error) {
+	parent, span := r.Tracer.Start(parent, "browser.attempt")
+	defer func() {
+		telemetry.End(span, err)
+	}()
 	c := r.Config
 	ctx, cancel := context.WithTimeout(
 		parent,
@@ -139,11 +146,13 @@ func (r *Runner) attempt(parent context.Context, seed string) (archive.Result, e
 	}
 
 	defer p.Close()
+	startCtx, startSpan := r.Tracer.Start(ctx, "browser.start")
 	browser, err := sandbox.Start(
-		ctx,
+		startCtx,
 		c,
 		dir,
 	)
+	telemetry.End(startSpan, err)
 	if err != nil {
 		return archive.Result{}, fmt.Errorf("browser start: %w", err)
 	}
@@ -181,11 +190,13 @@ func (r *Runner) attempt(parent context.Context, seed string) (archive.Result, e
 	}
 
 	logs, _ := os.ReadFile(filepath.Join(dir, "browser.log"))
-	result, err := archive.Build(
+	_, archiveSpan := r.Tracer.Start(ctx, "archive.build")
+	result, err = archive.Build(
 		exchange,
 		"seed_url="+seed+"\nfinal_url="+exchange.Main.URL+"\n",
 		string(logs),
 	)
+	telemetry.End(archiveSpan, err)
 	if err != nil {
 		return result, err
 	}
@@ -265,8 +276,12 @@ func (r *Runner) collect(
 	client *cdpClient,
 	p *proxy,
 	seed, runID string,
-) (archive.Exchange, error) {
-	out := archive.Exchange{
+) (out archive.Exchange, err error) {
+	ctx, span := r.Tracer.Start(ctx, "browser.collect")
+	defer func() {
+		telemetry.End(span, err)
+	}()
+	out = archive.Exchange{
 		SeedURL: seed,
 		PageID:  uuid.New().String(),
 	}

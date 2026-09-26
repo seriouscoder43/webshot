@@ -23,6 +23,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/store"
 	"github.com/seriouscoder43/webshot/internal/testsupport"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 type captureFunc func(context.Context, link.Link) (archive.Result, error)
@@ -97,6 +98,7 @@ func newFixture(t *testing.T, crawl captureFunc) *fixture {
 		db,
 		obj,
 		crawl,
+		noop.NewTracerProvider().Tracer("test"),
 	)
 	t.Cleanup(s.Stop)
 	p, a := s.Handlers()
@@ -722,7 +724,7 @@ func TestDatabaseFaultRecovery(t *testing.T) {
 	defer gate.Close()
 	upstream.Host = gate.Address()
 	c.CaptureDSN = upstream.String()
-	faulted, e := store.Open(t.Context(), c)
+	faulted, e := store.Open(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
 	if e != nil {
 		t.Fatal(e)
 	}

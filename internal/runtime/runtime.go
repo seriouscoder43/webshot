@@ -21,6 +21,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/sandbox"
 	"github.com/seriouscoder43/webshot/internal/storage"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 type Options struct {
@@ -500,7 +501,7 @@ func (o Options) Up(ctx context.Context) (err error) {
 	}
 
 	if c.S3Mode == "local" {
-		objects, e := storage.New(startup, c)
+		objects, e := storage.New(startup, c, noop.NewTracerProvider().Tracer("webshot-runtime"))
 		if e != nil {
 			return e
 		}
