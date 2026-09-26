@@ -16,7 +16,7 @@ usage: delegated_devenv.sh
 Runs the repo-pinned devenv inside a delegated systemd scope.
 
 With no args, starts an interactive devenv shell.
-With args, forwards them to `.forgejo/devenv_ci.sh`.
+With args, forwards them to `shell/devenv.sh`.
 
 Examples:
   delegated_devenv.sh
@@ -46,7 +46,7 @@ if [[ ${WEBSHOT_DELEGATED_DEVENV:-} == 1 ]]; then
     printf '+cpu +memory' > "${delegated_root}/cgroup.subtree_control"
   fi
   cd "${repo_root}"
-  exec bash ./.forgejo/devenv_ci.sh "${inner_argv[@]}"
+  exec bash ./shell/devenv.sh "${inner_argv[@]}"
 fi
 
 if [[ -n ${GITHUB_ACTIONS:-} ]]; then
