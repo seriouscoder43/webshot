@@ -1,0 +1,387 @@
+package store
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json/v2"
+	"errors"
+	"slices"
+	"time"
+	"unicode/utf8"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/seriouscoder43/webshot/internal/link"
+	sql "github.com/seriouscoder43/webshot/sql"
+)
+
+var ErrCursor = errors.New("invalid page_token")
+
+type cursor struct {
+	T         *int64     `json:"t,omitempty"`
+	ID        *uuid.UUID `json:"i,omitempty"`
+	Direction string     `json:"d"`
+	Prefix    *string    `json:"p,omitempty"`
+	Link      *string    `json:"l,omitempty"`
+}
+
+type Page struct {
+	Items    []Capture `json:"items"`
+	Next     string    `json:"next_page_token,omitempty"`
+	Previous string    `json:"previous_page_token,omitempty"`
+}
+
+func decodeCursor(token string, prefix *string) (*cursor, error) {
+	if token == "" {
+		return nil, nil
+	}
+
+	b, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || !utf8.Valid(b) {
+		return nil, ErrCursor
+	}
+
+	var c cursor
+	if json.Unmarshal(
+		b,
+		&c,
+		json.RejectUnknownMembers(true),
+	) != nil {
+		return nil, ErrCursor
+	}
+
+	if c.Direction != "next" && c.Direction != "previous" {
+		return nil, ErrCursor
+	}
+
+	if (c.T == nil) != (c.ID == nil) {
+		return nil, ErrCursor
+	}
+
+	if prefix == nil {
+		if c.T == nil || c.Prefix != nil || c.Link != nil {
+			return nil, ErrCursor
+		}
+	} else if c.Prefix == nil || *c.Prefix != *prefix || c.Link == nil {
+		return nil, ErrCursor
+	}
+
+	return &c, nil
+}
+
+func encodeCursor(c cursor) string {
+	b, err := json.Marshal(c)
+	if err != nil {
+		panic(err)
+	}
+
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func boundary(
+	c Capture,
+	direction string,
+	prefix *string,
+	within bool,
+) string {
+	v := cursor{
+		Direction: direction,
+		Prefix:    prefix,
+	}
+	if prefix != nil {
+		v.Link = &c.Link
+	}
+
+	if within {
+		t := c.CreatedAt.UnixMicro()
+		v.T = &t
+		v.ID = &c.ID
+	}
+
+	return encodeCursor(v)
+}
+
+func (s *Store) rowsForLink(
+	ctx context.Context,
+	key string,
+	limit int,
+	c *cursor,
+) ([]Capture, error) {
+	name := "select_capture_by_link_first"
+	args := []any{
+		key,
+		limit,
+	}
+	if c != nil && c.T != nil {
+		name = "select_capture_by_link_next"
+		if c.Direction == "previous" {
+			name = "select_capture_by_link_prev"
+		}
+
+		args = append(
+			args,
+			time.UnixMicro(*c.T),
+			*c.ID,
+		)
+	}
+
+	rows, err := s.Capture.Query(
+		ctx,
+		sql.Query(name),
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(
+		rows,
+		func(r pgx.CollectableRow) (Capture, error) {
+			var c Capture
+			err := r.Scan(&c.ID, &c.CreatedAt)
+
+			return c, err
+		},
+	)
+}
+
+func (s *Store) LinkPage(
+	ctx context.Context,
+	key, token string,
+	limit int,
+) (Page, error) {
+	p := Page{Items: []Capture{}}
+	c, err := decodeCursor(token, nil)
+	if err != nil {
+		return p, err
+	}
+
+	rows, err := s.rowsForLink(
+		ctx,
+		key,
+		limit+1,
+		c,
+	)
+	if err != nil {
+		return p, err
+	}
+
+	prev, next := c != nil && c.Direction == "next", c != nil && c.Direction == "previous"
+	if len(rows) > limit {
+		rows = rows[:limit]
+		if c != nil && c.Direction == "previous" {
+			prev = true
+		} else {
+			next = true
+		}
+	}
+
+	if c != nil && c.Direction == "previous" {
+		slices.Reverse(rows)
+	}
+
+	p.Items = append(p.Items, rows...)
+	if len(rows) > 0 {
+		if prev {
+			p.Previous = boundary(
+				rows[0],
+				"previous",
+				nil,
+				true,
+			)
+		}
+
+		if next {
+			p.Next = boundary(
+				rows[len(rows)-1],
+				"next",
+				nil,
+				true,
+			)
+		}
+	}
+
+	return p, nil
+}
+
+func (s *Store) prefixLinks(
+	ctx context.Context,
+	prefix string,
+	limit int,
+	from, direction string,
+) ([]string, error) {
+	name := "select_distinct_links_by_prefix_first"
+	args := []any{
+		prefix,
+		link.PrefixUpper(prefix),
+	}
+	if direction != "" {
+		name = "select_distinct_links_by_prefix_next"
+		if direction == "previous" {
+			name = "select_distinct_links_by_prefix_prev"
+		}
+
+		args = append(args, from)
+	}
+
+	args = append(args, limit)
+	rows, err := s.Capture.Query(
+		ctx,
+		sql.Query(name),
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *Store) PrefixPage(
+	ctx context.Context,
+	prefix, token string,
+	linksMax, perLink int,
+) (Page, error) {
+	p := Page{Items: []Capture{}}
+	c, err := decodeCursor(token, &prefix)
+	if err != nil {
+		return p, err
+	}
+
+	var links []string
+	morePrev, moreNext := false, false
+	if c != nil && c.Direction == "previous" {
+		include := false
+		if c.T != nil {
+			rows, e := s.rowsForLink(
+				ctx,
+				*c.Link,
+				1,
+				c,
+			)
+			if e != nil {
+				return p, e
+			}
+
+			include = len(rows) > 0
+		}
+
+		n := linksMax
+		if include {
+			n--
+		}
+
+		links, err = s.prefixLinks(
+			ctx,
+			prefix,
+			n+1,
+			*c.Link,
+			"previous",
+		)
+		if err != nil {
+			return p, err
+		}
+
+		if len(links) > n {
+			morePrev = true
+			links = links[:n]
+		}
+
+		slices.Reverse(links)
+		if include {
+			links = append(links, *c.Link)
+		}
+	} else {
+		from, dir := "", ""
+		n := linksMax + 1
+		if c != nil {
+			from, dir = *c.Link, "next"
+			if c.T != nil {
+				links = append(links, *c.Link)
+				n--
+			}
+		}
+
+		more, e := s.prefixLinks(
+			ctx,
+			prefix,
+			n,
+			from,
+			dir,
+		)
+		if e != nil {
+			return p, e
+		}
+
+		links = append(links, more...)
+		if len(links) > linksMax {
+			moreNext = true
+			links = links[:linksMax]
+		}
+	}
+
+	withinPrev, withinNext := false, false
+
+	for i, key := range links {
+		var rowCursor *cursor
+		prevCursor := c != nil && c.T != nil && c.Direction == "previous" && key == *c.Link
+		if prevCursor ||
+			(i == 0 && c != nil && c.T != nil && c.Direction == "next") {
+			rowCursor = c
+		}
+
+		rows, e := s.rowsForLink(
+			ctx,
+			key,
+			perLink+1,
+			rowCursor,
+		)
+		if e != nil {
+			return p, e
+		}
+
+		if len(rows) > perLink {
+			rows = rows[:perLink]
+			if prevCursor {
+				withinPrev = true
+			} else if i == len(links)-1 {
+				withinNext = true
+			}
+		}
+
+		if prevCursor {
+			if len(rows) > 0 {
+				withinNext = true
+			}
+
+			slices.Reverse(rows)
+		}
+
+		for _, r := range rows {
+			r.Link = key
+			p.Items = append(p.Items, r)
+		}
+	}
+
+	if len(p.Items) > 0 {
+		if (c != nil && c.Direction == "next") || morePrev || withinPrev {
+			p.Previous = boundary(
+				p.Items[0],
+				"previous",
+				&prefix,
+				true,
+			)
+		}
+
+		if (c != nil && c.Direction == "previous") || moreNext || withinNext {
+			p.Next = boundary(
+				p.Items[len(p.Items)-1],
+				"next",
+				&prefix,
+				withinNext,
+			)
+		}
+	}
+
+	return p, nil
+}

@@ -5,7 +5,7 @@
   ...
 }: let
   cfg = config.services.webshot;
-  configVarsFormat = pkgs.formats.yaml {};
+  configVarsFormat = pkgs.formats.toml {};
   optionalValue = name: value:
     lib.optionalAttrs (value != null) {
       ${name} = value;
@@ -13,7 +13,19 @@
   unitName = "webshot";
   unitFile = "${unitName}.service";
   configVars =
-    optionalValue "pg_mode" cfg.pgMode
+    {
+      state_dir = "/var/lib/webshot/webshotd";
+      assets_dir = "${pkg}/share/webshot/assets";
+      browser_binary = "${pkgs.ungoogled-chromium}/bin/chromium";
+      browser_helper = "${pkg}/bin/webshot-browser-helper";
+      browser_closure_file = "${pkg}/share/webshot/browser-closure";
+      browser_fontconfig = "${pkg}/share/webshot/fonts.conf";
+    }
+    // lib.optionalAttrs (cfg.pgMode == "local") {
+      pg_capture_meta_db_dsn = "postgresql://postgres@127.0.0.1:5432/webshot_capture_meta_db";
+      pg_shared_state_db_dsn = "postgresql://postgres@127.0.0.1:5432/webshot_shared_state_db";
+    }
+    // optionalValue "pg_mode" cfg.pgMode
     // optionalValue "s3_mode" cfg.s3Mode
     // optionalValue "s3_bucket" cfg.s3Bucket
     // optionalValue "public_base_url" cfg.publicBaseUrl
@@ -48,31 +60,12 @@
     lib.optionalString ncfg.rateLimit.enable
     "limit_req zone=webshot burst=${toString ncfg.rateLimit.burst} nodelay;";
 
-  pkg =
-    if cfg.package != null && cfg.s3Mode == "local"
-    then
-      pkgs.symlinkJoin {
-        name = "webshot";
-        paths = [cfg.package];
-        postBuild = ''
-          rm $out/lib/systemd/system/webshot.service
-          substitute ${cfg.package}/lib/systemd/system/webshot.service \
-            $out/lib/systemd/system/webshot.service \
-            --replace-fail \
-              '--config-vars-source /etc/webshot/config_vars.yaml' \
-              '--config-vars-source /etc/webshot/config_vars.yaml --seaweedfs-s3-config ''${CREDENTIALS_DIRECTORY}/seaweedfs_s3_config.json'
-        '';
-      }
-    else cfg.package;
+  pkg = cfg.package;
 in {
   options.services.webshot = {
     enable = lib.mkEnableOption "webshot";
 
-    # The shipped systemd units use DynamicUser=yes, which is incompatible with
-    # persisting the embedded Postgres data dir across restarts (the numeric UID
-    # changes and Postgres requires strict data dir ownership).
-    #
-    # The NixOS module pins execution to a stable system user.
+    # PostgreSQL data ownership requires a stable numeric user across restarts.
     user = lib.mkOption {
       type = lib.types.str;
       default = "webshot";
@@ -89,13 +82,13 @@ in {
       type = lib.types.nullOr lib.types.package;
       default = null;
       description = ''
-        The webshot package that provides the service unit.
+        The package containing the Go service and runtime controller.
       '';
     };
 
     pgMode = lib.mkOption {
-      type = lib.types.nullOr (lib.types.enum ["local" "external"]);
-      default = null;
+      type = lib.types.enum ["local" "external"];
+      default = "local";
       description = "Whether webshot manages PostgreSQL locally or connects to an external PostgreSQL.";
     };
 
@@ -112,8 +105,8 @@ in {
     };
 
     s3Mode = lib.mkOption {
-      type = lib.types.nullOr (lib.types.enum ["local" "external"]);
-      default = null;
+      type = lib.types.enum ["local" "external"];
+      default = "local";
       description = "Whether webshot stores captures in local SeaweedFS or external S3.";
     };
 
@@ -233,8 +226,16 @@ in {
   config = lib.mkIf cfg.enable {
     assertions = [
       {
+        assertion = pkg != null;
+        message = "services.webshot.package is required.";
+      }
+      {
         assertion = ncfg.hostName != null;
         message = "services.webshot.nginx.hostName is required when services.webshot.enable is true.";
+      }
+      {
+        assertion = cfg.secdistPath != null && (cfg.s3Mode != "local" || cfg.seaweedfsS3ConfigPath != null);
+        message = "Webshot requires secdistPath and, for local S3, seaweedfsS3ConfigPath.";
       }
     ];
 
@@ -248,15 +249,26 @@ in {
       };
     };
 
-    systemd.packages = lib.optional (pkg != null) pkg;
-
-    environment.etc."webshot/config_vars.yaml".source =
-      configVarsFormat.generate "webshot-config-vars.yaml" configVars;
-
-    systemd.targets.multi-user.wants = lib.optional (pkg != null) unitFile;
+    environment.etc."webshot/config.toml".source =
+      configVarsFormat.generate "webshot-config.toml" configVars;
 
     systemd.services.${unitName} = lib.mkIf (pkg != null) {
+      wantedBy = ["multi-user.target"];
+      after = ["network-online.target"];
+      wants = ["network-online.target"];
+      path = [pkgs.postgresql_18 pkgs.seaweedfs pkgs.nginx pkgs.s6 pkgs.bubblewrap pkgs.bash pkgs.coreutils pkg.pgmigrate];
       serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        Delegate = "cpu memory";
+        DelegateSubgroup = "supervisor";
+        StateDirectory = "webshot";
+        TimeoutStartSec = 120;
+        TimeoutStopSec = 75;
+        ExecStart =
+          "${pkg}/bin/webshot-runtime up --config /etc/webshot/config.toml --state /var/lib/webshot --binary ${pkg}/bin/webshotd"
+          + lib.optionalString (cfg.s3Mode == "local") " --s3-config /run/credentials/webshot.service/seaweedfs_s3_config.json";
+        ExecStop = "${pkg}/bin/webshot-runtime down --state /var/lib/webshot";
         DynamicUser = lib.mkForce false;
         User = cfg.user;
         Group = cfg.group;

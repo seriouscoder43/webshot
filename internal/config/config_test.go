@@ -1,0 +1,100 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestTOML(t *testing.T) {
+	valid := `pg_capture_meta_db_dsn = "postgresql://localhost/capture"
+pg_shared_state_db_dsn = "postgresql://localhost/shared"
+allowlist_only = true
+crawler_size_limit_mib = 8
+`
+
+	for _, tc := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{
+			"valid",
+			valid,
+			true,
+		},
+		{
+			"unknown",
+			valid + "misspelled_setting = 1\n",
+			false,
+		},
+		{
+			"yaml",
+			"allowlist_only: true\n",
+			false,
+		},
+		{
+			"zero limit",
+			valid + "crawler_cpu_cores = 0\n",
+			false,
+		},
+		{
+			"overflow",
+			valid + "crawler_memory_gib = 9223372036854775807\n",
+			false,
+		},
+		{
+			"negative wait",
+			valid + "crawler_net_idle_wait_sec = -1\n",
+			false,
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+				path := filepath.Join(t.TempDir(), "config.toml")
+				if err := os.WriteFile(
+					path,
+					[]byte(tc.body),
+					0600,
+				); err != nil {
+					t.Fatal(err)
+				}
+
+				c, err := Load(path)
+				if (err == nil) != tc.ok {
+					t.Fatalf("load: %v", err)
+				}
+
+				if tc.ok && (!c.AllowlistOnly || c.SizeLimitMiB != 8) {
+					t.Fatal(c)
+				}
+			},
+		)
+	}
+}
+
+func TestWriteRoundTrip(t *testing.T) {
+	c := Defaults()
+	c.CaptureDSN = "postgresql://localhost/capture"
+	c.SharedDSN = "postgresql://localhost/shared"
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := Write(path, c); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got != c {
+		t.Fatal("configuration changed on round trip")
+	}
+
+	b, _ := os.ReadFile(path)
+	if strings.Contains(string(b), "components_manager") {
+		t.Fatal("userver configuration leaked")
+	}
+}

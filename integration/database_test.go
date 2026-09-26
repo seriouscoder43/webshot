@@ -1,0 +1,207 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/store"
+	sql "github.com/seriouscoder43/webshot/sql"
+)
+
+var postgresDSN string
+
+func TestMain(m *testing.M) {
+	code := func() int {
+		dir, err := os.MkdirTemp("", "webshot-go-integration-")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+
+			return 1
+		}
+
+		defer os.RemoveAll(dir)
+		run := func(name string, args ...string) error {
+			cmd := exec.Command(name, args...)
+			b, e := cmd.CombinedOutput()
+			if e != nil {
+				return fmt.Errorf(
+					"%s: %w\n%s",
+					name,
+					e,
+					b,
+				)
+			}
+
+			return nil
+		}
+		data := filepath.Join(dir, "postgres")
+		if err = run(
+			"initdb",
+			"-D",
+			data,
+			"--username=postgres",
+			"--auth=trust",
+			"--encoding=UTF8",
+			"--locale=C.UTF-8",
+		); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+
+			return 1
+		}
+
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+
+			return 1
+		}
+
+		port := listener.Addr().(*net.TCPAddr).Port
+		listener.Close()
+		if err = run(
+			"pg_ctl",
+			"-D",
+			data,
+			"-l",
+			filepath.Join(dir, "postgres.log"),
+			"-o",
+			fmt.Sprintf(
+				"-h 127.0.0.1 -k %s -p %d -c max_connections=200",
+				dir,
+				port,
+			),
+			"-w",
+			"start",
+		); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+
+			return 1
+		}
+
+		defer func() {
+			if err := run(
+				"pg_ctl",
+				"-D",
+				data,
+				"-m",
+				"immediate",
+				"-w",
+				"stop",
+			); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}()
+		postgresDSN = fmt.Sprintf(
+			"postgresql://postgres@127.0.0.1:%d/postgres?sslmode=disable",
+			port,
+		)
+
+		return m.Run()
+	}()
+	os.Exit(code)
+}
+
+func database(t *testing.T) (*store.Store, config.Config) {
+	t.Helper()
+	c := config.Defaults()
+	c.StateDir = t.TempDir()
+	c.LinkRatelimitSec = 60
+	ctx := t.Context()
+	admin, err := pgx.Connect(ctx, postgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer admin.Close(ctx)
+
+	for i, schema := range []string{
+		"capture_meta_db",
+		"shared_state_db",
+	} {
+		name := "ws_" + strings.ReplaceAll(
+			uuid.New().String(),
+			"-",
+			"",
+		)
+		if _, err = admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(
+			func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				conn, e := pgx.Connect(ctx, postgresDSN)
+				if e != nil {
+					t.Error(e)
+
+					return
+				}
+
+				defer conn.Close(ctx)
+				if _, e = conn.Exec(
+					ctx,
+					"drop database "+pgx.Identifier{name}.Sanitize()+" with (force)",
+				); e != nil {
+					t.Error(e)
+				}
+			},
+		)
+		pc, _ := pgx.ParseConfig(postgresDSN)
+		pc.Database = name
+		conn, err := pgx.ConnectConfig(ctx, pc)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		files, err := sql.Files.ReadDir("schema/" + schema + "/migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, file := range files {
+			b, e := sql.Files.ReadFile("schema/" + schema + "/migrations/" + file.Name())
+			if e != nil {
+				t.Fatal(e)
+			}
+
+			if _, e = conn.Exec(ctx, string(b)); e != nil {
+				t.Fatal(e)
+			}
+		}
+
+		conn.Close(ctx)
+		dsn := strings.Replace(
+			postgresDSN,
+			"/postgres?",
+			"/"+name+"?",
+			1,
+		)
+		if i == 0 {
+			c.CaptureDSN = dsn
+		} else {
+			c.SharedDSN = dsn
+		}
+	}
+
+	db, err := store.Open(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(db.Close)
+
+	return db, c
+}

@@ -1,0 +1,415 @@
+// Package service owns capture jobs and their service lifetime.
+package service
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+	"uuid"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/seriouscoder43/webshot/internal/archive"
+	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/link"
+	"github.com/seriouscoder43/webshot/internal/store"
+)
+
+var ErrSizeLimit = errors.New("capture exceeded archive size limit")
+
+var ErrStopping = errors.New("service is stopping")
+
+type Crawler interface {
+	Capture(context.Context, link.Link) (archive.Result, error)
+}
+
+type Objects interface {
+	Put(
+		context.Context,
+		uuid.UUID,
+		[]byte,
+	) error
+	Delete(context.Context, uuid.UUID) error
+}
+
+type Service struct {
+	Config    config.Config
+	DB        *store.Store
+	Objects   Objects
+	Crawler   Crawler
+	ctx       context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
+	stopping  bool
+	wg        sync.WaitGroup
+	slots     chan struct{}
+	Registry  *prometheus.Registry
+	jobs      prometheus.Counter
+	captures  *prometheus.CounterVec
+	durations *prometheus.CounterVec
+	errors    *prometheus.CounterVec
+}
+
+func New(
+	parent context.Context,
+	c config.Config,
+	db *store.Store,
+	objects Objects,
+	crawler Crawler,
+) *Service {
+	ctx, cancel := context.WithCancel(parent)
+	s := &Service{
+		Config:   c,
+		DB:       db,
+		Objects:  objects,
+		Crawler:  crawler,
+		ctx:      ctx,
+		cancel:   cancel,
+		slots:    make(chan struct{}, c.CrawlConcurrency),
+		Registry: prometheus.NewRegistry(),
+	}
+	s.jobs = prometheus.NewCounter(
+		prometheus.CounterOpts{
+			Name: "capture_jobs_created_total",
+			Help: "Capture jobs created.",
+		},
+	)
+	s.captures = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "capture_captures_total",
+			Help: "Completed capture jobs.",
+		},
+		[]string{"result"},
+	)
+	s.durations = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "capture_duration_ms_sum",
+			Help: "Total capture job duration in milliseconds.",
+		},
+		[]string{"result"},
+	)
+	s.errors = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "errors_total",
+			Help: "Operation failures.",
+		},
+		[]string{
+			"subsystem",
+			"op",
+		},
+	)
+	s.Registry.MustRegister(
+		s.jobs,
+		s.captures,
+		s.durations,
+		s.errors,
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+	)
+	s.wg.Go(s.cleanup)
+
+	return s
+}
+
+func (s *Service) Stop() {
+	s.mu.Lock()
+	s.stopping = true
+	s.cancel()
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+func (s *Service) Error(subsystem, op string, err error) {
+	s.errors.WithLabelValues(subsystem, op).Inc()
+	slog.Error(
+		"operation failed",
+		"subsystem",
+		subsystem,
+		"operation",
+		op,
+		"error",
+		err,
+	)
+}
+
+func (s *Service) Create(ctx context.Context, l link.Link) (*store.Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return nil, ErrStopping
+	}
+
+	j, created, err := s.DB.CreateJob(
+		ctx,
+		l.Key,
+		time.Duration(s.Config.LinkRatelimitSec)*time.Second,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if created {
+		s.jobs.Inc()
+		s.wg.Go(func() {
+			s.run(j.ID, l)
+		})
+	}
+
+	return j, nil
+}
+
+func (s *Service) run(id uuid.UUID, l link.Link) {
+	started := time.Now()
+	var result *store.Capture
+	var runErr error
+	category := "crawler_failed"
+	defer func() {
+		if v := recover(); v != nil {
+			slog.Error(
+				"capture panic",
+				"panic",
+				v,
+			)
+			runErr = errors.New("internal server error")
+			category = "internal_server_error"
+		}
+		// An expired browser deadline must not suppress the terminal database update.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		outcome := "succeeded"
+		message := ""
+		if runErr != nil {
+			result = nil
+			outcome = "failed"
+			message = runErr.Error()
+			s.Error(
+				"crawler",
+				"run",
+				runErr,
+			)
+		}
+
+		if err := s.DB.Finish(
+			ctx,
+			id,
+			result,
+			category,
+			message,
+		); err != nil {
+			s.Error(
+				"db",
+				"shared_state_write",
+				err,
+			)
+
+			return
+		}
+
+		s.captures.WithLabelValues(outcome).Inc()
+		s.durations.WithLabelValues(outcome).Add(
+			float64(time.Since(started).Milliseconds()),
+		)
+	}()
+	ctx, cancel := context.WithTimeout(
+		s.ctx,
+		time.Duration(s.Config.CrawlTimeoutSec+s.Config.CrawlOverheadSec)*time.Second,
+	)
+	defer cancel()
+	if runErr = s.DB.Running(ctx, id); runErr != nil {
+		return
+	}
+
+	select {
+	case s.slots <- struct{}{}:
+		defer func() {
+			<-s.slots
+		}()
+	case <-ctx.Done():
+		runErr = ctx.Err()
+		return
+	}
+
+	var reason string
+	reason, runErr = s.DB.Policy(
+		ctx,
+		l.Prefix(),
+		s.Config.AllowlistOnly,
+	)
+	if runErr != nil {
+		return
+	}
+
+	if reason != "" {
+		runErr = errors.New(reason)
+
+		return
+	}
+
+	var a archive.Result
+	a, runErr = s.Crawler.Capture(ctx, l)
+	if runErr != nil {
+		if errors.Is(runErr, ErrSizeLimit) {
+			category = "size_limit"
+		}
+
+		return
+	}
+
+	if int64(len(a.WACZ)) > s.Config.SizeLimitMiB<<20 {
+		runErr = ErrSizeLimit
+		category = "size_limit"
+
+		return
+	}
+
+	result, runErr = s.DB.ByHash(
+		ctx,
+		l.Key,
+		a.Hash,
+	)
+	if runErr != nil {
+		category = "internal_server_error"
+
+		return
+	}
+
+	if result != nil {
+		return
+	}
+
+	if runErr = s.Objects.Put(
+		ctx,
+		id,
+		a.WACZ,
+	); runErr != nil {
+		category = "s3_upload_failed"
+
+		return
+	}
+
+	reason, runErr = s.DB.Policy(
+		ctx,
+		l.Prefix(),
+		s.Config.AllowlistOnly,
+	)
+	if runErr == nil && reason != "" {
+		runErr = errors.New(reason)
+	}
+
+	if runErr == nil {
+		result, runErr = s.DB.Insert(
+			ctx,
+			id,
+			l,
+			a.Hash,
+			a.ReplayURL,
+		)
+		if runErr != nil {
+			category = "internal_server_error"
+		}
+	}
+
+	if runErr != nil {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Objects.Delete(cleanup, id); err != nil {
+			s.Error(
+				"s3",
+				"delete_object",
+				err,
+			)
+		}
+	}
+}
+
+func (s *Service) Deny(ctx context.Context, prefix string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return ErrStopping
+	}
+
+	if err := s.DB.AddPrefix(
+		ctx,
+		prefix,
+		false,
+	); err != nil {
+		return err
+	}
+
+	s.wg.Go(
+		func() {
+			ctx, cancel := context.WithTimeout(
+				s.ctx,
+				time.Duration(s.Config.PurgeTimeoutSec)*time.Second,
+			)
+			defer cancel()
+			if err := s.purge(ctx, prefix); err != nil {
+				s.Error(
+					"s3",
+					"purge",
+					err,
+				)
+			}
+		},
+	)
+
+	return nil
+}
+
+func (s *Service) purge(ctx context.Context, prefix string) error {
+	for {
+		ids, err := s.DB.PurgeIDs(
+			ctx,
+			prefix,
+			s.Config.PurgeBatchSize,
+		)
+		if err != nil {
+			return err
+		}
+
+		if len(ids) == 0 {
+			return nil
+		}
+
+		for _, id := range ids {
+			if err = s.Objects.Delete(ctx, id); err != nil {
+				return err
+			}
+		}
+
+		if err = s.DB.DeleteCaptures(ctx, ids); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *Service) cleanup() {
+	t := time.NewTicker(
+		time.Duration(s.Config.JobCleanupIntervalSec) * time.Second,
+	)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+			err := s.DB.CleanupJobs(
+				ctx,
+				time.Now().Add(-time.Duration(s.Config.JobRetentionSec)*time.Second),
+			)
+			cancel()
+			if err != nil {
+				s.Error(
+					"db",
+					"shared_state_write",
+					err,
+				)
+			}
+		}
+	}
+}

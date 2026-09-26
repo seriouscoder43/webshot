@@ -35,6 +35,16 @@ if [[ ${#inner_argv[@]} -eq 0 ]]; then
 fi
 
 if [[ ${WEBSHOT_DELEGATED_DEVENV:-} == 1 ]]; then
+  # Move only this launcher before devenv creates any children. The service
+  # runtime receives a delegated layout and does not depend on systemd itself.
+  IFS= read -r cgroup_entry < /proc/self/cgroup
+  [[ $cgroup_entry == 0::/* ]] || die "cgroup v2 is required"
+  delegated_root="/sys/fs/cgroup${cgroup_entry#0::}"
+  if [[ ${delegated_root##*/} != supervisor ]]; then
+    mkdir -p "${delegated_root}/supervisor"
+    printf '%s' "$$" > "${delegated_root}/supervisor/cgroup.procs"
+    printf '+cpu +memory' > "${delegated_root}/cgroup.subtree_control"
+  fi
   cd "${repo_root}"
   exec bash ./.forgejo/devenv_ci.sh "${inner_argv[@]}"
 fi

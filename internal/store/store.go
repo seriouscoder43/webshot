@@ -1,0 +1,472 @@
+// Package store uses primary PostgreSQL pools and the repository's SQL contracts.
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/link"
+	sql "github.com/seriouscoder43/webshot/sql"
+)
+
+type Capture struct {
+	ID        uuid.UUID `json:"uuid"`
+	CreatedAt time.Time `json:"created_at"`
+	Link      string    `json:"link,omitempty"`
+	ReplayURL string    `json:"-"`
+}
+
+type ErrorEnvelope struct {
+	Error struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func Error(message string) *ErrorEnvelope {
+	e := new(ErrorEnvelope)
+	e.Error.Message = message
+
+	return e
+}
+
+type Job struct {
+	ID              uuid.UUID      `json:"uuid"`
+	Link            string         `json:"link"`
+	Status          string         `json:"status"`
+	CreatedAt       time.Time      `json:"created_at"`
+	StartedAt       *time.Time     `json:"started_at,omitempty"`
+	FinishedAt      *time.Time     `json:"finished_at,omitempty"`
+	ResultCreatedAt *time.Time     `json:"result_created_at,omitempty"`
+	Result          *Capture       `json:"result,omitempty"`
+	Error           *ErrorEnvelope `json:"error,omitempty"`
+}
+
+type Store struct {
+	Capture, Shared *pgxpool.Pool
+}
+
+func Open(ctx context.Context, c config.Config) (*Store, error) {
+	open := func(dsn string) (*pgxpool.Pool, error) {
+		cfg, err := pgxpool.ParseConfig(dsn)
+		if err != nil {
+			return nil, err
+		}
+
+		cfg.MaxConns = c.PGMaxConnections
+		cfg.MinConns = 1
+		cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+		// Refuse a read-only endpoint; topology and failover belong to infrastructure.
+		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			var readonly string
+			if err := conn.QueryRow(ctx, "show transaction_read_only").Scan(&readonly); err != nil {
+				return err
+			}
+
+			if readonly != "off" {
+				return errors.New("database endpoint is read-only")
+			}
+
+			return nil
+		}
+		pool, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+
+		if err = pool.Ping(ctx); err != nil {
+			pool.Close()
+
+			return nil, err
+		}
+
+		return pool, nil
+	}
+	a, err := open(c.CaptureDSN)
+	if err != nil {
+		return nil, fmt.Errorf("capture database: %w", err)
+	}
+
+	b, err := open(c.SharedDSN)
+	if err != nil {
+		a.Close()
+
+		return nil, fmt.Errorf("shared database: %w", err)
+	}
+
+	return &Store{
+		a,
+		b,
+	}, nil
+}
+
+func (s *Store) Close() {
+	s.Capture.Close()
+	s.Shared.Close()
+}
+
+func (s *Store) Listed(
+	ctx context.Context,
+	prefix string,
+	allow bool,
+) (bool, error) {
+	name := "check_denylist_tree"
+	if allow {
+		name = "check_allowlist_tree"
+	}
+
+	var yes bool
+	err := s.Shared.QueryRow(
+		ctx,
+		sql.Query(name),
+		link.Tree(prefix),
+	).
+		Scan(
+			&yes,
+		)
+
+	return yes, err
+}
+
+func (s *Store) Policy(
+	ctx context.Context,
+	prefix string,
+	allowlistOnly bool,
+) (string, error) {
+	allow, err := s.Listed(
+		ctx,
+		prefix,
+		true,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	if allow && !allowlistOnly {
+		return "", nil
+	}
+
+	deny, err := s.Listed(
+		ctx,
+		prefix,
+		false,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	if deny {
+		return "link prefix in denylist", nil
+	}
+
+	if allowlistOnly && !allow {
+		return "link not in allowlist", nil
+	}
+
+	return "", nil
+}
+
+func (s *Store) AddPrefix(
+	ctx context.Context,
+	prefix string,
+	allow bool,
+) error {
+	name, reason := "insert_denylist_prefix", "deny_and_purge"
+	if allow {
+		name, reason = "insert_allowlist_prefix", "allowlist_add"
+	}
+
+	_, err := s.Shared.Exec(
+		ctx,
+		sql.Query(name),
+		prefix,
+		link.Tree(prefix),
+		reason,
+	)
+
+	return err
+}
+
+func (s *Store) RemoveAllow(ctx context.Context, prefix string) error {
+	_, err := s.Shared.Exec(
+		ctx,
+		sql.Query("delete_allowlist_prefix"),
+		prefix,
+	)
+
+	return err
+}
+
+func scanJob(row pgx.Row) (*Job, error) {
+	var j Job
+	var category, message *string
+	var resultID *uuid.UUID
+	err := row.Scan(
+		&j.ID,
+		&j.Link,
+		&j.Status,
+		&category,
+		&message,
+		&j.CreatedAt,
+		&j.StartedAt,
+		&j.FinishedAt,
+		&j.ResultCreatedAt,
+		&resultID,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	if j.Status == "succeeded" && resultID != nil && j.ResultCreatedAt != nil {
+		j.Result = &Capture{
+			ID:        *resultID,
+			CreatedAt: *j.ResultCreatedAt,
+			Link:      j.Link,
+		}
+	}
+
+	if j.Status == "failed" {
+		msg := "internal server error"
+		if category != nil && *category == "crawler_failed" {
+			msg = "capture failed"
+		}
+
+		if category != nil && *category == "size_limit" {
+			msg = "capture exceeded archive size limit"
+		}
+
+		j.Error = Error(msg)
+	}
+
+	return &j, nil
+}
+
+func (s *Store) Job(ctx context.Context, id uuid.UUID) (*Job, error) {
+	return scanJob(
+		s.Shared.QueryRow(
+			ctx,
+			sql.Query("select_crawl_job"),
+			id,
+		),
+	)
+}
+
+func (s *Store) CreateJob(
+	ctx context.Context,
+	key string,
+	ratelimit time.Duration,
+) (*Job, bool, error) {
+	tx, err := s.Shared.Begin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+
+	defer tx.Rollback(ctx)
+	if ratelimit > 0 {
+		if _, err = tx.Exec(
+			ctx,
+			sql.Query("lock_crawl_job_link"),
+			"link:"+key,
+		); err != nil {
+			return nil, false, err
+		}
+
+		old, err := scanJob(
+			tx.QueryRow(
+				ctx,
+				sql.Query("select_latest_crawl_job_by_link"),
+				key,
+			),
+		)
+		if err != nil {
+			return nil, false, err
+		}
+
+		if old != nil && time.Now().Before(old.CreatedAt.Add(ratelimit)) {
+			return old, false, tx.Commit(ctx)
+		}
+	}
+
+	j := &Job{
+		ID:     uuid.New(),
+		Link:   key,
+		Status: "pending",
+	}
+	if err = tx.QueryRow(
+		ctx,
+		sql.Query("insert_crawl_job"),
+		j.ID,
+		key,
+	).
+		Scan(
+			&j.CreatedAt,
+		); err != nil {
+		return nil, false, err
+	}
+
+	return j, true, tx.Commit(ctx)
+}
+
+func (s *Store) Running(ctx context.Context, id uuid.UUID) error {
+	var got uuid.UUID
+
+	return s.Shared.QueryRow(
+		ctx,
+		sql.Query("update_crawl_job_running"),
+		id,
+	).
+		Scan(
+			&got,
+		)
+}
+
+func (s *Store) Finish(
+	ctx context.Context,
+	id uuid.UUID,
+	result *Capture,
+	category, message string,
+) error {
+	name := "update_crawl_job_failed"
+	args := []any{
+		id,
+		category,
+		message,
+	}
+	if result != nil {
+		name = "update_crawl_job_succeeded"
+		args = []any{
+			id,
+			result.CreatedAt,
+			result.ID,
+		}
+	}
+
+	var got uuid.UUID
+	var duration int64
+
+	return s.Shared.QueryRow(
+		ctx,
+		sql.Query(name),
+		args...,
+	).Scan(
+		&got,
+		&duration,
+	)
+}
+
+func (s *Store) CleanupJobs(ctx context.Context, cutoff time.Time) error {
+	_, err := s.Shared.Exec(
+		ctx,
+		sql.Query("delete_crawl_jobs_expired"),
+		cutoff,
+	)
+
+	return err
+}
+
+func (s *Store) ByID(ctx context.Context, id uuid.UUID) (*Capture, error) {
+	c := &Capture{ID: id}
+	err := s.Capture.QueryRow(
+		ctx,
+		sql.Query("select_capture"),
+		id,
+	).Scan(
+		&c.CreatedAt,
+		&c.Link,
+		&c.ReplayURL,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	return c, err
+}
+
+func (s *Store) ByHash(
+	ctx context.Context,
+	key string,
+	hash []byte,
+) (*Capture, error) {
+	c := &Capture{Link: key}
+	err := s.Capture.QueryRow(
+		ctx,
+		sql.Query("select_capture_by_link_hash"),
+		key,
+		hash,
+	).
+		Scan(
+			&c.ID,
+			&c.CreatedAt,
+		)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	return c, err
+}
+
+func (s *Store) Insert(
+	ctx context.Context,
+	id uuid.UUID,
+	l link.Link,
+	hash []byte,
+	replay string,
+) (*Capture, error) {
+	c := &Capture{
+		Link:      l.Key,
+		ReplayURL: replay,
+	}
+	err := s.Capture.QueryRow(
+		ctx,
+		sql.Query("insert_capture"),
+		id,
+		l.Key,
+		l.Prefix(),
+		link.Tree(l.Prefix()),
+		hash,
+		replay,
+	).
+		Scan(
+			&c.ID,
+			&c.CreatedAt,
+		)
+
+	return c, err
+}
+
+func (s *Store) PurgeIDs(
+	ctx context.Context,
+	prefix string,
+	limit int,
+) ([]uuid.UUID, error) {
+	rows, err := s.Capture.Query(
+		ctx,
+		sql.Query("select_ids_by_deny_prefix_paged"),
+		link.Tree(prefix),
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+}
+
+func (s *Store) DeleteCaptures(ctx context.Context, ids []uuid.UUID) error {
+	_, err := s.Capture.Exec(
+		ctx,
+		sql.Query("delete_captures_by_ids"),
+		ids,
+	)
+
+	return err
+}

@@ -1,0 +1,764 @@
+//go:build integration
+
+package integration
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/seriouscoder43/webshot/internal/archive"
+	"github.com/seriouscoder43/webshot/internal/link"
+	"github.com/seriouscoder43/webshot/internal/service"
+	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/testsupport"
+)
+
+type captureFunc func(context.Context, link.Link) (archive.Result, error)
+
+func (f captureFunc) Capture(ctx context.Context, l link.Link) (archive.Result, error) {
+	return f(ctx, l)
+}
+
+type objects struct {
+	mu   sync.Mutex
+	data map[uuid.UUID][]byte
+	fail bool
+}
+
+func (o *objects) Put(
+	_ context.Context,
+	id uuid.UUID,
+	b []byte,
+) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.fail {
+		return errors.New("upload unavailable")
+	}
+
+	o.data[id] = b
+
+	return nil
+}
+
+func (o *objects) Delete(_ context.Context, id uuid.UUID) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.data, id)
+
+	return nil
+}
+
+func (o *objects) count() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return len(o.data)
+}
+
+type fixture struct {
+	db            *store.Store
+	svc           *service.Service
+	public, admin *httptest.Server
+	objects       *objects
+}
+
+func newFixture(t *testing.T, crawl captureFunc) *fixture {
+	t.Helper()
+	db, c := database(t)
+	obj := &objects{data: make(map[uuid.UUID][]byte)}
+	if crawl == nil {
+		crawl = func(_ context.Context, l link.Link) (archive.Result, error) {
+			sum := sha256.Sum256([]byte(l.Key))
+
+			return archive.Result{
+				WACZ:      []byte("archive"),
+				Hash:      sum[:],
+				ReplayURL: "https://" + l.Key,
+			}, nil
+		}
+	}
+
+	s := service.New(
+		t.Context(),
+		c,
+		db,
+		obj,
+		crawl,
+	)
+	t.Cleanup(s.Stop)
+	p, a := s.Handlers()
+	pub, adm := httptest.NewServer(p), httptest.NewServer(a)
+	t.Cleanup(pub.Close)
+	t.Cleanup(adm.Close)
+
+	return &fixture{
+		db,
+		s,
+		pub,
+		adm,
+		obj,
+	}
+}
+
+func request(
+	t *testing.T,
+	base, method, path string,
+	body any,
+	status int,
+) []byte {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		b, e := json.Marshal(body)
+		if e != nil {
+			t.Fatal(e)
+		}
+
+		reader = bytes.NewReader(b)
+	}
+
+	r, e := http.NewRequest(
+		method,
+		base+path,
+		reader,
+	)
+	if e != nil {
+		t.Fatal(e)
+	}
+
+	r.Header.Set("Content-Type", "application/json")
+	resp, e := (&http.Client{Timeout: 5 * time.Second}).Do(r)
+	if e != nil {
+		t.Fatal(e)
+	}
+
+	defer resp.Body.Close()
+	b, e := io.ReadAll(resp.Body)
+	if e != nil {
+		t.Fatal(e)
+	}
+
+	if resp.StatusCode != status {
+		t.Fatalf(
+			"%s %s: status %d want %d: %s",
+			method,
+			path,
+			resp.StatusCode,
+			status,
+			b,
+		)
+	}
+
+	return b
+}
+
+func create(
+	t *testing.T,
+	f *fixture,
+	raw string,
+) store.Job {
+	t.Helper()
+	var j store.Job
+	b := request(
+		t,
+		f.public.URL,
+		"POST",
+		"/v1/capture",
+		map[string]string{"link": raw},
+		202,
+	)
+	if e := json.Unmarshal(b, &j); e != nil {
+		t.Fatal(e)
+	}
+
+	return j
+}
+
+func terminal(
+	t *testing.T,
+	f *fixture,
+	id uuid.UUID,
+) *store.Job {
+	t.Helper()
+	until := time.Now().Add(5 * time.Second)
+
+	for time.Now().Before(until) {
+		j, e := f.db.Job(t.Context(), id)
+		if e != nil {
+			t.Fatal(e)
+		}
+
+		if j.Status == "succeeded" || j.Status == "failed" {
+			return j
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatal("job did not finish")
+
+	return nil
+}
+
+func TestRoutes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+
+	for _, tc := range []struct {
+		method, path string
+		body         any
+		status       int
+		message      string
+	}{
+		{
+			"GET",
+			"/v1/capture",
+			nil,
+			400,
+			"link: missing parameter",
+		},
+		{
+			"GET",
+			"/v1/capture/prefix",
+			nil,
+			400,
+			"prefix: missing parameter",
+		},
+		{
+			"GET",
+			"/v1/capture?link=example.com&page_token=bad",
+			nil,
+			400,
+			"page_token: invalid page_token",
+		},
+		{
+			"GET",
+			"/v1/capture/not-a-uuid",
+			nil,
+			400,
+			"uuid: invalid parameter",
+		},
+		{
+			"GET",
+			"/v1/capture/" + uuid.New().String(),
+			nil,
+			404,
+			"capture not found",
+		},
+		{
+			"POST",
+			"/v1/capture",
+			map[string]string{},
+			400,
+			"invalid request body",
+		},
+		{
+			"POST",
+			"/v1/capture",
+			map[string]string{"link": "127.0.0.1"},
+			400,
+			"invalid parameter",
+		},
+		{
+			"POST",
+			"/v1/capture",
+			map[string]string{
+				"link":  "example.com",
+				"extra": "no",
+			},
+			400,
+			"invalid request body",
+		},
+	} {
+		t.Run(
+			tc.method+tc.path,
+			func(t *testing.T) {
+				b := request(
+					t,
+					f.public.URL,
+					tc.method,
+					tc.path,
+					tc.body,
+					tc.status,
+				)
+				var e store.ErrorEnvelope
+				if err := json.Unmarshal(b, &e); err != nil {
+					t.Fatal(err)
+				}
+
+				if e.Error.Message != tc.message {
+					t.Fatalf("%s", b)
+				}
+			},
+		)
+	}
+
+	request(
+		t,
+		f.public.URL,
+		"POST",
+		"/v1/allowlist/add",
+		map[string]string{"link": "example.com"},
+		404,
+	)
+	request(
+		t,
+		f.admin.URL,
+		"POST",
+		"/v1/capture",
+		map[string]string{"link": "example.com"},
+		404,
+	)
+}
+
+func TestConcurrentRateLimit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	var wg sync.WaitGroup
+	ids := make(chan uuid.UUID, 12)
+
+	for range 12 {
+		wg.Go(
+			func() {
+				j := create(
+					t,
+					f,
+					"https://example.com/same",
+				)
+				ids <- j.ID
+			},
+		)
+	}
+
+	wg.Wait()
+	close(ids)
+	var first uuid.UUID
+
+	for id := range ids {
+		if first == uuid.Nil() {
+			first = id
+		}
+
+		if id != first {
+			t.Errorf("different job: %s", id)
+		}
+	}
+
+	if j := terminal(
+		t,
+		f,
+		first,
+	); j.Status != "succeeded" {
+		t.Fatalf("%+v", j)
+	}
+
+	var count int
+	if e := f.db.Shared.QueryRow(t.Context(), "select count(*) from crawl_job").Scan(
+		&count,
+	); e != nil || count != 1 {
+		t.Fatalf(
+			"jobs %d: %v",
+			count,
+			e,
+		)
+	}
+}
+
+func TestJobFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		err            error
+		upload, insert bool
+		message        string
+	}{
+		{
+			"crawler",
+			errors.New("browser crashed"),
+			false,
+			false,
+			"capture failed",
+		},
+		{
+			"size",
+			service.ErrSizeLimit,
+			false,
+			false,
+			"capture exceeded archive size limit",
+		},
+		{
+			"upload",
+			nil,
+			true,
+			false,
+			"internal server error",
+		},
+		{
+			"insert",
+			nil,
+			false,
+			true,
+			"internal server error",
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(
+					t,
+					func(context.Context, link.Link) (archive.Result, error) {
+						return archive.Result{
+							WACZ:      []byte("x"),
+							Hash:      make([]byte, 32),
+							ReplayURL: "https://example.com",
+						}, tc.err
+					},
+				)
+				f.objects.fail = tc.upload
+				if tc.insert {
+					if _, e := f.db.Capture.Exec(
+						t.Context(),
+						"alter table capture add constraint force_failure check (false)",
+					); e != nil {
+						t.Fatal(e)
+					}
+				}
+
+				j := terminal(
+					t,
+					f,
+					create(
+						t,
+						f,
+						"example.com",
+					).ID,
+				)
+				if j.Status != "failed" || j.Error == nil ||
+					j.Error.Error.Message != tc.message {
+					t.Fatalf("%+v", j)
+				}
+
+				if f.objects.count() != 0 {
+					t.Fatal("orphaned upload")
+				}
+			},
+		)
+	}
+}
+
+func TestPolicyAndPurge(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	j := terminal(
+		t,
+		f,
+		create(
+			t,
+			f,
+			"example.com/path",
+		).ID,
+	)
+	if j.Result == nil {
+		t.Fatal(j)
+	}
+
+	request(
+		t,
+		f.admin.URL,
+		"POST",
+		"/v1/denylist/deny-and-purge",
+		map[string]string{"link": "example.com/path"},
+		202,
+	)
+	request(
+		t,
+		f.public.URL,
+		"POST",
+		"/v1/capture",
+		map[string]string{"link": "example.com/path/child"},
+		403,
+	)
+	request(
+		t,
+		f.admin.URL,
+		"POST",
+		"/v1/denylist/check",
+		map[string]string{"link": "example.com/pathology"},
+		204,
+	)
+	request(
+		t,
+		f.admin.URL,
+		"POST",
+		"/v1/allowlist/add",
+		map[string]string{"link": "example.com/path/allowed"},
+		204,
+	)
+	request(
+		t,
+		f.admin.URL,
+		"POST",
+		"/v1/allowlist/check",
+		map[string]string{"link": "example.com/path/allowed"},
+		204,
+	)
+	if j := terminal(
+		t,
+		f,
+		create(
+			t,
+			f,
+			"example.com/path/allowed",
+		).ID,
+	); j.Status != "succeeded" {
+		t.Fatal(j)
+	}
+
+	until := time.Now().Add(3 * time.Second)
+
+	for time.Now().Before(until) {
+		c, e := f.db.ByID(t.Context(), j.Result.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+
+		if c == nil {
+			return
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatal("purge did not finish")
+}
+
+func TestDeduplication(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	first := terminal(
+		t,
+		f,
+		create(
+			t,
+			f,
+			"example.com",
+		).ID,
+	)
+	if _, e := f.db.Shared.Exec(
+		t.Context(),
+		"update crawl_job set created_at=created_at-interval '2 minutes'",
+	); e != nil {
+		t.Fatal(e)
+	}
+
+	second := terminal(
+		t,
+		f,
+		create(
+			t,
+			f,
+			"example.com",
+		).ID,
+	)
+	if first.Result == nil || second.Result == nil ||
+		first.Result.ID != second.Result.ID {
+		t.Fatalf(
+			"%+v %+v",
+			first,
+			second,
+		)
+	}
+
+	if f.objects.count() != 1 {
+		t.Fatal("dedup uploaded another archive")
+	}
+}
+
+func TestPaginationRoundTrip(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	// One link per prefix page exercises continuation within a link and across links.
+	f.svc.Config.CapturesLinksPerPageMax = 1
+
+	for _, path := range []string{
+		"a",
+		"b",
+		"c",
+	} {
+		for range 5 {
+			l, _ := link.Parse("example.com/"+path, 32768)
+			if _, e := f.db.Insert(
+				t.Context(),
+				uuid.New(),
+				l,
+				make([]byte, 32),
+				"https://"+l.Key,
+			); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+
+	for _, prefix := range []bool{
+		false,
+		true,
+	} {
+		t.Run(
+			fmt.Sprint(prefix),
+			func(t *testing.T) {
+				endpoint := "/v1/capture?link=example.com/a"
+				if prefix {
+					endpoint = "/v1/capture/prefix?prefix=example.com"
+				}
+
+				var previous []uuid.UUID
+				token := ""
+				seen := map[uuid.UUID]bool{}
+
+				for range 12 {
+					var p store.Page
+					b := request(
+						t,
+						f.public.URL,
+						"GET",
+						endpoint+"&page_token="+url.QueryEscape(token),
+						nil,
+						200,
+					)
+					if e := json.Unmarshal(b, &p); e != nil {
+						t.Fatal(e)
+					}
+
+					ids := []uuid.UUID{}
+
+					for _, item := range p.Items {
+						if seen[item.ID] {
+							t.Fatal("duplicate across pages")
+						}
+
+						seen[item.ID] = true
+						ids = append(ids, item.ID)
+					}
+					// Prefix cursors summarize earlier links from their newest captures;
+					// they do not remember a short final page from the preceding link.
+					if previous != nil && p.Previous != "" && (!prefix || len(previous) == 2) {
+						var back store.Page
+						b = request(
+							t,
+							f.public.URL,
+							"GET",
+							endpoint+"&page_token="+url.QueryEscape(p.Previous),
+							nil,
+							200,
+						)
+						if e := json.Unmarshal(b, &back); e != nil {
+							t.Fatal(e)
+						}
+
+						if len(back.Items) != len(previous) {
+							t.Fatalf(
+								"reverse page length %d want %d",
+								len(back.Items),
+								len(previous),
+							)
+						}
+
+						for i, x := range back.Items {
+							if x.ID != previous[i] {
+								t.Fatal("reverse page differs")
+							}
+						}
+					}
+
+					if p.Next == "" {
+						want := 5
+						if prefix {
+							want = 15
+						}
+
+						if len(seen) != want {
+							t.Fatalf(
+								"saw %d captures, want %d",
+								len(seen),
+								want,
+							)
+						}
+
+						return
+					}
+
+					previous = ids
+					token = p.Next
+				}
+
+				t.Fatal("pagination loop")
+			},
+		)
+	}
+}
+
+func TestDatabaseFaultRecovery(t *testing.T) {
+	t.Parallel()
+	db, c := database(t)
+	upstream, _ := url.Parse(c.CaptureDSN)
+	gate, e := testsupport.NewGate(t.Context(), upstream.Host)
+	if e != nil {
+		t.Fatal(e)
+	}
+
+	defer gate.Close()
+	upstream.Host = gate.Address()
+	c.CaptureDSN = upstream.String()
+	faulted, e := store.Open(t.Context(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+
+	defer faulted.Close()
+	_ = db
+	gate.Delay(time.Second, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, e = faulted.LinkPage(
+		ctx,
+		"example.com",
+		"",
+		2,
+	)
+	if e == nil || time.Since(started) > time.Second {
+		t.Fatalf("query ignored deadline: %v", e)
+	}
+
+	gate.Delay(0, 0)
+	gate.Disconnect()
+	until := time.Now().Add(3 * time.Second)
+
+	for time.Now().Before(until) {
+		if _, e = faulted.LinkPage(
+			t.Context(),
+			"example.com",
+			"",
+			2,
+		); e == nil {
+			return
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	t.Fatal(e)
+}

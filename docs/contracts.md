@@ -11,7 +11,10 @@ Source-of-truth schemas live under `schema/`:
 - Shared DTOs: `schema/common/common.yaml`
 - Additional DTO sources: `schema/cdp.yaml`, `schema/browsertrix_pages.yaml`, `schema/wacz.yaml`
 
-DTOs are generated into the build tree via `userver_target_generate_chaotic` from `webshotd/CMakeLists.txt`.
+Public DTOs are generated into `internal/api/` by `go generate ./internal/api`.
+The generator uses oapi-codegen with the standard `uuid.UUID` type. The service
+uses standard JSON v2 and rejects unknown request fields. OpenAPI remains YAML
+because that is its native source format; service and runtime settings are TOML.
 
 When a schema changes, keep these aligned in the same change:
 
@@ -23,6 +26,10 @@ When a schema changes, keep these aligned in the same change:
 ## SQL contracts
 
 - Database bootstrap schemas live under:
-  - `webshotd/sql/schema/capture_meta_db/`
-  - `webshotd/sql/schema/shared_state_db/`
-- Query contracts live in `webshotd/sql/query/*.sql`.
+  - `sql/schema/capture_meta_db/`
+  - `sql/schema/shared_state_db/`
+- Query contracts live in `sql/query/*.sql`.
+
+SQL is embedded directly into the Go service. Both pgx pools connect to primary
+endpoints; replica routing and failover belong to the database infrastructure.
+pgmigrate still owns migration history and its native YAML settings.

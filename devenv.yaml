@@ -1,15 +1,13 @@
 inputs:
   devenv:
-    url: github:cachix/devenv/v2.1.2?dir=src/modules
+    url: github:cachix/devenv/v2.3.1?dir=src/modules
   git-hooks:
     url: github:cachix/git-hooks.nix
     inputs:
       nixpkgs:
         follows: nixpkgs
   nixpkgs:
-    url: github:NixOS/nixpkgs/cc1e0e027707ad53dddae39d3b3e992262c7d8c7
-  seaweedfsNixpkgs:
-    url: github:NixOS/nixpkgs/a672be65651c80d3f592a89b3945466584a22069
+    url: github:NixOS/nixpkgs/nixos-unstable
   treefmt-nix:
     url: github:numtide/treefmt-nix
     inputs:
@@ -17,18 +15,6 @@ inputs:
         follows: nixpkgs
   pgmigrateSrc:
     url: github:yandex/pgmigrate/76a0eec2cabadae6f3a66527d7e421ca2797bf90
-    flake: false
-  uniAlgoSrc:
-    url: github:uni-algo/uni-algo/6c091fa266ac03a852128429af3b7481cf50a0ab
-    flake: false
-  userverSrc:
-    url: github:userver-framework/userver/ba2ae1fefaebacd41647d6b3fcf5023546a67065
-    flake: false
-  yandexTaxiTestsuiteSrc:
-    url: github:yandex/yandex-taxi-testsuite/183bdc16a65cc050e3aee79ee7088f778f6e9666
-    flake: false
-  boostSmlSrc:
-    url: github:stateforward/sml.cpp/4a7109b5dd4aae40e78304e3ac03440ccc35031e
     flake: false
   rapidocSrc:
     url: https://registry.npmjs.org/rapidoc/-/rapidoc-9.3.8.tgz
@@ -50,10 +36,4 @@ inputs:
     flake: false
   replaywebpageSrc:
     url: https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.4.4.tgz
-    flake: false
-  transliterateSrc:
-    url: https://files.pythonhosted.org/packages/source/t/transliterate/transliterate-1.10.2.tar.gz
-    flake: false
-  websocketsSrc:
-    url: https://files.pythonhosted.org/packages/source/w/websockets/websockets-12.0.tar.gz
     flake: false

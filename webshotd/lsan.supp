@@ -1,4 +1,0 @@
-# Ignore OpenSSL init leak sometimes created by libcurl
-leak:CRYPTO_malloc
-leak:OPENSSL_init_crypto
-leak:libcrypto

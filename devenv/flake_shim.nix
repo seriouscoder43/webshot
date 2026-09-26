@@ -61,7 +61,7 @@ in {
     packages = forEachSystem (system: let
       webshot = callModule {
         inherit inputs root system;
-        path = "webshotd/devenv_module.nix";
+        path = "devenv/webshotd.nix";
       };
       packaging = callModule {
         inherit inputs root system;

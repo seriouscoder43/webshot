@@ -1,0 +1,30 @@
+# Go guidelines
+
+Use Go 1.27 from devenv (`pkgs.go_1_27`). Use ordinary Go integers, strings,
+errors, goroutines and contexts. Validate external configuration and protocol
+boundaries; do not reproduce the previous checked-arithmetic/type framework.
+
+Use the standard `uuid` and `encoding/json/v2` packages. Dependencies remain
+appropriate for PostgreSQL, S3, TOML, WHATWG URLs and browser protocols. Keep
+composition explicit in `internal/daemon`; avoid service locators and frameworks.
+
+All shipped Go binaries must build with `CGO_ENABLED=0`. The seccomp policy is
+assembled in pure Go. Race tests enable cgo only for the test instrumentation.
+Chromium, PostgreSQL, SeaweedFS and s6 remain separate executables.
+
+Preserve cgroup limits, namespace isolation, seccomp, egress policy, archive
+identity and API contracts. Test asynchronous failures and cancellation through
+the real database rather than reproducing implementation details in mocks.
+
+Parallel integration tests own independent databases, buckets, ports and state.
+Browser tests require a delegated cgroup and never skip isolation checks.
+
+Keep handwritten code easy to scan: put arguments and fields of substantial
+calls, declarations and literals on separate lines. Expand function bodies and
+callbacks instead of packing statements onto one line. Separate logical stages
+with blank lines, keeping an operation and its error check together. Group
+standard-library imports before third-party imports, and retain gofmt formatting.
+
+Check gopls diagnostics with the integration and browserintegration build tags
+as well as normal builds. Fix deprecations and modernization suggestions instead
+of suppressing them.

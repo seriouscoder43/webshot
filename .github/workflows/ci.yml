@@ -6,8 +6,8 @@ defaults:
   run:
     shell: bash
 jobs:
-  test-san:
-    name: build, test
+  test:
+    name: static build, race tests, browser replay
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -25,75 +25,22 @@ jobs:
           name: ${{ secrets.CACHIX_CACHE_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
           useDaemon: false
-      - name: Allow unprivileged userns (CI)
+      - name: Allow browser namespaces
         run: |
-          set -euo pipefail
           if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
-            echo "before: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            echo "after:  $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
-          else
-            echo "no /proc/sys/kernel/apparmor_restrict_unprivileged_userns on this runner"
           fi
-      - name: Build, test
-        run: |
-          set -euo pipefail
-          mkdir -p ci-artifacts
-          ./.github/run_devenv_task.sh ci-artifacts/devBuild.log tasks run proj:devBuild
-          ulimit -c unlimited || true
-          ./.github/run_devenv_task.sh ci-artifacts/devTest.log tasks run proj:devTest
-      - name: Collect failure artifacts
+      - name: Build and test in one devenv session
+        run: ./.github/run_devenv_task.sh ci-artifacts/test.log tasks run proj:devTest
+      - name: Collect failure diagnostics
         if: failure()
         run: |
-          set -euo pipefail
-          mkdir -p ci-artifacts/collect
-          cp -a build/webshotd/san/Testing/Temporary ci-artifacts/collect/ctest || true
-          cp -a build/webshotd/san/test ci-artifacts/collect/test-dir || true
-          cp -a build/webshotd/san/runtime_root/webshotd ci-artifacts/collect/runtime-root || true
-          mkdir -p ci-artifacts/collect/browser-runs
-          while IFS= read -r -d '' source_path; do
-            run_name="$(basename "$(dirname "$source_path")")"
-            target_dir="ci-artifacts/collect/browser-runs/${run_name}"
-            mkdir -p "$target_dir"
-            cp -a "$source_path" "$target_dir/" || true
-          done < <(
-            find /tmp/webshot/browser-runs -maxdepth 2 -type f \
-              \( -name 'cdp-trace.jsonl' -o -name 'phase.txt' \) \
-              -print0 2>/dev/null
-          )
-          tar -C / -czf ci-artifacts/collect/tmp-webshot.tgz tmp/webshot || true
-          if [[ -d /tmp/run ]]; then
-            tar -C / -czf ci-artifacts/collect/tmp-run.tgz tmp/run || true
-          fi
-          mkdir -p ci-artifacts/collect/core-dumps ci-artifacts/collect/backtraces
-          binary_path=build/webshotd/san/runtime_root/webshotd
-          while IFS= read -r -d '' core_path; do
-            safe_name="$(printf '%s' "$core_path" | sed 's#^/##; s#[^A-Za-z0-9._-]#_#g')"
-            cp -a "$core_path" "ci-artifacts/collect/core-dumps/${safe_name}" || true
-            if [[ -x "$binary_path" ]]; then
-              ./delegated_devenv.sh shell -- \
-                gdb -batch -q "$binary_path" "$core_path" \
-                -ex 'set pagination off' \
-                -ex 'thread apply all bt full' \
-                > "ci-artifacts/collect/backtraces/${safe_name}.bt.txt" 2>&1 || true
-            fi
-          done < <(
-            find build/webshotd/san /tmp/webshot -type f \
-              \( -name 'core' -o -name 'core.*' -o -name '*.core' \) \
-              -print0 2>/dev/null
-          )
-      - name: Upload failure artifacts
+          mkdir -p ci-artifacts
+          tar -czf ci-artifacts/runtime.tgz /tmp/webshot /tmp/ws-browser-* /tmp/ws-e2e-* 2>/dev/null || true
+      - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: test-san-${{ github.run_number }}-${{ github.sha }}
+          name: go-tests-${{ github.run_number }}-${{ github.sha }}
           path: ci-artifacts
           retention-days: 7
-      - name: Cleanup infra
-        if: always()
-        run: |
-          set -euo pipefail
-          ./delegated_devenv.sh tasks run proj:devDown || true
-          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
-          fi

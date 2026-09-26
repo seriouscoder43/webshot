@@ -1,0 +1,137 @@
+// Package link preserves Webshot's normalized URL and PostgreSQL prefix keys.
+package link
+
+import (
+	"encoding/hex"
+	"errors"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	whatwg "github.com/nlnwa/whatwg-url/url"
+	"golang.org/x/text/unicode/norm"
+)
+
+var ErrInvalid = errors.New("invalid link")
+
+var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
+type Link struct {
+	Key, Host, Path string
+}
+
+func Parse(input string, maxBytes int) (Link, error) {
+	if !utf8.ValidString(input) {
+		return Link{}, ErrInvalid
+	}
+
+	input = strings.Trim(norm.NFC.String(input), " \t\r\n\v\f")
+	if strings.HasPrefix(input, "//") {
+		return Link{}, ErrInvalid
+	}
+
+	if !scheme.MatchString(input) {
+		input = "http://" + input
+	} else if !strings.HasPrefix(input, "http://") &&
+		!strings.HasPrefix(input, "https://") {
+		return Link{}, ErrInvalid
+	}
+
+	if len(input) > maxBytes {
+		return Link{}, ErrInvalid
+	}
+
+	u, err := whatwg.Parse(input)
+	if err != nil || u.Hostname() == "" ||
+		(u.Scheme() != "http" && u.Scheme() != "https") {
+		return Link{}, ErrInvalid
+	}
+
+	if _, err := netip.ParseAddr(strings.Trim(u.Hostname(), "[]")); err == nil {
+		return Link{}, ErrInvalid
+	}
+
+	u.SetUsername("")
+	u.SetPassword("")
+	u.SetHash("")
+	u.SetPort("")
+	u.SetHostname(strings.TrimSuffix(u.Hostname(), "."))
+	if len(strings.TrimSuffix(u.Href(false), "/")) > maxBytes {
+		return Link{}, ErrInvalid
+	}
+
+	u.SetProtocol("http")
+
+	return Link{
+		Key:  strings.TrimSuffix(strings.TrimPrefix(u.Href(false), "http://"), "/"),
+		Host: u.Hostname(),
+		Path: u.Pathname(),
+	}, nil
+}
+
+func (l Link) URL(https bool) string {
+	if https {
+		return "https://" + l.Key
+	}
+
+	return "http://" + l.Key
+}
+
+func (l Link) Prefix() string {
+	labels := strings.Split(l.Host, ".")
+	slices.Reverse(labels)
+
+	return strings.Join(labels, ".") + strings.TrimSuffix(l.Path, "/")
+}
+
+func Tree(prefix string) string {
+	host, path, hasPath := strings.Cut(prefix, "/")
+	var b strings.Builder
+	b.WriteString("h")
+	appendPart := func(s string) {
+		if s == "" {
+			b.WriteString(".x")
+
+			return
+		}
+
+		for len(s) > 0 {
+			n := min(len(s), 127)
+			b.WriteString(".x")
+			b.WriteString(hex.EncodeToString([]byte(s[:n])))
+			s = s[n:]
+		}
+	}
+
+	for label := range strings.SplitSeq(host, ".") {
+		appendPart(label)
+	}
+
+	if hasPath {
+		b.WriteString(".p")
+
+		for part := range strings.SplitSeq(path, "/") {
+			appendPart(part)
+		}
+	}
+
+	return b.String()
+}
+
+// PrefixUpper is the exclusive byte boundary used by PostgreSQL's C collation.
+func PrefixUpper(prefix string) *string {
+	b := []byte(prefix)
+
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 255 {
+			b[i]++
+			s := string(b[:i+1])
+
+			return &s
+		}
+	}
+
+	return nil
+}

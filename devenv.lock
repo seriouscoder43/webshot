@@ -1,36 +1,19 @@
 {
   "nodes": {
-    "boostSmlSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1775106635,
-        "narHash": "sha256-gRBOpIQwUvzKP+eUSMA74qu70JbL5BegB7FFq0GpZsI=",
-        "owner": "stateforward",
-        "repo": "sml.cpp",
-        "rev": "4a7109b5dd4aae40e78304e3ac03440ccc35031e",
-        "type": "github"
-      },
-      "original": {
-        "owner": "stateforward",
-        "repo": "sml.cpp",
-        "rev": "4a7109b5dd4aae40e78304e3ac03440ccc35031e",
-        "type": "github"
-      }
-    },
     "devenv": {
       "locked": {
         "dir": "src/modules",
-        "lastModified": 1778705847,
-        "narHash": "sha256-EQnZCy7r4VMO6KDoytxHBa0mFbM1D9g1kaDfs/s0YZA=",
+        "lastModified": 1789149961,
+        "narHash": "sha256-zZB/UVcdL0VWuAPEe/ALY7onj8Q18efSUdL3ZJlUspk=",
         "owner": "cachix",
         "repo": "devenv",
-        "rev": "ea3d94ac9d6bf6a1313773170122ca4e2ef5a0be",
+        "rev": "2418e1b43797c44de5166176622c8d8fa0149871",
         "type": "github"
       },
       "original": {
         "dir": "src/modules",
         "owner": "cachix",
-        "ref": "v2.1.2",
+        "ref": "v2.3.1",
         "repo": "devenv",
         "type": "github"
       }
@@ -148,17 +131,17 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1776311487,
-        "narHash": "sha256-9U8bL9X/0R9cZD3Uc/mN37AWvv5dB4WQqqjLRAxQfas=",
+        "lastModified": 1789684949,
+        "narHash": "sha256-ZKhUe/2IJUq1JhKxKMu8rbkgSGmPP2ZCqlIPn40aGCM=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "cc1e0e027707ad53dddae39d3b3e992262c7d8c7",
+        "rev": "e554fab72f81915600f3f449b786fd9af40439a5",
         "type": "github"
       },
       "original": {
         "owner": "NixOS",
+        "ref": "nixos-unstable",
         "repo": "nixpkgs",
-        "rev": "cc1e0e027707ad53dddae39d3b3e992262c7d8c7",
         "type": "github"
       }
     },
@@ -220,7 +203,6 @@
     },
     "root": {
       "inputs": {
-        "boostSmlSrc": "boostSmlSrc",
         "devenv": "devenv",
         "git-hooks": "git-hooks",
         "htmxClientSideTemplatesSrc": "htmxClientSideTemplatesSrc",
@@ -232,42 +214,7 @@
         "pgmigrateSrc": "pgmigrateSrc",
         "rapidocSrc": "rapidocSrc",
         "replaywebpageSrc": "replaywebpageSrc",
-        "seaweedfsNixpkgs": "seaweedfsNixpkgs",
-        "transliterateSrc": "transliterateSrc",
-        "treefmt-nix": "treefmt-nix",
-        "uniAlgoSrc": "uniAlgoSrc",
-        "userverSrc": "userverSrc",
-        "websocketsSrc": "websocketsSrc",
-        "yandexTaxiTestsuiteSrc": "yandexTaxiTestsuiteSrc"
-      }
-    },
-    "seaweedfsNixpkgs": {
-      "locked": {
-        "lastModified": 1764947035,
-        "narHash": "sha256-EYHSjVM4Ox4lvCXUMiKKs2vETUSL5mx+J2FfutM7T9w=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "a672be65651c80d3f592a89b3945466584a22069",
-        "type": "github"
-      },
-      "original": {
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "a672be65651c80d3f592a89b3945466584a22069",
-        "type": "github"
-      }
-    },
-    "transliterateSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1537217555,
-        "narHash": "sha256-GLdzlTRMtN9y9GuUg8hXjKJPuD8kpmeqy0/MfXPOvQw=",
-        "type": "tarball",
-        "url": "https://files.pythonhosted.org/packages/source/t/transliterate/transliterate-1.10.2.tar.gz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://files.pythonhosted.org/packages/source/t/transliterate/transliterate-1.10.2.tar.gz"
+        "treefmt-nix": "treefmt-nix"
       }
     },
     "treefmt-nix": {
@@ -287,70 +234,6 @@
       "original": {
         "owner": "numtide",
         "repo": "treefmt-nix",
-        "type": "github"
-      }
-    },
-    "uniAlgoSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1704463399,
-        "narHash": "sha256-XYZs8Kx13Y+LZk5xuC3VfwZGDTOvmrNQNHCoZxOGS70=",
-        "owner": "uni-algo",
-        "repo": "uni-algo",
-        "rev": "6c091fa266ac03a852128429af3b7481cf50a0ab",
-        "type": "github"
-      },
-      "original": {
-        "owner": "uni-algo",
-        "repo": "uni-algo",
-        "rev": "6c091fa266ac03a852128429af3b7481cf50a0ab",
-        "type": "github"
-      }
-    },
-    "userverSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1773256359,
-        "narHash": "sha256-gnf+Th0oYPBPeoyL5DjH3yDEfY9k+zXSxjgt8RES9Wc=",
-        "owner": "userver-framework",
-        "repo": "userver",
-        "rev": "ba2ae1fefaebacd41647d6b3fcf5023546a67065",
-        "type": "github"
-      },
-      "original": {
-        "owner": "userver-framework",
-        "repo": "userver",
-        "rev": "ba2ae1fefaebacd41647d6b3fcf5023546a67065",
-        "type": "github"
-      }
-    },
-    "websocketsSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1697896592,
-        "narHash": "sha256-2Q7DIXQad1J+mx1pm5WVx53kKAf/HtxiyAcChwYvJ00=",
-        "type": "tarball",
-        "url": "https://files.pythonhosted.org/packages/source/w/websockets/websockets-12.0.tar.gz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://files.pythonhosted.org/packages/source/w/websockets/websockets-12.0.tar.gz"
-      }
-    },
-    "yandexTaxiTestsuiteSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1771266117,
-        "narHash": "sha256-45c/jxjKu1aDMU9ioEWbaQCUrN9RYO3VL5FTiCxttL8=",
-        "owner": "yandex",
-        "repo": "yandex-taxi-testsuite",
-        "rev": "183bdc16a65cc050e3aee79ee7088f778f6e9666",
-        "type": "github"
-      },
-      "original": {
-        "owner": "yandex",
-        "repo": "yandex-taxi-testsuite",
-        "rev": "183bdc16a65cc050e3aee79ee7088f778f6e9666",
         "type": "github"
       }
     }

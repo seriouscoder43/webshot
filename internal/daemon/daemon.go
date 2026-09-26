@@ -1,0 +1,171 @@
+// Package daemon is the composition root for webshotd.
+package daemon
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/crawler"
+	"github.com/seriouscoder43/webshot/internal/sandbox"
+	"github.com/seriouscoder43/webshot/internal/service"
+	"github.com/seriouscoder43/webshot/internal/storage"
+	"github.com/seriouscoder43/webshot/internal/store"
+)
+
+type Ready struct {
+	Public string `json:"public"`
+	Admin  string `json:"admin"`
+}
+
+func Run(ctx context.Context, c config.Config) error {
+	if err := sandbox.ValidateRoot(c.CgroupRoot); err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(c.StateDir, 0700); err != nil {
+		return err
+	}
+
+	db, err := store.Open(ctx, c)
+	if err != nil {
+		return err
+	}
+
+	defer db.Close()
+	objects, err := storage.New(ctx, c)
+	if err != nil {
+		return err
+	}
+
+	lifetime, cancel := context.WithCancel(ctx)
+	defer cancel()
+	svc := service.New(
+		lifetime,
+		c,
+		db,
+		objects,
+		&crawler.Runner{
+			Config: c,
+			Policy: db,
+		},
+	)
+	defer svc.Stop()
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		objects.RefreshLoop(lifetime)
+	}()
+	defer func() {
+		cancel()
+		<-refreshDone
+	}()
+	handlers := []http.Handler{}
+	public, admin := svc.Handlers()
+	handlers = append(
+		handlers,
+		public,
+		admin,
+	)
+	var servers []*http.Server
+	var listeners []net.Listener
+	defer func() {
+		for _, s := range servers {
+			_ = s.Close()
+		}
+
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}()
+
+	for i, address := range []string{
+		c.Listen,
+		c.AdminListen,
+	} {
+		l, err := net.Listen("tcp", address)
+		if err != nil {
+			return err
+		}
+
+		listeners = append(listeners, l)
+		servers = append(
+			servers,
+			&http.Server{
+				Handler:           handlers[i],
+				ReadHeaderTimeout: 5 * time.Second,
+				ReadTimeout:       65 * time.Second,
+				WriteTimeout:      65 * time.Second,
+				IdleTimeout:       60 * time.Second,
+				MaxHeaderBytes:    65536,
+			},
+		)
+	}
+
+	readyPath := filepath.Join(c.StateDir, "ready.json")
+	defer os.Remove(readyPath)
+	b, _ := json.Marshal(
+		Ready{
+			Public: listeners[0].Addr().String(),
+			Admin:  listeners[1].Addr().String(),
+		},
+	)
+	if err = os.WriteFile(
+		readyPath,
+		b,
+		0600,
+	); err != nil {
+		return err
+	}
+
+	failed := make(chan error, 2)
+
+	for i, s := range servers {
+		go func() {
+			if err := s.Serve(listeners[i]); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				failed <- err
+			}
+		}()
+	}
+
+	slog.Info(
+		"webshotd ready",
+		"public",
+		listeners[0].Addr(),
+		"admin",
+		listeners[1].Addr(),
+	)
+
+	select {
+	case <-ctx.Done():
+	case err = <-failed:
+		cancel()
+	}
+
+	shutdown, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShutdown()
+
+	for _, s := range servers {
+		if e := s.Shutdown(shutdown); e != nil {
+			slog.Warn(
+				"HTTP shutdown",
+				"error",
+				e,
+			)
+		}
+	}
+
+	if err != nil {
+		return fmt.Errorf("HTTP server: %w", err)
+	}
+
+	return nil
+}
