@@ -20,10 +20,13 @@
     };
     unicode_hygiene = {
       enable = true;
-      entry = "python3 check_unicode_hygiene.py";
-      package = pkgs.python3;
+      entry = "bash check_unicode_hygiene.sh";
+      package = pkgs.bash;
+      extraPackages = [pkgs.git pkgs.findutils pkgs.libiconv pkgs.ripgrep];
       language = "system";
       files = "";
+      pass_filenames = false;
+      always_run = true;
     };
   };
 }
