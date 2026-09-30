@@ -15,6 +15,7 @@ func main() {
 	for _, spec := range []struct {
 		path, pkg, out string
 	}{
+		{"../../schema/internal/capture.yaml", "capture", "../capture/types.gen.go"},
 		{
 			"../../schema/common/common.yaml",
 			"common",

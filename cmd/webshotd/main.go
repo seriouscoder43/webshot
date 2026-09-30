@@ -8,11 +8,14 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/daemon"
+	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/telemetry"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func main() {
@@ -21,6 +24,7 @@ func main() {
 		"config/dev.toml",
 		"TOML configuration file",
 	)
+	initStorage := flag.Bool("init-storage", false, "initialize development S3 bucket and CORS, then exit")
 	flag.Parse()
 	slog.SetDefault(slog.New(telemetry.LogHandler{Handler: slog.NewJSONHandler(os.Stderr, nil)}))
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
@@ -38,7 +42,18 @@ func main() {
 		syscall.SIGTERM,
 	)
 	defer cancel()
-	if err = daemon.Run(ctx, c); err != nil {
+	if *initStorage {
+		ctx, stop := context.WithTimeout(ctx, 30*time.Second)
+		defer stop()
+		var objects *storage.Client
+		objects, err = storage.New(ctx, c, noop.NewTracerProvider().Tracer("bootstrap"))
+		if err == nil {
+			err = objects.EnsureBucket(ctx)
+		}
+	} else {
+		err = daemon.Run(ctx, c)
+	}
+	if err != nil {
 		slog.Error(
 			"webshotd failed",
 			"error",

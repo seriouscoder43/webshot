@@ -25,18 +25,13 @@ jobs:
           name: ${{ secrets.CACHIX_CACHE_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
           useDaemon: false
-      - name: Allow browser namespaces
-        run: |
-          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
       - name: Build and test in one devenv session
-        run: ./.github/run_devenv_task.sh ci-artifacts/test.log tasks run proj:devTest
+        run: ./.github/run_devenv_task.sh ci-artifacts/test.log shell -- scripts/ci.sh
       - name: Collect failure diagnostics
         if: failure()
         run: |
           mkdir -p ci-artifacts
-          tar -czf ci-artifacts/runtime.tgz /tmp/webshot /tmp/ws-browser-* /tmp/ws-e2e-* 2>/dev/null || true
+          .devenv/profile/bin/kubectl --context kind-webshot-declarative get pods -A > ci-artifacts/pods.txt 2>&1 || true
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

@@ -1,0 +1,59 @@
+{{- if .Values.dev }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: webshot-storage-{{ printf "%s%s" .Values.images.webshotd (include "webshot.config" .) | sha256sum | trunc 16 }}
+  namespace: webshot
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app: migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: migrate
+        image: {{ .Values.images.webshotd | quote }}
+        args:
+        - --config
+        - /config/webshot.toml
+        - --init-storage
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: '1'
+            memory: 256Mi
+        volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+        - name: credentials
+          mountPath: /credentials
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: webshot-config
+      - name: credentials
+        secret:
+          secretName: {{ .Values.credentials.application | quote }}
+{{- end }}

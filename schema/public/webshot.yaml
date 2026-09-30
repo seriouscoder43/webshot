@@ -55,6 +55,12 @@ paths:
                   value:
                     error:
                       message: "page_token: invalid page_token"
+        '429':
+          description: The pending capture queue is full.
+          content:
+            application/json:
+              schema:
+                $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
         '500':
           description: Internal server error.
           content:

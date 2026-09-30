@@ -8,8 +8,14 @@ import (
 )
 
 func TestTOML(t *testing.T) {
-	valid := `pg_capture_meta_db_dsn = "postgresql://localhost/capture"
-pg_shared_state_db_dsn = "postgresql://localhost/shared"
+	dir := t.TempDir()
+	for _, name := range []string{"capture", "shared"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("postgresql://localhost/"+name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := `pg_capture_meta_db_dsn_file = "` + filepath.Join(dir, "capture") + `"
+pg_shared_state_db_dsn_file = "` + filepath.Join(dir, "shared") + `"
 allowlist_only = true
 crawler_size_limit_mib = 8
 `
@@ -23,6 +29,7 @@ crawler_size_limit_mib = 8
 			valid,
 			true,
 		},
+		{"plaintext rejected", valid + "pg_capture_meta_db_dsn = \"secret\"\n", false},
 		{
 			"unknown",
 			valid + "misspelled_setting = 1\n",
@@ -85,7 +92,15 @@ func TestWriteRoundTrip(t *testing.T) {
 	c := Defaults()
 	c.CaptureDSN = "postgresql://localhost/capture"
 	c.SharedDSN = "postgresql://localhost/shared"
-	path := filepath.Join(t.TempDir(), "config.toml")
+	dir := t.TempDir()
+	c.CaptureDSNFile = filepath.Join(dir, "capture")
+	c.SharedDSNFile = filepath.Join(dir, "shared")
+	for path, value := range map[string]string{c.CaptureDSNFile: c.CaptureDSN, c.SharedDSNFile: c.SharedDSN} {
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "config.toml")
 	if err := Write(path, c); err != nil {
 		t.Fatal(err)
 	}

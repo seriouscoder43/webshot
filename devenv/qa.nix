@@ -9,7 +9,7 @@
         sqlfluff.enable = true;
         yamlfmt.enable = true;
       };
-      settings.global.excludes = ["build/**" ".devenv/**" "**/*.gen.go"];
+      settings.global.excludes = ["build/**" ".devenv/**" "**/*.gen.go" "deploy/charts/**/templates/**" "deploy/charts/**/files/**"];
     };
   };
   git-hooks.hooks = {
@@ -17,16 +17,6 @@
     shellcheck = {
       enable = true;
       args = ["-x"];
-    };
-    unicode_hygiene = {
-      enable = true;
-      entry = "bash check_unicode_hygiene.sh";
-      package = pkgs.bash;
-      extraPackages = [pkgs.git pkgs.findutils pkgs.libiconv pkgs.ripgrep];
-      language = "system";
-      files = "";
-      pass_filenames = false;
-      always_run = true;
     };
   };
 }

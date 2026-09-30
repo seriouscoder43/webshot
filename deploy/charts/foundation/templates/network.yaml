@@ -1,0 +1,157 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: captured
+  namespace: webshot-capture
+spec:
+  endpointSelector:
+    matchLabels:
+      app: captured
+  ingress: []
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: webshot
+            k8s:app: egressd
+      toPorts:
+        - ports:
+            - port: '8080'
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: webshot
+            k8s:app: webshotd
+      toPorts:
+        - ports:
+            - port: '8443'
+              protocol: TCP
+  egressDeny:
+    - toEntities:
+        - host
+        - remote-node
+        - kube-apiserver
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: webshot
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: webshot-capture
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: webshotd
+  namespace: webshot
+spec:
+  podSelector:
+    matchLabels:
+      app: webshotd
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: webshot-capture
+          podSelector:
+            matchLabels:
+              app: captured
+      ports:
+        - port: 8443
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              webshot.io/public-gateway: 'true'
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    - {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egressd
+  namespace: webshot
+spec:
+  podSelector:
+    matchLabels:
+      app: egressd
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: webshot-capture
+          podSelector:
+            matchLabels:
+              app: captured
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    - {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: migrate
+  namespace: webshot
+spec:
+  podSelector:
+    matchLabels:
+      app: migrate
+  policyTypes: [Egress]
+  egress:
+    - {}
+---
+# Publicly numbered cluster addresses must not become browser destinations.
+# PostgreSQL and DNS use separate ports; dev fixtures have explicit 18080/18443 routes.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: egressd-cluster-destinations
+  namespace: webshot
+spec:
+  endpointSelector:
+    matchLabels:
+      app: egressd
+  egressDeny:
+    - toEntities: [cluster, host, remote-node, kube-apiserver]
+      toPorts:
+        - ports:
+            - {port: '80', protocol: TCP}
+            - {port: '443', protocol: TCP}
+
+---
+# The trusted verifier waits for sockets before launching credential-free probes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: verifier-daemons, namespace: webshot}
+spec:
+  podSelector:
+    matchExpressions: [{key: app, operator: In, values: [webshotd, egressd]}]
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: verify}}}]
+      ports: [{port: 8080}, {port: 8443}]

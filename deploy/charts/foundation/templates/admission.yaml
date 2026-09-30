@@ -1,0 +1,31 @@
+# Publish the required generation before migrations or application rollout.
+# A previous daemon cannot schedule against stale verified labels after a failed apply.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: webshot-capture-generation}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  matchConditions:
+    - name: capture-namespace
+      expression: "request.namespace == 'webshot-capture'"
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:webshot:isolation-verifier' ||
+        (has(object.spec.nodeSelector) &&
+         'webshot.io/capture-isolation' in object.spec.nodeSelector &&
+         object.spec.nodeSelector['webshot.io/capture-isolation'] == '{{ include "webshot.generation" . }}' &&
+         (!has(object.spec.nodeName) || object.spec.nodeName == ''))
+      message: Capture pod requires the current verified isolation generation.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: webshot-capture-generation}
+spec:
+  policyName: webshot-capture-generation
+  validationActions: [Deny]

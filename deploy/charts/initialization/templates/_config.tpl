@@ -1,0 +1,1 @@
+../../foundation/templates/_config.tpl

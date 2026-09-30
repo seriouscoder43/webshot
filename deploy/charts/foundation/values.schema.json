@@ -1,0 +1,359 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "dev",
+    "kubeContext",
+    "certManager",
+    "images",
+    "credentials",
+    "capture",
+    "verification",
+    "application",
+    "route"
+  ],
+  "properties": {
+    "dev": {
+      "type": "boolean"
+    },
+    "kubeContext": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "pattern": "REPLACE|CHANGE_ME"
+      }
+    },
+    "certManager": {
+      "type": "object",
+      "required": [
+        "install"
+      ],
+      "properties": {
+        "install": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "images": {
+      "type": "object",
+      "required": [
+        "webshotd",
+        "captured",
+        "egressd",
+        "migrate",
+        "verify-isolation"
+      ],
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[^@\\s]+@sha256:[a-f0-9]{64}$"
+      }
+    },
+    "credentials": {
+      "type": "object",
+      "required": [
+        "application",
+        "egress",
+        "migration"
+      ],
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9.-]*$",
+        "not": {
+          "pattern": "REPLACE|CHANGE_ME"
+        }
+      }
+    },
+    "capture": {
+      "type": "object",
+      "required": [
+        "concurrency",
+        "cpu",
+        "memoryGiB",
+        "scratchMiB",
+        "timeoutSeconds",
+        "overheadSeconds",
+        "sizeMiB",
+        "networkRatio",
+        "allowlistOnly",
+        "httpsOnly"
+      ],
+      "properties": {
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "cpu": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "memoryGiB": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "scratchMiB": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 4096
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300
+        },
+        "overheadSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "sizeMiB": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "networkRatio": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "allowlistOnly": {
+          "type": "boolean"
+        },
+        "httpsOnly": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "verification": {
+      "type": "object",
+      "required": [
+        "revision",
+        "blocked"
+      ],
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "blocked": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "string",
+            "minLength": 3
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "application": {
+      "type": "object",
+      "required": [
+        "s3_endpoint",
+        "s3_bucket",
+        "public_base_url"
+      ],
+      "properties": {
+        "tracing_enabled": {
+          "type": "boolean"
+        },
+        "tracing_endpoint": {
+          "type": "string",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        },
+        "tracing_sample_ratio": {
+          "type": "number"
+        },
+        "pg_max_connections": {
+          "type": "integer"
+        },
+        "s3_bucket": {
+          "type": "string",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        },
+        "s3_endpoint": {
+          "type": "string",
+          "pattern": "^https?://[^ ]+$",
+          "minLength": 8,
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        },
+        "s3_region": {
+          "type": "string",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        },
+        "public_base_url": {
+          "type": "string",
+          "pattern": "^https?://[^ ]+$",
+          "minLength": 8,
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        },
+        "s3_timeout_ms": {
+          "type": "integer"
+        },
+        "s3_use_sts": {
+          "type": "boolean"
+        },
+        "s3_credentials_endpoint": {
+          "type": "string",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        },
+        "s3_credentials_duration_sec": {
+          "type": "integer"
+        },
+        "s3_credentials_refresh_margin_sec": {
+          "type": "integer"
+        },
+        "s3_credentials_refresh_retry_sec": {
+          "type": "integer"
+        },
+        "url_bytes_max": {
+          "type": "integer"
+        },
+        "captures_page_max": {
+          "type": "integer"
+        },
+        "captures_per_link_max": {
+          "type": "integer"
+        },
+        "captures_links_per_page_max": {
+          "type": "integer"
+        },
+        "link_ratelimit_sec": {
+          "type": "integer"
+        },
+        "crawl_job_retention_sec": {
+          "type": "integer"
+        },
+        "crawl_job_cleanup_interval_sec": {
+          "type": "integer"
+        },
+        "purge_job_timeout_sec": {
+          "type": "integer"
+        },
+        "purge_delete_batch_size": {
+          "type": "integer"
+        },
+        "max_requests": {
+          "type": "integer"
+        },
+        "crawler_post_load_delay_sec": {
+          "type": "integer"
+        },
+        "crawler_net_idle_wait_sec": {
+          "type": "integer"
+        },
+        "crawler_page_extra_delay_sec": {
+          "type": "integer"
+        },
+        "crawler_behavior_timeout_sec": {
+          "type": "integer"
+        },
+        "crawler_devtools_startup_timeout_sec": {
+          "type": "integer"
+        },
+        "crawler_cdp_handshake_timeout_sec": {
+          "type": "integer"
+        },
+        "crawler_cdp_command_timeout_sec": {
+          "type": "integer"
+        },
+        "crawler_assert_url_is_text_page": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "route": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "gateway",
+        "namespace",
+        "hostname"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "gateway": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hostname": {
+          "type": "string",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "dev": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "images": {
+            "required": [
+              "postgres",
+              "seaweedfs",
+              "fixtures",
+              "replayprobe"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "route": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "route": {
+            "properties": {
+              "hostname": {
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

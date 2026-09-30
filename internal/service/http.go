@@ -468,6 +468,10 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	j, err := s.Create(r.Context(), l)
+	if errors.Is(err, store.ErrQueueFull) {
+		fail(w, 429, "capture queue is full")
+		return
+	}
 	if err != nil {
 		s.internalError(r.Context(), w, err)
 

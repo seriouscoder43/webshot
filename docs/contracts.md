@@ -8,6 +8,7 @@ Source-of-truth schemas live under `schema/`:
 
 - Public API: `schema/public/webshot.yaml`
 - Admin API: `schema/admin/webshot.yaml`
+- Internal capture protocol: `schema/internal/capture.yaml`
 - Shared DTOs: `schema/common/common.yaml`
 - Additional DTO sources: `schema/cdp.yaml`, `schema/browsertrix_pages.yaml`, `schema/wacz.yaml`
 
@@ -33,3 +34,8 @@ When a schema changes, keep these aligned in the same change:
 SQL is embedded directly into the Go service. Both pgx pools connect to primary
 endpoints; replica routing and failover belong to the database infrastructure.
 pgmigrate still owns migration history and its native YAML settings.
+
+The `webshot_schema_contract` singleton is checked by both daemons at startup.
+Increase its version in a migration when changing incompatible runtime contracts,
+and update the daemon's expected version in the same change. pgmigrate still owns
+migration history; the singleton is a compatibility guard, not a migration runner.

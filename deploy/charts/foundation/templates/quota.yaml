@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: capture-budget, namespace: webshot-capture}
+spec:
+  hard:
+    pods: {{ .Values.capture.concurrency | quote }}
+    requests.cpu: {{ mul .Values.capture.concurrency .Values.capture.cpu | quote }}
+    limits.cpu: {{ mul .Values.capture.concurrency .Values.capture.cpu | quote }}
+    requests.memory: {{ mul .Values.capture.concurrency .Values.capture.memoryGiB }}Gi
+    limits.memory: {{ mul .Values.capture.concurrency .Values.capture.memoryGiB }}Gi
+    requests.ephemeral-storage: {{ mul .Values.capture.concurrency .Values.capture.scratchMiB }}Mi
+    limits.ephemeral-storage: {{ mul .Values.capture.concurrency .Values.capture.scratchMiB }}Mi
+    count/secrets: {{ mul 2 .Values.capture.concurrency | quote }}

@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -44,26 +43,13 @@ type session struct {
 	id     string
 }
 
-func dialCDP(
-	ctx context.Context,
-	socket, path string,
-	maxBytes int64,
-	handshake time.Duration,
-) (*cdpClient, error) {
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(
-				ctx,
-				"unix",
-				socket,
-			)
-		},
-	}
+func dialCDPTCP(ctx context.Context, address string, maxBytes int64, handshake time.Duration) (*cdpClient, error) {
+	transport := &http.Transport{Proxy: nil}
 	dialCtx, dialCancel := context.WithTimeout(ctx, handshake)
 	defer dialCancel()
 	conn, _, err := websocket.Dial(
 		dialCtx,
-		"ws://localhost"+path,
+		address,
 		&websocket.DialOptions{HTTPClient: &http.Client{Transport: transport}},
 	)
 	if err != nil {

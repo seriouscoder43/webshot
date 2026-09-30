@@ -8,16 +8,15 @@ Use the standard `uuid` and `encoding/json/v2` packages. Dependencies remain
 appropriate for PostgreSQL, S3, TOML, WHATWG URLs and browser protocols. Keep
 composition explicit in `internal/daemon`; avoid service locators and frameworks.
 
-All shipped Go binaries must build with `CGO_ENABLED=0`. The seccomp policy is
-assembled in pure Go. Race tests enable cgo only for the test instrumentation.
-Chromium, PostgreSQL, SeaweedFS and s6 remain separate executables.
+All shipped Go binaries must build with `CGO_ENABLED=0`. Race tests enable cgo only for test instrumentation. Chromium and the trusted
+daemons run in separate Kubernetes pods. OCI seccomp profiles live in deploy/security.
 
-Preserve cgroup limits, namespace isolation, seccomp, egress policy, archive
+Preserve Kubernetes resource limits, namespace isolation, seccomp, egress policy, archive
 identity and API contracts. Test asynchronous failures and cancellation through
 the real database rather than reproducing implementation details in mocks.
 
 Parallel integration tests own independent databases, buckets, ports and state.
-Browser tests require a delegated cgroup and never skip isolation checks.
+Browser tests require the Kubernetes development stack and never skip isolation checks.
 
 Keep handwritten code easy to scan: put arguments and fields of substantial
 calls, declarations and literals on separate lines. Expand function bodies and

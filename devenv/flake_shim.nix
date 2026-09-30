@@ -73,24 +73,7 @@ in {
         default = webshot.outputs.webshot;
         webshot = webshot.outputs.webshot;
       });
-
-    nixosModule = {
-      pkgs,
-      lib,
-      ...
-    }: {
-      imports = [
-        (import "${root}/packaging/nixos/webshot.nix")
-      ];
-
-      services.webshot.package = lib.mkDefault packages.${pkgs.system}.webshot;
-    };
   in {
     inherit packages;
-
-    nixosModules = {
-      default = nixosModule;
-      webshot = nixosModule;
-    };
   };
 }

@@ -23,3 +23,5 @@ __pycache__/
 .pytest_cache
 
 /remote_compile.json
+
+/deploy/values/instance.yaml

@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/seriouscoder43/webshot/internal/archive"
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
@@ -111,10 +112,12 @@ func New(
 		s.captures,
 		s.durations,
 		s.errors,
+		newCaptureMetrics(db),
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 	s.wg.Go(s.cleanup)
+	s.wg.Go(s.dispatch)
 
 	return s
 }
@@ -159,9 +162,7 @@ func (s *Service) Create(ctx context.Context, l link.Link) (*store.Job, error) {
 
 	if created {
 		s.jobs.Inc()
-		s.wg.Go(func() {
-			s.run(telemetry.Continue(s.ctx, ctx), j.ID, l)
-		})
+
 	}
 
 	return j, nil
@@ -237,9 +238,14 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		time.Duration(s.Config.CrawlTimeoutSec+s.Config.CrawlOverheadSec)*time.Second,
 	)
 	defer cancel()
-	if runErr = s.DB.Running(ctx, id); runErr != nil {
+	attempt, e := s.DB.Attempt(ctx, id)
+	if e != nil {
+		runErr = e
 		return
 	}
+	var stop context.CancelFunc
+	ctx, stop = context.WithDeadline(capture.WithJob(ctx, id), attempt.Deadline)
+	defer stop()
 
 	_, queueSpan := s.tracer.Start(ctx, "capture.wait")
 	select {

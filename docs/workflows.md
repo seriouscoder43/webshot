@@ -1,47 +1,82 @@
-# Build, run and test
+# Development and verification
 
-devenv uses current nixos-unstable, locked in `devenv.lock`, and `pkgs.go_1_27`.
-Enter the delegated environment once with `./delegated_devenv.sh`, or run one
-task directly with `./delegated_devenv.sh tasks run proj:devTest`.
-Avoid repeated devenv invocations while editing; each invocation reevaluates the
-repository. Ordinary Go commands work inside the existing shell.
+Enter `devenv shell` once, then use ordinary commands. Do not repeatedly evaluate
+devenv while editing. Nix pins Go, Chromium, assets and OCI images. Helm and
+Helmfile deploy Kubernetes resources; production deployment does not need Nix.
+Linux amd64 and the rootful Docker daemon at `/run/docker.sock` are required for
+the kind development cluster.
 
-Tasks:
+`devenv tasks run proj:devUp` builds images, prepares kind, then runs
+`helmfile -e dev sync`. From an existing shell, `scripts/kube.sh dev up` does the
+same work. `deploy/values/dev.yaml` declares the explicit context. The new default
+cluster is `webshot-declarative`; old script-managed clusters are not adopted.
+Delete the old `webshot` cluster explicitly when you no longer need its data.
 
-- `proj:devBuild` / `proj:prodlikeBuild`: static Go binaries and runtime assets
-  under `build/`; verify ELF files have no interpreter or dynamic dependencies.
-- `proj:devUp` / `proj:devDown`: build/start or stop the s6 development stack.
-- `proj:devStatus` / `proj:devLogs`: inspect supervised services and their logs.
-- `proj:devTest`: static build, vet, unit/race tests, isolated PostgreSQL tests,
-  and real Chromium/S3/replay tests. Starts and cleans up its own s6 dependencies.
-- `proj:devTestFailFast`: the same suite, stopping on the first failure.
-- `proj:check`: formatting, vet and unit/race checks without browser infrastructure.
-- `proj:generate`: regenerate Go DTOs from the OpenAPI schemas.
-- `proj:devDbMigrate` / `proj:devDbBaseline`: explicit pgmigrate operations.
+Helmfile orders these releases:
 
-The runtime controller is `build/bin/webshot-runtime`. It accepts TOML through
-`--config` and an absolute state path through `--state`; it adds no environment
-configuration. Development state is `/tmp/webshot/dev`. Production-like tasks
-use `/tmp/webshot/prodlike` and `config/prodlike.toml`, which requires
-real external S3 credentials in `secdist.json`.
+1. Cilium (dev only), then cert-manager when `certManager.install` is true.
+2. Foundation: namespaces, policies, admission, RBAC, Services, configuration,
+   Certificates, and dev PostgreSQL, SeaweedFS and nginx fixtures.
+3. Initialization: bounded database creation/migration and dev bucket/CORS Jobs.
+4. Application: daemons, production route and mandatory isolation verification.
 
-Both PostgreSQL DSNs must identify writable primary endpoints. Local mode starts
-PostgreSQL and SeaweedFS under s6; external mode connects to configured services.
-The runtime runs pgmigrate before starting webshotd and does not adopt unmanaged
-database schemas automatically. Baseline an existing schema explicitly when
-that is the intended migration operation.
+Each release waits for readiness and Jobs. An error stops the apply. Initialization
+Jobs are named by their inputs and remain completed across repeated applies.
+Verification runs on every application revision. The admission policy and worker
+node selector require the current security/image generation, so a failed upgrade
+cannot authorize captures with old verification labels. The verifier removes
+eligibility before probing, then grants it only after all candidate nodes pass.
+It tests the actual seccomp restrictions, PID bound, network denials, and forced
+termination of a SIGTERM-ignoring process tree.
 
-Browser captures require a writable cgroup v2 parent with cpu/memory controllers.
-The launcher moves itself into a `supervisor` leaf before starting children.
-Other launchers can provide `--cgroup-root` explicitly. The runtime does not call
-systemd; the shell launcher and NixOS unit provide the delegation.
+Configuration lives in `deploy/values/common.yaml`, `dev.yaml` and `prod.yaml`.
+Capture limits and policy are defined once and used for daemon settings, quotas
+and probes. Helm renders the TOML ConfigMap. Credentials are mounted Secret files;
+production values contain Secret names, never passwords. cert-manager owns
+internal certificate creation and renewal. See [self-hosting](selfhost.md) for
+production prerequisites and maintenance procedures.
 
-Unit tests run with `go test ./...`. Database integration tests run with
-`go test -tags integration ./integration`; PostgreSQL tools must be on PATH.
-Browser tests add the `browserintegration` tag and require
-`-browser-config /tmp/webshot/dev/config.toml` after starting infrastructure.
-Use `CGO_ENABLED=1 go test -race ...` for race instrumentation; release builds
-keep cgo disabled. Failed browser runs are retained and their paths are printed.
+Existing task names remain:
 
-The standalone Nix package uses `buildGo127Module`; `nix build .#webshot` builds
-all three static executables and pins Chromium's sandbox closure and UI assets.
+- `proj:devBuild` / `proj:prodBuild`: build and root OCI archives with Nix.
+- `proj:devUp` / `proj:prodUp`: apply the selected stack.
+- `proj:devDown`: delete the local cluster, including its development volumes.
+- `proj:devStatus` / `proj:prodStatus`, and corresponding `Logs`: inspect releases.
+- `proj:devDbMigrate` / `proj:prodDbMigrate`: sync initialization and prerequisites.
+- `proj:check`: formatting, vet and race tests; `proj:generate`: generated API DTOs.
+- `proj:devTest`: unit, database, browser, WACZ, replay and S3 recovery tests.
+
+For a deployment-only reapply after an image build/import, run `helmfile -e dev
+sync`. Inspect manifests with `helmfile -e dev template`. The three local charts
+can also be rendered offline using Helm with common, dev/prod and image values.
+`python3 scripts/check-deployment.py` checks both environments and rejects invalid
+configuration without contacting a cluster.
+
+Open the service with loopback port-forwards in separate terminals:
+
+```sh
+kubectl --context kind-webshot-declarative -n webshot port-forward service/webshotd 8080:8080 8081:8081
+kubectl --context kind-webshot-declarative -n webshot port-forward service/seaweedfs 8333:8333
+```
+
+Visit `http://127.0.0.1:8080`. Stop these forwards before `scripts/test.sh`, which
+owns its test forwards. The replay test fills per-test arguments in the chart's
+declared test Pod; it does not generate a second deployment specification.
+Development data uses local PVCs and survives daemon/data-service rollouts;
+deleting the development cluster deletes that data.
+
+`scripts/local.py` is the sole host helper: image build/import, local cluster
+creation/deletion and scoped image cleanup. It never renders application manifests,
+generates credentials, patches deployments or executes SQL. Its child Docker
+wrapper selects the rootful socket without changing your Docker context.
+Builds/imports require 12 GiB free before starting. Nix roots under
+`build/images/result*` preserve the latest images, and atomic manifests preserve
+the last successful build after failures.
+
+Preview obsolete node images with `python3 scripts/local.py clean`; add `--apply`
+to remove them. Cleanup preserves current image references and every image used
+by a Pod or runtime container. It also removes obsolete containerd import aliases,
+which otherwise retain disk space. Run it when no image import/apply is active.
+It never deletes volumes or other projects' images. To remove old Nix archives,
+pass only known superseded paths to `nix-store --delete`, preserving every output
+in `build/images/paths.json`. Avoid global garbage collection or Docker pruning.

@@ -1,0 +1,242 @@
+//go:build integration
+
+package integration
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/seriouscoder43/webshot/internal/egress"
+	"github.com/seriouscoder43/webshot/internal/link"
+	"github.com/seriouscoder43/webshot/internal/store"
+)
+
+func gatewayCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		DNSNames:              []string{"test-target"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(parsed)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, roots
+}
+func gatewayAttempt(t *testing.T, db *store.Store) store.Attempt {
+	t.Helper()
+	j, _, err := db.CreateJob(t.Context(), "test-target", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := db.Claim(t.Context(), 10, time.Minute)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	a, err := db.Attempt(t.Context(), j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+func TestHTTPSPolicyOutsideWorker(t *testing.T) {
+	db, c := database(t)
+	ca, roots := gatewayCertificate(t)
+	var hits atomic.Int64
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream content")
+	}))
+	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{ca}}
+	upstream.StartTLS()
+	defer upstream.Close()
+	g := &egress.Gateway{
+		Config:   c,
+		DB:       db,
+		CA:       ca,
+		Roots:    roots,
+		Instance: "first",
+		Fixtures: map[string]string{"test-target:443": upstream.Listener.Addr().String()},
+	}
+	proxy := httptest.NewServer(g)
+	defer proxy.Close()
+	a := gatewayAttempt(t, db)
+	u, _ := url.Parse(proxy.URL)
+	u.User = url.UserPassword(a.Token, "")
+	tr := &http.Transport{Proxy: http.ProxyURL(u), TLSClientConfig: &tls.Config{RootCAs: roots}}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	l, _ := link.Parse("test-target/private", c.URLBytesMax)
+	if err := db.AddPrefix(t.Context(), l.Prefix(), false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path   string
+		status int
+		hits   int64
+	}{{"/private", 403, 0}, {"/public", 200, 1}} {
+		r, err := client.Get("https://test-target" + tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || r.StatusCode != tc.status || hits.Load() != tc.hits {
+			t.Fatalf("%s: status=%d hits=%d err=%v", tc.path, r.StatusCode, hits.Load(), err)
+		}
+	}
+	if err := db.Revoke(t.Context(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := client.Get("https://test-target/public"); err == nil {
+		resp.Body.Close()
+		t.Fatal("revoked capability accepted")
+	}
+	if hits.Load() != 1 {
+		t.Fatal("revoked capture reached upstream")
+	}
+}
+func TestGatewayBudgetAndGeneration(t *testing.T) {
+	db, c := database(t)
+	c.SizeLimitMiB = 1
+	c.NetworkRatio = 1
+	ca, roots := gatewayCertificate(t)
+	up := httptest.NewUnstartedServer(
+		http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, strings.Repeat("a", 2<<20)) },
+		),
+	)
+	up.TLS = &tls.Config{Certificates: []tls.Certificate{ca}}
+	up.StartTLS()
+	defer up.Close()
+	g := &egress.Gateway{
+		Config:   c,
+		DB:       db,
+		CA:       ca,
+		Roots:    roots,
+		Instance: "first",
+		Fixtures: map[string]string{"test-target:443": up.Listener.Addr().String()},
+	}
+	server := httptest.NewServer(g)
+	defer server.Close()
+	a := gatewayAttempt(t, db)
+	u, _ := url.Parse(server.URL)
+	u.User = url.UserPassword(a.Token, "")
+	tr := &http.Transport{Proxy: http.ProxyURL(u), TLSClientConfig: &tls.Config{RootCAs: roots}}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	resp, err := client.Get("https://test-target/large")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err == nil || len(b) > 1<<20 {
+		t.Fatalf("budget not enforced: %d, %v", len(b), err)
+	}
+	a, err = db.Attempt(t.Context(), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Downloaded > 1<<20 || !a.Revoked {
+		t.Fatalf("invalid terminal budget: %+v", a)
+	}
+	// A process restart cannot reset the accounting of a previously bound attempt.
+	bAttempt := gatewayAttempt(t, db)
+	_, err = db.Shared.Exec(t.Context(), "update capture_attempt set gateway_id='old-process' where job_id=$1", bAttempt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(bAttempt.Token, "")
+	if resp, err = client.Get("https://test-target/large"); err == nil {
+		resp.Body.Close()
+		t.Fatal("new process adopted old gateway capability")
+	}
+}
+
+func TestGatewayAllowlistAndHTTPSOnly(t *testing.T) {
+	db, c := database(t)
+	c.AllowlistOnly = true
+	c.HTTPSOnly = true
+	ca, roots := gatewayCertificate(t)
+	var hits atomic.Int64
+	upstream := httptest.NewUnstartedServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); _, _ = io.WriteString(w, r.URL.Path) }),
+	)
+	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{ca}}
+	upstream.StartTLS()
+	defer upstream.Close()
+	allowed, _ := link.Parse("test-target/allowed", c.URLBytesMax)
+	if err := db.AddPrefix(t.Context(), allowed.Prefix(), true); err != nil {
+		t.Fatal(err)
+	}
+	g := &egress.Gateway{
+		Config:   c,
+		DB:       db,
+		CA:       ca,
+		Roots:    roots,
+		Instance: "test",
+		Fixtures: map[string]string{
+			"test-target:443": upstream.Listener.Addr().String(),
+			"test-target:80":  upstream.Listener.Addr().String(),
+		},
+	}
+	server := httptest.NewServer(g)
+	defer server.Close()
+	a := gatewayAttempt(t, db)
+	u, _ := url.Parse(server.URL)
+	u.User = url.UserPassword(a.Token, "")
+	tr := &http.Transport{Proxy: http.ProxyURL(u), TLSClientConfig: &tls.Config{RootCAs: roots}}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	for _, tc := range []struct {
+		url    string
+		status int
+	}{
+		{"http://test-target/allowed", 403},
+		{"https://test-target/outside", 403},
+		{"https://test-target/allowed/../outside", 403},
+		{"https://test-target/outside/../allowed", 200},
+	} {
+		resp, err := client.Get(tc.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != tc.status {
+			t.Fatalf("%s: %d %v", tc.url, resp.StatusCode, err)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("policy bypass: %d upstream requests", hits.Load())
+	}
+}

@@ -34,8 +34,8 @@
       in
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"];
     };
-    vendorHash = "sha256-xXh0xHrwKyJQY9pbWBtaHrrygsphz9z29dyvi2K3azM=";
-    subPackages = ["cmd/webshotd" "cmd/webshot-runtime" "cmd/webshot-browser-helper"];
+    vendorHash = "sha256-Z6XtztyhqfXmvgmqnWxIu62Yv3kQ0RakWlnT2G8vraI=";
+    subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/webshot-fixtures" "cmd/replayprobe" "cmd/verify-isolation"];
     env.CGO_ENABLED = "0";
     tags = ["netgo" "osusergo"];
     ldflags = ["-s" "-w"];
@@ -50,8 +50,6 @@
       done
       mkdir -p $out/share/webshot
       ln -s ${assets} $out/share/webshot/assets
-      ln -s ${browserClosure}/store-paths $out/share/webshot/browser-closure
-      ln -s ${fontconfig} $out/share/webshot/fonts.conf
     '';
     meta = {
       platforms = lib.platforms.linux;
@@ -60,5 +58,5 @@
   };
 in {
   inherit pgmigrate assets browserClosure fontconfig webshot;
-  runtimePackages = with pkgs; [postgresql_18 seaweedfs nginx s6 bubblewrap ungoogled-chromium nss.tools bash coreutils] ++ [pgmigrate];
+  runtimePackages = with pkgs; [postgresql_18 seaweedfs nginx ungoogled-chromium nss.tools kubectl kind kubernetes-helm helmfile openssl jq bash coreutils] ++ [pgmigrate];
 }

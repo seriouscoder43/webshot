@@ -3,9 +3,11 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/seriouscoder43/webshot/internal/certificates"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,9 +15,10 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
-	"github.com/seriouscoder43/webshot/internal/crawler"
-	"github.com/seriouscoder43/webshot/internal/sandbox"
+	"github.com/seriouscoder43/webshot/internal/kube"
+	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/store"
@@ -28,7 +31,12 @@ type Ready struct {
 }
 
 func Run(ctx context.Context, c config.Config) error {
-	if err := sandbox.ValidateRoot(c.CgroupRoot); err != nil {
+	settings, err := capture.LoadSettings(c.CaptureConfig)
+	if err != nil {
+		return err
+	}
+	cluster, err := kube.New(settings)
+	if err != nil {
 		return err
 	}
 
@@ -66,16 +74,13 @@ func Run(ctx context.Context, c config.Config) error {
 
 	lifetime, cancel := context.WithCancel(ctx)
 	defer cancel()
+	runner := &remote.Runner{Config: c, Settings: settings, DB: db, Kube: cluster}
 	svc := service.New(
 		lifetime,
 		c,
 		db,
 		objects,
-		&crawler.Runner{
-			Config: c,
-			Policy: db,
-			Tracer: tracer,
-		},
+		runner,
 		tracer,
 	)
 	defer svc.Stop()
@@ -90,10 +95,27 @@ func Run(ctx context.Context, c config.Config) error {
 	}()
 	handlers := []http.Handler{}
 	public, admin := svc.Handlers()
+	readiness := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health/ready" {
+				if _, err := certificates.Load(settings.TLSCert, settings.TLSKey, false); err != nil {
+					http.Error(w, "TLS unavailable", 503)
+					return
+				}
+				if _, err := certificates.PublicCA(settings.EgressCA); err != nil {
+					http.Error(w, "egress trust unavailable", 503)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	admin = readiness(admin)
 	handlers = append(
 		handlers,
 		public,
 		admin,
+		runner.Handler(),
 	)
 	var servers []*http.Server
 	var listeners []net.Listener
@@ -110,6 +132,7 @@ func Run(ctx context.Context, c config.Config) error {
 	for i, address := range []string{
 		c.Listen,
 		c.AdminListen,
+		settings.ProtocolListen,
 	} {
 		l, err := net.Listen("tcp", address)
 		if err != nil {
@@ -146,11 +169,21 @@ func Run(ctx context.Context, c config.Config) error {
 		return err
 	}
 
-	failed := make(chan error, 2)
+	failed := make(chan error, 3)
 
 	for i, s := range servers {
 		go func() {
-			if err := s.Serve(listeners[i]); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			var err error
+			if i == 2 {
+				s.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+					cert, err := certificates.Load(settings.TLSCert, settings.TLSKey, false)
+					return &cert, err
+				}}
+				err = s.ServeTLS(listeners[i], "", "")
+			} else {
+				err = s.Serve(listeners[i])
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				failed <- err
 			}
 		}()

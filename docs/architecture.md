@@ -1,8 +1,72 @@
-# settled architecture decisions.
+# Kubernetes architecture
 
-- `webshotd` runs only inside a working delegated cgroup v2 layout.
-- Browser isolation is mandatory.
-- Browser resource limits are mandatory.
-- Runtime design does not couple to systemd integration.
-- Captures obey the denylist and allowlist access policies.
-- Nothing must proxy S3.
+`webshotd` owns the public/admin APIs, PostgreSQL job queue, Kubernetes capture
+controller, archive creation and S3 persistence. `captured` runs one capture per
+pod. `egressd` independently enforces network destinations and traffic budgets,
+including domain/path policies inside inspected HTTPS requests.
+
+Treat the entire captured container as compromised. Its only credentials are a
+random capability for its current attempt. It cannot reach PostgreSQL, S3, the
+Kubernetes API, nodes, metadata endpoints, DNS, other workers or the Internet
+directly. Cilium permits only the job protocol and egress proxy ports. The trusted
+proxy resolves destination names, validates addresses, validates upstream TLS,
+and applies policy independently of CDP events. Gateway network policy also
+blocks HTTP(S) to cluster and node identities, including public cluster addresses. Its private signing CA never
+enters a capture pod. Unsupported tunnels and protocol upgrades fail closed.
+
+The capture image runs non-root with no capabilities, no privilege escalation,
+a read-only root, bounded scratch memory, CPU/RAM limits and a mandatory custom
+seccomp profile. The profile prohibits creating or joining namespaces and blocks
+ptrace, BPF, perf, keyrings, mount operations, io_uring and other privileged APIs.
+`clone3` returns ENOSYS; normal process creation uses filtered clone. Current
+capture support is Linux amd64 only. Browser startup reads `/proc/net/if_inet6`
+and waits for tentative pod addresses to finish initialization within the existing
+startup deadline, preventing startup network changes from aborting resource loads.
+Kubernetes owns cgroups and process-tree
+termination. There is no application-level cgroup management, bwrap or systemd.
+
+Each attempt persists its capability, absolute deadline, creation intent, pod UID, result and
+resource reservation. PostgreSQL serializes claims across webshotd replicas.
+A session advisory lock serializes execution/recovery of each attempt. Gateway
+generation binding prevents a restarted gateway from adopting an old capability.
+Byte accounting is persisted before forwarding data and survives reconnects.
+
+A deadline, cancellation or result revokes access. Kubernetes kills the pod;
+no health check is treated as compromise detection. A pod finalizer retains
+termination evidence until the controller observes stopped containers with a
+runtime container identity and completion timestamp. Synthetic unknown-runtime
+states never count as confirmation. A missing
+pod on an unreachable node does not release its reservation. An ambiguous pod
+creation timeout also retains capacity until resolved. Operators must
+confirm termination or fence the node before manually resolving that reservation.
+Kernel, kubelet, container runtime and network enforcement are trusted.
+
+Defaults allow two concurrent captures, each with one CPU, one GiB RAM, 30 seconds
+of crawl time and 45 seconds of total job overhead. The queue is bounded at 200
+pending jobs. Six captures per minute is a sizing estimate, not a configured
+rate. Namespace quotas also bound aggregate capture resources. Successful and
+failed attempts are never reused for subsequent jobs.
+
+Development and production use the same capture isolation. Production uses
+external PostgreSQL and S3, with an operator-owned gateway for TLS and public rate
+limits. No component proxies S3 downloads. API/admin/protocol listeners remain
+separate. Config is TOML and mounted files; no application environment settings
+are introduced.
+
+The private metrics listener exports `capture_queue_pending`,
+`capture_reservations` and `capture_termination_unconfirmed` directly from durable
+state. An unresolved termination remains visible and continues consuming capacity.
+
+Helmfile orders foundation, initialization and application releases. Shared Helm
+values are the source of capture settings, namespace budgets and probe limits.
+The isolated verification Job has its own trusted coordinator account; worker
+probes have no credentials. A security/image generation binds both node eligibility
+and the admission rule, preventing older verification from authorizing a changed
+stack. The foundation publishes this rule before initialization and daemon rollout.
+
+cert-manager manages internal TLS. The controller resolves Service DNS and places
+public trust snapshots in an immutable per-attempt Secret. The worker dials literal
+addresses and retains no DNS access. Certificate/key reads resolve a single
+projected Secret revision, allowing renewal without mismatched pairs or stale
+fallbacks. Database initialization is a bounded Job; daemons reject incompatible
+schema contracts before serving work.

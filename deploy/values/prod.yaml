@@ -1,0 +1,26 @@
+dev: false
+kubeContext: ''
+certManager:
+  install: false
+credentials:
+  application: webshot-application
+  egress: webshot-egress
+  migration: webshot-migration
+capture:
+  allowlistOnly: true
+  httpsOnly: true
+  timeoutSeconds: 15
+  sizeMiB: 5
+application:
+  s3_endpoint: https://storage.yandexcloud.net/
+  s3_bucket: webshot
+  s3_region: ru-central1
+  public_base_url: https://storage.yandexcloud.net/webshot
+  s3_use_sts: true
+  s3_credentials_endpoint: https://sts.yandexcloud.net/
+  crawler_devtools_startup_timeout_sec: 15
+verification:
+  blocked: []
+route:
+  enabled: true
+  hostname: webshotdemo.name

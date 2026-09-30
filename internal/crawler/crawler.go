@@ -6,13 +6,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	"github.com/chromedp/cdproto/cdp"
@@ -22,18 +20,19 @@ import (
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/seriouscoder43/webshot/internal/archive"
+	"github.com/seriouscoder43/webshot/internal/browser"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
-	"github.com/seriouscoder43/webshot/internal/sandbox"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
 )
 
 type Runner struct {
-	Tracer trace.Tracer
-	Config config.Config
-	Policy Policy
+	ProxyURL, Token, CAFile string
+	Tracer                  trace.Tracer
+	Config                  config.Config
+	Policy                  Policy
 }
 
 type navigationError struct {
@@ -45,173 +44,37 @@ func (e *navigationError) Error() string {
 	return "navigation: " + e.detail
 }
 
-func (r *Runner) Capture(ctx context.Context, l link.Link) (archive.Result, error) {
-	result, err := r.attempt(ctx, l.URL(true))
+// Collect runs only in the disposable capture container. Policy and resource
+// enforcement remain outside this process, even if it is compromised.
+func (r *Runner) Collect(ctx context.Context, l link.Link) (archive.Exchange, error) {
+	exchange, err := r.attempt(ctx, l.URL(true))
 	var nav *navigationError
 	if !r.Config.HTTPSOnly && errors.As(err, &nav) && nav.noResponse {
 		return r.attempt(ctx, l.URL(false))
 	}
-
-	return result, err
+	return exchange, err
 }
 
-func copyTrust(source, destination string) error {
-	return filepath.WalkDir(
-		source,
-		func(
-			path string,
-			d fs.DirEntry,
-			err error,
-		) error {
-			if err != nil {
-				return err
-			}
-
-			rel, err := filepath.Rel(source, path)
-			if err != nil {
-				return err
-			}
-
-			dst := filepath.Join(destination, rel)
-			if d.IsDir() {
-				return os.MkdirAll(dst, 0700)
-			}
-
-			if !d.Type().IsRegular() {
-				return fmt.Errorf("unexpected trust database entry %s", path)
-			}
-
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-
-			return os.WriteFile(
-				dst,
-				b,
-				0600,
-			)
-		},
-	)
-}
-
-func (r *Runner) attempt(parent context.Context, seed string) (result archive.Result, err error) {
-	parent, span := r.Tracer.Start(parent, "browser.attempt")
-	defer func() {
-		telemetry.End(span, err)
-	}()
+func (r *Runner) attempt(parent context.Context, seed string) (archive.Exchange, error) {
 	c := r.Config
-	ctx, cancel := context.WithTimeout(
-		parent,
-		time.Duration(c.CrawlTimeoutSec)*time.Second,
-	)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(c.CrawlTimeoutSec)*time.Second)
 	defer cancel()
-	root := filepath.Join(c.StateDir, "browser_runs")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return archive.Result{}, err
-	}
-
-	dir, err := os.MkdirTemp(root, "run-")
+	dir, err := os.MkdirTemp(c.StateDir, "browser-")
 	if err != nil {
-		return archive.Result{}, err
+		return archive.Exchange{}, err
 	}
-	// Retain failed runs for diagnostics; successful runs have their logs in WACZ.
-	success := false
-	defer func() {
-		if success {
-			_ = os.RemoveAll(dir)
-		}
-	}()
-	if c.LocalFixtureRewrite {
-		for _, dst := range []string{
-			filepath.Join(dir, ".pki/nssdb"),
-			filepath.Join(dir, "profile/.pki/nssdb"),
-		} {
-			if err = copyTrust(filepath.Join(c.StateDir, "test_pki/chromium_nssdb"), dst); err != nil {
-				return archive.Result{}, err
-			}
-		}
-	}
-
-	runID := uuid.New().String()
-	p, err := startProxy(
-		ctx,
-		c,
-		r.Policy,
-		filepath.Join(dir, "proxy.sock"),
-		runID,
-	)
+	defer os.RemoveAll(dir)
+	b, err := browser.Start(ctx, c, dir, r.ProxyURL, r.CAFile)
 	if err != nil {
-		return archive.Result{}, err
+		return archive.Exchange{}, err
 	}
-
-	defer p.Close()
-	startCtx, startSpan := r.Tracer.Start(ctx, "browser.start")
-	browser, err := sandbox.Start(
-		startCtx,
-		c,
-		dir,
-	)
-	telemetry.End(startSpan, err)
+	defer b.Close()
+	client, err := dialCDPTCP(ctx, b.Websocket, (c.SizeLimitMiB<<20)*2+65536, time.Duration(c.CDPHandshakeSec)*time.Second)
 	if err != nil {
-		return archive.Result{}, fmt.Errorf("browser start: %w", err)
+		return archive.Exchange{}, err
 	}
-
-	defer browser.Close()
-	client, err := dialCDP(
-		ctx,
-		browser.Socket,
-		browser.WebsocketPath,
-		(c.SizeLimitMiB<<20)*2+65536,
-		time.Duration(c.CDPHandshakeSec)*time.Second,
-	)
-	if err != nil {
-		return archive.Result{}, err
-	}
-
 	defer client.Close()
-	exchange, err := r.collect(
-		ctx,
-		client,
-		p,
-		seed,
-		runID,
-	)
-	if err != nil {
-		if pe := p.Error(); pe != nil {
-			return archive.Result{}, pe
-		}
-
-		return archive.Result{}, err
-	}
-
-	if c.AssertTextPage && !utf8.Valid(exchange.Main.Body) {
-		return archive.Result{}, errors.New("main document is not UTF-8 text")
-	}
-
-	logs, _ := os.ReadFile(filepath.Join(dir, "browser.log"))
-	_, archiveSpan := r.Tracer.Start(ctx, "archive.build")
-	result, err = archive.Build(
-		exchange,
-		"seed_url="+seed+"\nfinal_url="+exchange.Main.URL+"\n",
-		string(logs),
-	)
-	telemetry.End(archiveSpan, err)
-	if err != nil {
-		return result, err
-	}
-
-	if int64(len(result.WACZ)) > c.SizeLimitMiB<<20 {
-		return archive.Result{}, service.ErrSizeLimit
-	}
-
-	if p.down.Load() > int64(len(result.WACZ))*c.NetworkRatio {
-		return archive.Result{}, service.ErrSizeLimit
-	}
-
-	success = true
-
-	return result, nil
+	return r.collect(ctx, client, &proxy{config: c, policy: r.Policy}, seed, r.Token)
 }
 
 type requestState struct {
@@ -233,34 +96,14 @@ func responseHeaders(h network.Headers) map[string]string {
 	return out
 }
 
-func (r *Runner) capturedURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-
-	host := u.Hostname()
-	if host != "test-target" && host != "asset.test-target" &&
-		host != "untrusted.test-target" {
-		return raw
-	}
-
-	if (u.Scheme == "http" && u.Port() == fmt.Sprint(r.Config.FixtureHTTPPort)) ||
-		(u.Scheme == "https" && u.Port() == fmt.Sprint(r.Config.FixtureHTTPSPort)) {
-		u.Host = host
-	}
-
-	return u.String()
-}
-
 func (r *Runner) applyResponse(s *requestState, v *network.Response) {
 	s.received = true
-	s.response.URL = r.capturedURL(v.URL)
+	s.response.URL = v.URL
 	s.response.Status = int64(v.Status)
 	s.response.StatusText = v.StatusText
 	s.response.Headers = responseHeaders(v.Headers)
 	if loc := s.response.Headers["location"]; loc != "" {
-		canonical := r.capturedURL(loc)
+		canonical := loc
 		u, e := url.Parse(canonical)
 		base, be := url.Parse(s.response.URL)
 		if e == nil && be == nil && u.Scheme == base.Scheme && u.Host == base.Host {
@@ -495,7 +338,7 @@ func (r *Runner) collect(
 							q.received = true
 							q.response.Status = e.ResponseStatusCode
 							q.response.StatusText = e.ResponseStatusText
-							q.response.URL = r.capturedURL(e.Request.URL)
+							q.response.URL = e.Request.URL
 							q.response.Headers = make(map[string]string, len(e.ResponseHeaders))
 
 							for _, h := range e.ResponseHeaders {
@@ -516,7 +359,7 @@ func (r *Runner) collect(
 							out.Resources = append(
 								out.Resources,
 								archive.Response{
-									URL:        r.capturedURL(e.Request.URL),
+									URL:        e.Request.URL,
 									Method:     e.Request.Method,
 									Status:     403,
 									StatusText: "Forbidden",
@@ -644,6 +487,15 @@ func (r *Runner) collect(
 					key := m.Session + ":" + string(e.RequestID)
 					q := requests[key]
 					delete(requests, key)
+					if q != nil {
+						slog.WarnContext(ctx, "browser request failed",
+							"resource_type", q.response.ResourceType,
+							"main_document", q.main,
+							"error", e.ErrorText,
+							"blocked_reason", e.BlockedReason,
+							"canceled", e.Canceled,
+						)
+					}
 					if q != nil && q.main {
 						return &navigationError{
 							e.ErrorText,

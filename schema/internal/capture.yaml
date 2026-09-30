@@ -1,0 +1,250 @@
+openapi: 3.0.3
+info:
+  title: Webshot capture protocol
+  version: 1.0.0
+security:
+  - attempt: []
+paths:
+  /v1/assignment:
+    get:
+      operationId: getAssignment
+      responses:
+        '200':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Assignment'
+        '401':
+          description: Invalid or expired capability
+        '409':
+          description: Duplicate or expired result
+        '429':
+          description: Concurrency limit
+  /v1/policy:
+    post:
+      operationId: postPolicy
+      responses:
+        '200':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyResponse'
+        '401':
+          description: Invalid or expired capability
+        '409':
+          description: Duplicate or expired result
+        '429':
+          description: Concurrency limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyRequest'
+  /v1/result:
+    put:
+      operationId: putResult
+      responses:
+        '204':
+          description: Accepted
+        '401':
+          description: Invalid or expired capability
+        '409':
+          description: Duplicate or expired result
+        '429':
+          description: Concurrency limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Result'
+components:
+  securitySchemes:
+    attempt:
+      type: http
+      scheme: bearer
+  schemas:
+    Options:
+      type: object
+      additionalProperties: false
+      required:
+        - https_only
+        - url_bytes_max
+        - size_limit_mib
+        - run_seconds
+        - startup_seconds
+        - post_load_seconds
+        - idle_seconds
+        - extra_seconds
+        - behavior_seconds
+        - assert_text
+      properties:
+        https_only:
+          type: boolean
+          x-go-name: HTTPSOnly
+        url_bytes_max:
+          type: integer
+          x-go-name: URLBytesMax
+        size_limit_mib:
+          type: integer
+          x-go-name: SizeLimitMiB
+          format: int64
+        run_seconds:
+          type: integer
+          x-go-name: RunSeconds
+          format: int64
+        startup_seconds:
+          type: integer
+          x-go-name: StartupSeconds
+          format: int64
+        post_load_seconds:
+          type: integer
+          x-go-name: PostLoadSeconds
+          format: int64
+        idle_seconds:
+          type: integer
+          x-go-name: IdleSeconds
+          format: int64
+        extra_seconds:
+          type: integer
+          x-go-name: ExtraSeconds
+          format: int64
+        behavior_seconds:
+          type: integer
+          x-go-name: BehaviorSeconds
+          format: int64
+        assert_text:
+          type: boolean
+          x-go-name: AssertText
+    Assignment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - link
+        - deadline
+        - proxy
+        - options
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-name: ID
+        link:
+          type: string
+        deadline:
+          type: string
+          format: date-time
+        proxy:
+          type: string
+        options:
+          $ref: '#/components/schemas/Options'
+    Result:
+      type: object
+      additionalProperties: false
+      required:
+        - exchange
+      properties:
+        exchange:
+          $ref: '#/components/schemas/Exchange'
+        error_code:
+          type: string
+          description: crawler_failed or size_limit when error is nonempty.
+          x-go-type-skip-optional-pointer: true
+        error:
+          type: string
+          maxLength: 4096
+          x-go-type-skip-optional-pointer: true
+    PolicyRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - prefix
+      properties:
+        prefix:
+          type: string
+          maxLength: 32768
+    PolicyResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+    Exchange:
+      type: object
+      additionalProperties: false
+      required:
+        - SeedURL
+        - PageID
+        - Title
+        - Main
+        - Redirects
+        - Resources
+      properties:
+        SeedURL:
+          type: string
+        PageID:
+          type: string
+          format: uuid
+        Title:
+          type: string
+          maxLength: 65536
+        Main:
+          $ref: '#/components/schemas/Response'
+        Redirects:
+          type: array
+          maxItems: 4096
+          items:
+            $ref: '#/components/schemas/Response'
+        Resources:
+          type: array
+          maxItems: 4096
+          items:
+            $ref: '#/components/schemas/Response'
+      x-go-type: archive.Exchange
+      x-go-type-import:
+        path: github.com/seriouscoder43/webshot/internal/archive
+        name: archive
+    Response:
+      type: object
+      additionalProperties: false
+      required:
+        - URL
+        - Method
+        - StatusText
+        - ResourceType
+        - Status
+        - Body
+        - Time
+        - Headers
+      properties:
+        URL:
+          type: string
+        Method:
+          type: string
+        StatusText:
+          type: string
+        ResourceType:
+          type: string
+        Status:
+          type: integer
+          format: int64
+        Body:
+          type: string
+          format: byte
+        Time:
+          type: string
+          format: date-time
+        Headers:
+          type: object
+          additionalProperties:
+            type: string
+      x-go-type: archive.Response
+      x-go-type-import:
+        path: github.com/seriouscoder43/webshot/internal/archive
+        name: archive

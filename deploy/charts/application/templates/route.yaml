@@ -1,0 +1,13 @@
+{{- if .Values.route.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: webshot, namespace: webshot}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gateway }}
+      namespace: {{ .Values.route.namespace }}
+      sectionName: https
+  hostnames: [{{ .Values.route.hostname | quote }}]
+  rules:
+    - backendRefs: [{name: webshotd, port: 8080}]
+{{- end }}

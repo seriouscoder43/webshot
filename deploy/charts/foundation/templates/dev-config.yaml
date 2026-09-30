@@ -1,0 +1,38 @@
+{{- if .Values.dev }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: fixtures, namespace: webshot}
+data:
+  nginx.conf: |
+{{ .Files.Get "files/nginx.conf" | indent 4 }}
+binaryData:
+  invalid-utf8-main-document: PCFkb2N0eXBlIGh0bWw+PGh0bWw+PGJvZHk+/zwvYm9keT48L2h0bWw+
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: seaweedfs-config, namespace: webshot}
+stringData:
+  s3.json: '{"identities":[{"name":"anonymous","actions":["Read:webshot"]},{"name":"webshot","credentials":[{"accessKey":"webshot_local","secretKey":"webshot_local_secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}'
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: dev-application, namespace: webshot}
+stringData:
+  capture-dsn: postgresql://postgres@postgres:5432/capture?sslmode=disable
+  shared-dsn: postgresql://postgres@postgres:5432/shared?sslmode=disable
+  secdist.json: '{"s3_credentials":{"access_key_id":"webshot_local","secret_access_key":"webshot_local_secret","session_token":""}}'
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: dev-migration, namespace: webshot}
+stringData:
+  admin-dsn: postgresql://postgres@postgres:5432/postgres?sslmode=disable
+  capture-dsn: postgresql://postgres@postgres:5432/capture?sslmode=disable
+  shared-dsn: postgresql://postgres@postgres:5432/shared?sslmode=disable
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: dev-egress, namespace: webshot}
+stringData:
+  shared-dsn: postgresql://postgres@postgres:5432/shared?sslmode=disable
+{{- end }}

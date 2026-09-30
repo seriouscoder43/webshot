@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: egressd
+  namespace: webshot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: egressd
+  template:
+    metadata:
+      labels:
+        app: egressd
+      annotations:
+        webshot.io/config: {{ include "webshot.config" . | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: egressd
+        image: {{ index .Values.images "egressd" | quote }}
+        args:
+        - --config
+        - /config/egress.toml
+        ports:
+        - name: proxy
+          containerPort: 8080
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: '2'
+            memory: 2Gi
+            ephemeral-storage: 256Mi
+        volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        - name: work
+          mountPath: /work
+        - name: credentials
+          mountPath: /credentials
+          readOnly: true
+        {{- if .Values.dev }}
+        - name: fixture-public
+          mountPath: /fixture-public
+          readOnly: true
+        {{- end }}
+        readinessProbe:
+          httpGet:
+            path: /health/ready
+            port: proxy
+          periodSeconds: 3
+        livenessProbe:
+          tcpSocket:
+            port: proxy
+          initialDelaySeconds: 10
+          periodSeconds: 10
+      volumes:
+      - name: config
+        configMap:
+          name: webshot-config
+      - name: tls
+        secret:
+          secretName: egressd-tls
+          defaultMode: 288
+      - name: work
+        emptyDir:
+          sizeLimit: 256Mi
+      - name: credentials
+        secret:
+          secretName: {{ .Values.credentials.egress | quote }}
+      {{- if .Values.dev }}
+      - name: fixture-public
+        secret:
+          secretName: fixture-ca
+          items:
+          - key: tls.crt
+            path: ca.crt
+      {{- end }}

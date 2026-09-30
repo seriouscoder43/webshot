@@ -1,0 +1,46 @@
+{{- if .Values.dev }}
+# Only the development replay probe may fetch the web UI and dev archives.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: replayprobe, namespace: webshot}
+spec:
+  podSelector:
+    matchLabels: {app: replayprobe}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: webshotd}
+      ports: [{port: 8080, protocol: TCP}]
+    - to:
+        - podSelector:
+            matchLabels: {app: seaweedfs}
+      ports: [{port: 8333, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: replay-webshot, namespace: webshot}
+spec:
+  podSelector:
+    matchLabels: {app: webshotd}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: replayprobe}
+      ports: [{port: 8080, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: replay-storage, namespace: webshot}
+spec:
+  podSelector:
+    matchLabels: {app: seaweedfs}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: replayprobe}
+      ports: [{port: 8333, protocol: TCP}]
+
+{{- end }}

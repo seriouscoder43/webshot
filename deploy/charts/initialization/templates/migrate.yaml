@@ -1,0 +1,55 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: webshot-migrate-{{ include "webshot.migration" . }}
+  namespace: webshot
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app: migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: migrate
+        image: {{ .Values.images.migrate | quote }}
+        command: [python3]
+        args: [{{ if .Values.dev }}"/initialization/migrate.py", "--dev"{{ else }}"/initialization/migrate.py"{{ end }}]
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: '1'
+            memory: 256Mi
+        volumeMounts:
+        - name: migration
+          mountPath: /migration
+          readOnly: true
+        - name: script
+          mountPath: /initialization
+          readOnly: true
+      volumes:
+      - name: migration
+        secret:
+          secretName: {{ .Values.credentials.migration | quote }}
+      - name: script
+        configMap:
+          name: webshot-migration-{{ include "webshot.migration" . }}

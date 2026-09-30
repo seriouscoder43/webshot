@@ -1,0 +1,68 @@
+environments:
+  dev:
+    values:
+      - deploy/values/common.yaml
+      - deploy/values/dev.yaml
+      - build/dev/images.yaml
+  prod:
+    values:
+      - deploy/values/common.yaml
+      - deploy/values/prod.yaml
+      - deploy/values/instance.yaml
+---
+kubeContext: {{ required "An explicit kubeContext is required" .Values.kubeContext | quote }}
+helmDefaults:
+  wait: true
+  waitForJobs: true
+  timeout: 600
+  createNamespace: true
+  historyMax: 3
+repositories:
+  - name: jetstack
+    url: https://charts.jetstack.io
+  - name: cilium
+    url: https://helm.cilium.io
+releases:
+{{- if .Values.dev }}
+  - name: cilium
+    namespace: kube-system
+    chart: cilium/cilium
+    version: 1.20.2
+    values: [deploy/cluster/cilium-values.yaml]
+{{- end }}
+{{- if .Values.certManager.install }}
+  - name: cert-manager
+    namespace: cert-manager
+    chart: jetstack/cert-manager
+    version: v1.20.4
+    {{- if .Values.dev }}
+    needs: [kube-system/cilium]
+    {{- end }}
+    values:
+      - crds:
+          enabled: true
+{{- end }}
+  - name: foundation
+    namespace: webshot-system
+    chart: deploy/charts/foundation
+    needs:
+{{- if .Values.dev }}
+      - kube-system/cilium
+{{- end }}
+{{- if .Values.certManager.install }}
+      - cert-manager/cert-manager
+{{- end }}
+    values:
+      - {{ .Values | toJson }}
+  - name: initialization
+    namespace: webshot-system
+    chart: deploy/charts/initialization
+    needs: [webshot-system/foundation]
+    values:
+      - {{ .Values | toJson }}
+  - name: application
+    namespace: webshot-system
+    chart: deploy/charts/application
+    needs: [webshot-system/initialization]
+    values:
+      - {{ .Values | toJson }}

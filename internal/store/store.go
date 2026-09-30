@@ -13,6 +13,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 	sql "github.com/seriouscoder43/webshot/sql"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -87,6 +88,10 @@ func Open(ctx context.Context, c config.Config, tracer trace.Tracer) (*Store, er
 			return nil, err
 		}
 
+		if err := CheckSchema(ctx, pool); err != nil {
+			pool.Close()
+			return nil, err
+		}
 		return pool, nil
 	}
 	a, err := open(c.CaptureDSN, "capture_meta_db")
@@ -298,6 +303,19 @@ func (s *Store) CreateJob(
 		}
 	}
 
+	if _, err = tx.Exec(ctx, sql.Query("capture_queue_lock")); err != nil {
+		return nil, false, err
+	}
+	var queued int
+	if err = tx.QueryRow(ctx, sql.Query("count_pending_capture_jobs")).Scan(&queued); err != nil {
+		return nil, false, err
+	}
+	if queued >= 200 {
+		return nil, false, ErrQueueFull
+	}
+
+	carrier := propagation.MapCarrier{}
+	(propagation.TraceContext{}).Inject(ctx, carrier)
 	j := &Job{
 		ID:     uuid.New(),
 		Link:   key,
@@ -308,6 +326,7 @@ func (s *Store) CreateJob(
 		sql.Query("insert_crawl_job"),
 		j.ID,
 		key,
+		carrier.Get("traceparent"),
 	).
 		Scan(
 			&j.CreatedAt,
@@ -471,4 +490,16 @@ func (s *Store) DeleteCaptures(ctx context.Context, ids []uuid.UUID) error {
 	)
 
 	return err
+}
+
+// CheckSchema rejects absent and incompatible schemas before a daemon serves work.
+func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	var version int
+	if err := pool.QueryRow(ctx, "SELECT version FROM webshot_schema_contract WHERE singleton").Scan(&version); err != nil {
+		return fmt.Errorf("database schema contract unavailable: %w", err)
+	}
+	if version != 1 {
+		return fmt.Errorf("incompatible database schema contract %d", version)
+	}
+	return nil
 }

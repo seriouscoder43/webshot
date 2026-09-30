@@ -1,0 +1,60 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: selfsigned, namespace: webshot}
+spec: {selfSigned: {}}
+{{- $cas := list "protocol-ca" "egressd-tls" }}
+{{- if .Values.dev }}{{ $cas = append $cas "fixture-ca" }}{{- end }}
+{{- range $cas }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: {{ . }}, namespace: webshot}
+spec:
+  secretName: {{ . }}
+  commonName: webshot-{{ . }}
+  isCA: true
+  duration: 8760h
+  renewBefore: 720h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Never}
+  usages: [cert sign, crl sign, digital signature]
+  issuerRef: {name: selfsigned, kind: Issuer}
+{{- end }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: protocol, namespace: webshot}
+spec: {ca: {secretName: protocol-ca}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: webshotd-tls, namespace: webshot}
+spec:
+  secretName: webshotd-tls
+  dnsNames: [webshotd.webshot.svc]
+  duration: 720h
+  renewBefore: 168h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: protocol, kind: Issuer}
+{{- if .Values.dev }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: fixture, namespace: webshot}
+spec: {ca: {secretName: fixture-ca}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: fixture-tls, namespace: webshot}
+spec:
+  secretName: fixture-tls
+  dnsNames: [test-target, asset.test-target]
+  issuerRef: {name: fixture, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: fixture-untrusted, namespace: webshot}
+spec:
+  secretName: fixture-untrusted
+  dnsNames: [untrusted.test-target]
+  issuerRef: {name: selfsigned, kind: Issuer}
+{{- end }}

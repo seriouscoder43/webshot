@@ -1,0 +1,46 @@
+{{- if .Values.dev }}
+# Helm test resource: invoked by the browser integration suite with concrete arguments.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: replay-probe
+  namespace: webshot
+  labels: {app: replayprobe}
+  annotations: {helm.sh/hook: test, helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded"}
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 70
+  terminationGracePeriodSeconds: 2
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeSelector:
+    webshot.io/capture-isolation: {{ include "webshot.generation" . | quote }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: Localhost, localhostProfile: webshot/captured-amd64.json}
+  containers:
+    - name: replayprobe
+      image: {{ .Values.images.replayprobe | quote }}
+      args: []
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: '1', memory: 1Gi}
+        limits: {cpu: '1', memory: 1Gi}
+      volumeMounts:
+        - {name: work, mountPath: /tmp}
+        - {name: work, mountPath: /work}
+        - {name: trust, mountPath: /trust, readOnly: true}
+  volumes:
+    - name: work
+      emptyDir: {medium: Memory, sizeLimit: 128Mi}
+    - name: trust
+      secret:
+        secretName: egressd-tls
+        items: [{key: tls.crt, path: egress-ca.crt}]
+{{- end }}

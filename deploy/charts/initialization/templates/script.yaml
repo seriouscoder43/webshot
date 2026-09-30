@@ -1,0 +1,9 @@
+{{- define "webshot.migration" -}}
+{{- printf "%s%s%s" .Values.images.migrate .Values.credentials.migration (.Files.Get "files/migrate.py") | sha256sum | trunc 16 -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: webshot-migration-{{ include "webshot.migration" . }}, namespace: webshot}
+data:
+  migrate.py: |
+{{ .Files.Get "files/migrate.py" | indent 4 }}
