@@ -10,7 +10,6 @@ Source-of-truth schemas live under `schema/`:
 - Admin API: `schema/admin/webshot.yaml`
 - Internal capture protocol: `schema/internal/capture.yaml`
 - Shared DTOs: `schema/common/common.yaml`
-- Additional DTO sources: `schema/cdp.yaml`, `schema/browsertrix_pages.yaml`, `schema/wacz.yaml`
 
 Public DTOs are generated into `internal/api/` by `go generate ./internal/api`.
 The generator uses oapi-codegen with the standard `uuid.UUID` type. The service

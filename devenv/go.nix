@@ -8,12 +8,10 @@
     src = inputs.pgmigrateSrc;
   };
   fontconfig = pkgs.makeFontsConf {fontDirectories = [pkgs.dejavu_fonts pkgs.liberation_ttf];};
-  browserClosure = pkgs.closureInfo {rootPaths = [pkgs.ungoogled-chromium fontconfig];};
   assets = pkgs.runCommand "webshot-assets" {} ''
     mkdir -p $out/web_ui/vendor/replaywebpage $out/rapidoc $out/sql
     cp -r ${../web_ui}/. $out/web_ui/
     cp -r ${../schema} $out/schema
-    cp -r ${../nginx} $out/nginx
     cp -r ${../sql/schema} $out/sql/schema
     cp ${inputs.htmxSrc}/dist/htmx.min.js $out/web_ui/vendor/
     cp ${inputs.htmxJsonEncSrc}/dist/json-enc.min.js $out/web_ui/vendor/
@@ -35,7 +33,7 @@
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"];
     };
     vendorHash = "sha256-Z6XtztyhqfXmvgmqnWxIu62Yv3kQ0RakWlnT2G8vraI=";
-    subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/webshot-fixtures" "cmd/replayprobe" "cmd/verify-isolation"];
+    subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/replayprobe" "cmd/verify-isolation"];
     env.CGO_ENABLED = "0";
     tags = ["netgo" "osusergo"];
     ldflags = ["-s" "-w"];
@@ -57,6 +55,6 @@
     };
   };
 in {
-  inherit pgmigrate assets browserClosure fontconfig webshot;
+  inherit pgmigrate assets fontconfig webshot;
   runtimePackages = with pkgs; [postgresql_18 seaweedfs nginx ungoogled-chromium nss.tools kubectl kind kubernetes-helm helmfile openssl jq bash coreutils] ++ [pgmigrate];
 }
