@@ -3,11 +3,8 @@ let
     (builtins)
     attrNames
     filter
-    fetchTree
     fromJSON
-    hasAttr
     listToAttrs
-    map
     pathExists
     readFile
     ;
@@ -38,18 +35,6 @@ let
         value = nodeToValue lock.nodes name;
       })
       names);
-
-  callModule = {
-    inputs,
-    root,
-    system,
-    path,
-  }:
-    import "${root}/${path}" {
-      inherit inputs;
-      pkgs = inputs.nixpkgs.legacyPackages.${system};
-      config.devenv.root = root;
-    };
 in {
   outputs = {
     lockFile,
@@ -59,19 +44,16 @@ in {
     systems = inputs.nixpkgs.lib.systems.flakeExposed;
     forEachSystem = inputs.nixpkgs.lib.genAttrs systems;
     packages = forEachSystem (system: let
-      webshot = callModule {
-        inherit inputs root system;
-        path = "devenv/webshotd.nix";
-      };
-      packaging = callModule {
-        inherit inputs root system;
-        path = "devenv/outputs.nix";
+      project = import "${root}/devenv.nix" {
+        inherit inputs;
+        pkgs = inputs.nixpkgs.legacyPackages.${system};
+        config.devenv.root = root;
       };
     in
-      packaging.outputs.packaging
+      project.outputs.packaging
       // {
-        default = webshot.outputs.webshot;
-        webshot = webshot.outputs.webshot;
+        default = project.outputs.webshot;
+        webshot = project.outputs.webshot;
       });
   in {
     inherit packages;

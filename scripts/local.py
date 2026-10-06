@@ -49,7 +49,7 @@ def build():
     directory = Path('build/images')
     directory.mkdir(parents=True, exist_ok=True)
     expression = """
-      let p = ((import ./devenv/flake_shim.nix).outputs {
+      let p = ((import ./flake_shim.nix).outputs {
         lockFile = ./devenv.lock; root = toString ./.;
       }).packages.x86_64-linux;
       in [p.webshotdImage p.capturedImage p.egressdImage p.postgresImage

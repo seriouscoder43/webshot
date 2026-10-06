@@ -4,11 +4,6 @@
 .cache
 .pre-commit-config.yaml
 
-notes.md
-plan.md
-security.md
-design.md
-
 build/
 
 .python-version
