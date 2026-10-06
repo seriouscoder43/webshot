@@ -292,7 +292,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		return
 	}
 
-	if int64(len(a.WACZ)) > s.Config.SizeLimitMiB<<20 {
+	if int64(len(a.WACZ)) > s.Config.SizeLimitBytes {
 		runErr = ErrSizeLimit
 		category = "size_limit"
 

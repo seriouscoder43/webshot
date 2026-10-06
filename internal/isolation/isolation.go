@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -84,7 +85,7 @@ func (c client) probe(ctx context.Context, s Settings, node string, args []strin
 	a := store.Attempt{ID: uuid.New(), Deadline: time.Now().Add(60 * time.Second)}
 	cfg := config.Defaults()
 	cfg.CrawlCPUCores = s.CPU
-	cfg.CrawlMemoryGiB = s.MemoryGiB
+	cfg.CrawlMemoryBytes = s.MemoryGiB << 30
 	pod := kube.Manifest(capture.Settings{Image: s.Image, Generation: s.Generation, SeccompProfile: "webshot/captured-amd64.json", ScratchMiB: s.ScratchMiB}, a, cfg)
 	meta := pod["metadata"].(map[string]any)
 	delete(meta, "finalizers")
@@ -140,6 +141,9 @@ func Run(ctx context.Context, path string) error {
 	var s Settings
 	if err = json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
 		return err
+	}
+	if s.MemoryGiB <= 0 || s.MemoryGiB > math.MaxInt64>>30 {
+		return fmt.Errorf("memoryGiB is outside the supported byte range")
 	}
 	h, err := capture.HTTPClient("/kube/ca.crt")
 	if err != nil {

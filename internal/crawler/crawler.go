@@ -69,7 +69,7 @@ func (r *Runner) attempt(parent context.Context, seed string) (archive.Exchange,
 		return archive.Exchange{}, err
 	}
 	defer b.Close()
-	client, err := dialCDPTCP(ctx, b.Websocket, (c.SizeLimitMiB<<20)*2+65536, time.Duration(c.CDPHandshakeSec)*time.Second)
+	client, err := dialCDPTCP(ctx, b.Websocket, c.SizeLimitBytes*2+65536, time.Duration(c.CDPHandshakeSec)*time.Second)
 	if err != nil {
 		return archive.Exchange{}, err
 	}
@@ -158,10 +158,10 @@ func (r *Runner) collect(
 		c, cancel := command(sid)
 		defer cancel()
 		if err := network.Enable().WithMaxTotalBufferSize(
-			(r.Config.SizeLimitMiB << 20) * 2,
+			r.Config.SizeLimitBytes * 2,
 		).
 			WithMaxResourceBufferSize(
-				r.Config.SizeLimitMiB << 20,
+				r.Config.SizeLimitBytes,
 			).
 			Do(
 				c,
@@ -328,7 +328,7 @@ func (r *Runner) collect(
 								}
 
 								totalBody += int64(len(body))
-								if totalBody > r.Config.SizeLimitMiB<<20 {
+								if totalBody > r.Config.SizeLimitBytes {
 									return service.ErrSizeLimit
 								}
 							}
@@ -467,7 +467,7 @@ func (r *Runner) collect(
 					if q == nil || !q.received {
 						return nil
 					}
-					if e.EncodedDataLength > float64(r.Config.SizeLimitMiB<<20) {
+					if e.EncodedDataLength > float64(r.Config.SizeLimitBytes) {
 						return service.ErrSizeLimit
 					}
 					if !q.bodyReady {

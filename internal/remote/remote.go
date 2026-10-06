@@ -112,7 +112,7 @@ func (r *Runner) Capture(ctx context.Context, l link.Link) (archive.Result, erro
 			if err != nil {
 				return out, err
 			}
-			if int64(len(out.WACZ)) > r.Config.SizeLimitMiB<<20 || a.Downloaded > int64(len(out.WACZ))*r.Config.NetworkRatio {
+			if int64(len(out.WACZ)) > r.Config.SizeLimitBytes || a.Downloaded > int64(len(out.WACZ))*r.Config.NetworkRatio {
 				return archive.Result{}, service.ErrSizeLimit
 			}
 			return out, nil
@@ -283,7 +283,7 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 	}
 	defer func() { r.mu.Lock(); delete(r.submitting, a.ID); r.mu.Unlock() }()
 	var result capture.Result
-	limit := (r.Config.SizeLimitMiB<<20)*2 + 2<<20
+	limit := r.Config.SizeLimitBytes*2 + 2<<20
 	if err := json.UnmarshalRead(http.MaxBytesReader(w, req.Body, limit), &result, json.RejectUnknownMembers(true)); err != nil {
 		http.Error(w, "invalid or oversized result", 400)
 		return

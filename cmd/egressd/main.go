@@ -104,7 +104,7 @@ func run() error {
 	c := config.Defaults()
 	c.HTTPSOnly = s.HTTPSOnly
 	c.AllowlistOnly = s.AllowlistOnly
-	c.SizeLimitMiB = s.SizeMiB
+	c.SizeLimitBytes = s.SizeMiB << 20
 	c.NetworkRatio = s.NetworkRatio
 	g := &egress.Gateway{
 		Config:   c,

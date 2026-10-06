@@ -126,7 +126,7 @@ func TestHTTPSPolicyOutsideWorker(t *testing.T) {
 }
 func TestGatewayBudgetAndGeneration(t *testing.T) {
 	db, c := database(t)
-	c.SizeLimitMiB = 1
+	c.SizeLimitBytes = 1 << 20
 	c.NetworkRatio = 1
 	ca, roots := gatewayCertificate(t)
 	up := httptest.NewUnstartedServer(

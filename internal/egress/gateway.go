@@ -86,7 +86,7 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 		a.id,
 		g.Instance,
 		n,
-		(g.Config.SizeLimitMiB<<20)*g.Config.NetworkRatio,
+		g.Config.SizeLimitBytes*g.Config.NetworkRatio,
 	)
 	if err != nil {
 		return err

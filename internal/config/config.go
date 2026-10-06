@@ -13,6 +13,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// Config holds runtime settings. Memory and capture size limits are in bytes.
 type Config struct {
 	CaptureConfig      string  `toml:"capture_config"`
 	TracingEnabled     bool    `toml:"tracing_enabled"`
@@ -54,7 +55,7 @@ type Config struct {
 	CrawlConcurrency        int    `toml:"crawler_concurrency"`
 	CrawlTimeoutSec         int64  `toml:"crawler_run_timeout_sec"`
 	CrawlCPUCores           int64  `toml:"crawler_cpu_cores"`
-	CrawlMemoryGiB          int64  `toml:"crawler_memory_gib"`
+	CrawlMemoryBytes        int64  `toml:"-"`
 	CrawlOverheadSec        int64  `toml:"crawler_job_overhead_timeout_sec"`
 	PostLoadDelaySec        int64  `toml:"crawler_post_load_delay_sec"`
 	NetIdleWaitSec          int64  `toml:"crawler_net_idle_wait_sec"`
@@ -63,10 +64,17 @@ type Config struct {
 	DevtoolsStartupSec      int64  `toml:"crawler_devtools_startup_timeout_sec"`
 	CDPHandshakeSec         int64  `toml:"crawler_cdp_handshake_timeout_sec"`
 	CDPCommandSec           int64  `toml:"crawler_cdp_command_timeout_sec"`
-	SizeLimitMiB            int64  `toml:"crawler_size_limit_mib"`
+	SizeLimitBytes          int64  `toml:"-"`
 	NetworkRatio            int64  `toml:"crawler_network_down_bytes_ratio_max"`
 	AssertTextPage          bool   `toml:"crawler_assert_url_is_text_page"`
 	BrowserBinary           string `toml:"browser_binary"`
+}
+
+// fileConfig keeps human-readable units at the TOML boundary.
+type fileConfig struct {
+	Config
+	CrawlMemoryGiB int64 `toml:"crawler_memory_gib"`
+	SizeLimitMiB   int64 `toml:"crawler_size_limit_mib"`
 }
 
 func Defaults() Config {
@@ -99,7 +107,7 @@ func Defaults() Config {
 		CrawlConcurrency:        2,
 		CrawlTimeoutSec:         30,
 		CrawlCPUCores:           1,
-		CrawlMemoryGiB:          1,
+		CrawlMemoryBytes:        1 << 30,
 		CrawlOverheadSec:        45,
 		PostLoadDelaySec:        1,
 		PageExtraDelaySec:       1,
@@ -107,7 +115,7 @@ func Defaults() Config {
 		DevtoolsStartupSec:      30,
 		CDPHandshakeSec:         10,
 		CDPCommandSec:           10,
-		SizeLimitMiB:            50,
+		SizeLimitBytes:          50 << 20,
 		NetworkRatio:            10,
 		AssertTextPage:          true,
 		BrowserBinary:           "chromium",
@@ -116,14 +124,29 @@ func Defaults() Config {
 
 func Load(path string) (Config, error) {
 	c := Defaults()
-	md, err := toml.DecodeFile(path, &c)
+	f := fileConfig{
+		Config:         c,
+		CrawlMemoryGiB: c.CrawlMemoryBytes >> 30,
+		SizeLimitMiB:   c.SizeLimitBytes >> 20,
+	}
+	md, err := toml.DecodeFile(path, &f)
 	if err != nil {
-		return c, fmt.Errorf("read TOML configuration: %w", err)
+		return f.Config, fmt.Errorf("read TOML configuration: %w", err)
 	}
 
 	if unknown := md.Undecoded(); len(unknown) != 0 {
-		return c, fmt.Errorf("unknown configuration keys: %v", unknown)
+		return f.Config, fmt.Errorf("unknown configuration keys: %v", unknown)
 	}
+
+	if f.CrawlMemoryGiB <= 0 || f.CrawlMemoryGiB > math.MaxInt64>>30 {
+		return f.Config, fmt.Errorf("crawler_memory_gib is outside the supported byte range")
+	}
+	if f.SizeLimitMiB <= 0 || f.SizeLimitMiB > math.MaxInt64>>20 {
+		return f.Config, fmt.Errorf("crawler_size_limit_mib is outside the supported byte range")
+	}
+	c = f.Config
+	c.CrawlMemoryBytes = f.CrawlMemoryGiB << 30
+	c.SizeLimitBytes = f.SizeLimitMiB << 20
 
 	c.CaptureDSN, err = ReadCredential(c.CaptureDSNFile)
 	if err != nil {
@@ -163,8 +186,8 @@ func (c Config) Validate() error {
 		"max_requests":                         int64(c.MaxRequests),
 		"crawler_concurrency":                  int64(c.CrawlConcurrency),
 		"crawler_cpu_cores":                    c.CrawlCPUCores,
-		"crawler_memory_gib":                   c.CrawlMemoryGiB,
-		"crawler_size_limit_mib":               c.SizeLimitMiB,
+		"crawler_memory_gib":                   c.CrawlMemoryBytes,
+		"crawler_size_limit_mib":               c.SizeLimitBytes,
 		"crawler_network_down_bytes_ratio_max": c.NetworkRatio,
 		"purge_delete_batch_size":              int64(c.PurgeBatchSize),
 	} {
@@ -213,9 +236,10 @@ func (c Config) Validate() error {
 		}
 	}
 
-	if c.CrawlMemoryGiB > (1<<63-1)>>30 || c.SizeLimitMiB > (1<<63-1)>>20 ||
-		c.CrawlCPUCores > (1<<63-1)/100000 ||
-		c.NetworkRatio > (1<<63-1)/(c.SizeLimitMiB<<20) {
+	// Result and CDP readers allow twice the body limit plus framing overhead.
+	if c.SizeLimitBytes > (math.MaxInt64-(2<<20))/2 ||
+		c.CrawlCPUCores > math.MaxInt64/100000 ||
+		c.NetworkRatio > math.MaxInt64/c.SizeLimitBytes {
 		return fmt.Errorf("browser resource limits are too large")
 	}
 
@@ -265,6 +289,17 @@ func (c Config) Validate() error {
 }
 
 func Write(path string, c Config) error {
+	if c.CrawlMemoryBytes <= 0 || c.CrawlMemoryBytes%(1<<30) != 0 {
+		return fmt.Errorf("crawler_memory_gib requires a positive whole number of GiB")
+	}
+	if c.SizeLimitBytes <= 0 || c.SizeLimitBytes%(1<<20) != 0 {
+		return fmt.Errorf("crawler_size_limit_mib requires a positive whole number of MiB")
+	}
+	settings := fileConfig{
+		Config:         c,
+		CrawlMemoryGiB: c.CrawlMemoryBytes >> 30,
+		SizeLimitMiB:   c.SizeLimitBytes >> 20,
+	}
 	f, err := os.OpenFile(
 		path,
 		os.O_CREATE|os.O_TRUNC|os.O_WRONLY,
@@ -274,7 +309,7 @@ func Write(path string, c Config) error {
 		return err
 	}
 
-	err = toml.NewEncoder(f).Encode(c)
+	err = toml.NewEncoder(f).Encode(settings)
 	closeErr := f.Close()
 	if err != nil {
 		return err

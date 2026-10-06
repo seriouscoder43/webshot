@@ -35,7 +35,7 @@ func OptionsFrom(c config.Config) Options {
 	return Options{
 		HTTPSOnly:       c.HTTPSOnly,
 		URLBytesMax:     c.URLBytesMax,
-		SizeLimitMiB:    c.SizeLimitMiB,
+		SizeLimitBytes:  c.SizeLimitBytes,
 		RunSeconds:      c.CrawlTimeoutSec,
 		StartupSeconds:  c.DevtoolsStartupSec,
 		PostLoadSeconds: c.PostLoadDelaySec,
@@ -49,7 +49,7 @@ func (o Options) Config() config.Config {
 	c := config.Defaults()
 	c.HTTPSOnly = o.HTTPSOnly
 	c.URLBytesMax = o.URLBytesMax
-	c.SizeLimitMiB = o.SizeLimitMiB
+	c.SizeLimitBytes = o.SizeLimitBytes
 	c.CrawlTimeoutSec = o.RunSeconds
 	c.DevtoolsStartupSec = o.StartupSeconds
 	c.PostLoadDelaySec = o.PostLoadSeconds
@@ -162,7 +162,7 @@ func Validate(r Result, c config.Config) error {
 			return fmt.Errorf("response headers too large")
 		}
 		size += int64(len(v.Body) + headers)
-		if size > c.SizeLimitMiB<<20 {
+		if size > c.SizeLimitBytes {
 			return fmt.Errorf("capture exceeded body limit")
 		}
 	}

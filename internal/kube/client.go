@@ -223,7 +223,7 @@ func Manifest(s capture.Settings, a store.Attempt, c config.Config) map[string]a
 	seconds := max(int64(time.Until(a.Deadline).Seconds()), 1)
 	resources := map[string]string{
 		"cpu":               fmt.Sprint(c.CrawlCPUCores),
-		"memory":            fmt.Sprintf("%dGi", c.CrawlMemoryGiB),
+		"memory":            fmt.Sprint(c.CrawlMemoryBytes),
 		"ephemeral-storage": fmt.Sprintf("%dMi", s.ScratchMiB),
 	}
 	return map[string]any{

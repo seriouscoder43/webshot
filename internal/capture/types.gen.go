@@ -31,9 +31,11 @@ type Options struct {
 	IdleSeconds     int64 `json:"idle_seconds"`
 	PostLoadSeconds int64 `json:"post_load_seconds"`
 	RunSeconds      int64 `json:"run_seconds"`
-	SizeLimitMiB    int64 `json:"size_limit_mib"`
-	StartupSeconds  int64 `json:"startup_seconds"`
-	URLBytesMax     int   `json:"url_bytes_max"`
+
+	// SizeLimitBytes Capture body limit in bytes.
+	SizeLimitBytes int64 `json:"size_limit_bytes"`
+	StartupSeconds int64 `json:"startup_seconds"`
+	URLBytesMax    int   `json:"url_bytes_max"`
 }
 
 // PolicyRequest defines model for PolicyRequest.

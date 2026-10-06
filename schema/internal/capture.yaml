@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Webshot capture protocol
-  version: 1.0.0
+  version: 2.0.0
 security:
   - attempt: []
 paths:
@@ -73,7 +73,7 @@ components:
       required:
         - https_only
         - url_bytes_max
-        - size_limit_mib
+        - size_limit_bytes
         - run_seconds
         - startup_seconds
         - post_load_seconds
@@ -88,9 +88,10 @@ components:
         url_bytes_max:
           type: integer
           x-go-name: URLBytesMax
-        size_limit_mib:
+        size_limit_bytes:
           type: integer
-          x-go-name: SizeLimitMiB
+          description: Capture body limit in bytes.
+          x-go-name: SizeLimitBytes
           format: int64
         run_seconds:
           type: integer
