@@ -80,3 +80,8 @@ which otherwise retain disk space. Run it when no image import/apply is active.
 It never deletes volumes or other projects' images. To remove old Nix archives,
 pass only known superseded paths to `nix-store --delete`, preserving every output
 in `build/images/paths.json`. Avoid global garbage collection or Docker pruning.
+
+OCI definitions and native `outputs.images` live in `devenv.nix`.
+`scripts/local.py build` invokes `devenv build outputs.images` once, roots the
+archives, and atomically records its attribute-to-archive mapping in
+`build/images/paths.json` for imports. Production deployment uses Helmfile directly.

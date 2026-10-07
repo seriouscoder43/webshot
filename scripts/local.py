@@ -48,18 +48,13 @@ def build():
     space('/tmp')
     directory = Path('build/images')
     directory.mkdir(parents=True, exist_ok=True)
-    expression = """
-      let p = ((import ./flake_shim.nix).outputs {
-        lockFile = ./devenv.lock; root = toString ./.;
-      }).packages.x86_64-linux;
-      in [p.webshotdImage p.capturedImage p.egressdImage p.postgresImage
-          p.seaweedfsImage p.migrateImage p.fixturesImage p.replayprobeImage p.verifyImage]
-    """
     pending = directory / 'paths.pending.json'
     try:
-        with pending.open('w') as f:
-            subprocess.run(['nix', 'build', '--impure', '--out-link', str(directory / 'result'),
-                            '--json', '--expr', expression], check=True, stdout=f)
+        paths = json.loads(output('devenv', 'build', 'outputs.images'))
+        for attribute, archive in paths.items():
+            root = directory / ('result-' + attribute.rsplit('.', 1)[1])
+            output('nix-store', '--realise', archive, '--add-root', str(root), '--indirect')
+        pending.write_text(json.dumps(paths, indent=2) + '\n')
         pending.replace(directory / 'paths.json')
     finally:
         pending.unlink(missing_ok=True)
@@ -82,8 +77,7 @@ def prepare():
         return {r.split()[0]: r.split()[2] for r in rows}
     current = tags()
     images = {}
-    for result in json.loads(Path('build/images/paths.json').read_text()):
-        archive = result['outputs']['out']
+    for archive in json.loads(Path('build/images/paths.json').read_text()).values():
         name = Path(archive).name.split('-', 1)[1].removesuffix('.tar.gz')
         tag = 'docker.io/webshot/' + name + ':local'
         if archive not in loaded or current.get(tag) != loaded[archive]:

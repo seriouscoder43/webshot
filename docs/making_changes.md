@@ -6,7 +6,7 @@
 - Configuration: `config/`; credential examples: `secret/`; SQL: `sql/`
 - Shared API and DTO schemas, source of truth: `schema/`
 - Unit tests: alongside Go packages; database/browser tests: `integration/`
-- Tooling and build orchestration: `devenv.nix`, `devenv.yaml`, `packaging/images.nix`; flake adapter: `flake_shim.nix`
+- Tooling and build orchestration: `devenv.nix`, `devenv.yaml`
 
 ## Rules of engagement
 
