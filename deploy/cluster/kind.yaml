@@ -1,5 +1,6 @@
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
+name: webshot-registry
 networking:
   disableDefaultCNI: true
   podSubnet: 10.244.0.0/16
@@ -11,7 +12,14 @@ nodes:
         podPidsLimit: 256
         containerLogMaxSize: 5Mi
         containerLogMaxFiles: 2
+        imageGCHighThresholdPercent: 80
+        imageGCLowThresholdPercent: 70
+        imageMaximumGCAge: 24h
     extraMounts:
-      - hostPath: REPLACE_SECCOMP_DIRECTORY
+      - hostPath: ./deploy/security
         containerPath: /var/lib/kubelet/seccomp/webshot
+        readOnly: true
+      # containerd supports this port namespace without Docker's volume separator.
+      - hostPath: ./deploy/registry/certs.d/localhost_5001_
+        containerPath: /etc/containerd/certs.d/localhost_5001_
         readOnly: true

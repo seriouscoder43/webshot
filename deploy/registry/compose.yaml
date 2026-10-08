@@ -1,0 +1,29 @@
+name: webshot-registry
+services:
+  registry:
+    image: registry:3@sha256:21078ecfcba8a0cd7e1a384f75b3509899661dd21823bf1da21b5a4674aaceb9
+    container_name: webshot-registry
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:5001:5000
+    volumes:
+      - data:/var/lib/registry
+      - ./config.yaml:/etc/distribution/config.yml:ro
+    networks:
+      - kind
+  gc:
+    image: registry:3@sha256:21078ecfcba8a0cd7e1a384f75b3509899661dd21823bf1da21b5a4674aaceb9
+    profiles: [maintenance]
+    entrypoint: [registry]
+    command: [garbage-collect, /etc/distribution/config.yml]
+    network_mode: none
+    volumes:
+      - data:/var/lib/registry
+      - ./config.yaml:/etc/distribution/config.yml:ro
+volumes:
+  data:
+    name: webshot-registry-data
+networks:
+  kind:
+    external: true
+    name: kind

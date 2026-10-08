@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"net/http"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -37,13 +35,7 @@ func TestBrowserEndToEndReplay(t *testing.T) {
 	if resp.StatusCode != 206 || resp.Header.Get("Access-Control-Allow-Origin") == "" {
 		t.Fatalf("S3 replay range/CORS: %d %v", resp.StatusCode, resp.Header)
 	}
-	cmd := exec.CommandContext(t.Context(), "../scripts/replay-test.sh", j.Result.ID.String())
-	cmd.Dir = "."
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("isolated replay: %v", err)
-	}
+	out := probeReplay(t, j.Result.ID.String())
 	if !bytes.Contains(out, []byte(`"text"`)) || strings.Contains(string(out), "Sorry, the page") {
 		t.Fatalf("replay failed: %s", out)
 	}

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"net"
 	"os"
@@ -23,7 +24,10 @@ import (
 
 var postgresDSN string
 
+var suiteFixtures []func(context.Context, string) (func(), error)
+
 func TestMain(m *testing.M) {
+	flag.Parse()
 	code := func() int {
 		dir, err := os.MkdirTemp("", "webshot-go-integration-")
 		if err != nil {
@@ -108,6 +112,16 @@ func TestMain(m *testing.M) {
 			"postgresql://postgres@127.0.0.1:%d/postgres?sslmode=disable",
 			port,
 		)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		for _, setup := range suiteFixtures {
+			cleanup, err := setup(ctx, dir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			defer cleanup()
+		}
 
 		return m.Run()
 	}()

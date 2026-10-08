@@ -1,5 +1,5 @@
 dev: true
-kubeContext: kind-webshot-declarative
+kubeContext: kind-webshot-registry
 credentials:
   application: dev-application
   egress: dev-egress

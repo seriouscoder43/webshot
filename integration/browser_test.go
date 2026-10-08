@@ -18,7 +18,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/store"
 )
 
-var browserConfig = flag.String("browser-config", "", "required host TOML for S3 integration tests")
+var browserConfig = flag.String("browser-config", "", "host TOML for S3 tests; empty generates suite-local configuration")
 var browserURL = flag.String("browser-url", "http://127.0.0.1:8080", "forwarded dev public API")
 var browserAdmin = flag.String("browser-admin", "http://127.0.0.1:8081", "forwarded dev admin API")
 
