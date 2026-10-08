@@ -245,8 +245,8 @@
     "proj:${mode}Logs" =
       (task ''
         context=$(helmfile -e ${mode} build | yq -r .kubeContext)
-        kubectl --context "$context" -n webshot logs -l app=webshotd --tail=100
-        kubectl --context "$context" -n webshot logs -l app=egressd --tail=100
+        kubectl --context "$context" -n webshot logs -l program=webshotd --tail=100
+        kubectl --context "$context" -n webshot logs -l program=egressd --tail=100
       '')
       // {
         showOutput = true;

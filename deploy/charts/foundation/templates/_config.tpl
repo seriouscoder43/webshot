@@ -17,7 +17,7 @@ webshot.toml: |
   crawler_network_down_bytes_ratio_max = {{ .Values.capture.networkRatio }}
   allowlist_only = {{ .Values.capture.allowlistOnly }}
   https_only = {{ .Values.capture.httpsOnly }}
-{{- range $key, $value := .Values.application }}
+{{- range $key, $value := .Values.daemon }}
   {{ $key }} = {{ if kindIs "string" $value }}{{ $value | quote }}{{ else if kindIs "bool" $value }}{{ $value }}{{ else if eq $key "tracing_sample_ratio" }}{{ $value | float64 }}{{ else }}{{ $value | int64 }}{{ end }}
 {{- end }}
 capture.toml: |

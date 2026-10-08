@@ -3,7 +3,7 @@ kubeContext: ''
 certManager:
   install: false
 credentials:
-  application: webshot-application
+  daemon: webshot-daemon
   egress: webshot-egress
   migration: webshot-migration
 capture:
@@ -11,7 +11,7 @@ capture:
   httpsOnly: true
   timeoutSeconds: 15
   sizeMiB: 5
-application:
+daemon:
   s3_endpoint: https://storage.yandexcloud.net/
   s3_bucket: webshot
   s3_region: ru-central1

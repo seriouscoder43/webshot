@@ -6,13 +6,13 @@ metadata:
 spec:
   endpointSelector:
     matchLabels:
-      app: captured
+      program: captured
   ingress: []
   egress:
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: webshot
-            k8s:app: egressd
+            k8s:program: egressd
       toPorts:
         - ports:
             - port: '8080'
@@ -20,7 +20,7 @@ spec:
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: webshot
-            k8s:app: webshotd
+            k8s:program: webshotd
       toPorts:
         - ports:
             - port: '8443'
@@ -61,7 +61,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app: webshotd
+      program: webshotd
   policyTypes:
     - Ingress
     - Egress
@@ -72,7 +72,7 @@ spec:
               kubernetes.io/metadata.name: webshot-capture
           podSelector:
             matchLabels:
-              app: captured
+              program: captured
       ports:
         - port: 8443
           protocol: TCP
@@ -94,7 +94,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app: egressd
+      program: egressd
   policyTypes:
     - Ingress
     - Egress
@@ -105,7 +105,7 @@ spec:
               kubernetes.io/metadata.name: webshot-capture
           podSelector:
             matchLabels:
-              app: captured
+              program: captured
       ports:
         - port: 8080
           protocol: TCP
@@ -120,7 +120,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app: migrate
+      program: migrate
   policyTypes: [Egress]
   egress:
     - {}
@@ -135,7 +135,7 @@ metadata:
 spec:
   endpointSelector:
     matchLabels:
-      app: egressd
+      program: egressd
   egressDeny:
     - toEntities: [cluster, host, remote-node, kube-apiserver]
       toPorts:
@@ -150,8 +150,8 @@ kind: NetworkPolicy
 metadata: {name: verifier-daemons, namespace: webshot}
 spec:
   podSelector:
-    matchExpressions: [{key: app, operator: In, values: [webshotd, egressd]}]
+    matchExpressions: [{key: program, operator: In, values: [webshotd, egressd]}]
   policyTypes: [Ingress]
   ingress:
-    - from: [{podSelector: {matchLabels: {app: verify}}}]
+    - from: [{podSelector: {matchLabels: {program: verify}}}]
       ports: [{port: 8080}, {port: 8443}]

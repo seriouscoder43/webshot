@@ -1,4 +1,4 @@
-# Publish the required generation before migrations or application rollout.
+# Publish the required generation before migrations or daemon rollout.
 # A previous daemon cannot schedule against stale verified labels after a failed apply.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

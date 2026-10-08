@@ -123,7 +123,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 			settings := values(t, mode)
 			foundation := render(t, "foundation", settings, true)
 			initialization := render(t, "initialization", settings, true)
-			daemons := render(t, "application", settings, true)
+			daemons := render(t, "daemon", settings, true)
 			config := named(t, foundation, "ConfigMap", "webshot-config")
 			configs := map[string]object{}
 			for name := range config["data"].(object) {
@@ -140,7 +140,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 			if err := json.Unmarshal(schemaData, &schema); err != nil {
 				t.Fatal(err)
 			}
-			properties := schema["properties"].(object)["application"].(object)["properties"].(object)
+			properties := schema["properties"].(object)["daemon"].(object)["properties"].(object)
 			for key, property := range properties {
 				if value, exists := configs["webshot.toml"][key]; exists && property.(object)["type"] == "integer" {
 					if _, ok := value.(int64); !ok {
@@ -155,7 +155,28 @@ func TestDeploymentBoundaries(t *testing.T) {
 				t.Fatal("admission does not require the current generation")
 			}
 			for _, name := range []string{"webshotd", "egressd"} {
-				pod := named(t, daemons, "Deployment", name)["spec"].(object)["template"].(object)["spec"].(object)
+				deployment := named(t, daemons, "Deployment", name)["spec"].(object)
+				template := deployment["template"].(object)
+				labels := template["metadata"].(object)["labels"].(object)
+				selector := deployment["selector"].(object)["matchLabels"].(object)
+				serviceSelector := named(t, foundation, "Service", name)["spec"].(object)["selector"].(object)
+				if labels["program"] != name || selector["program"] != name || serviceSelector["program"] != name {
+					t.Fatalf("workload selectors disagree for %s", name)
+				}
+				pod := template["spec"].(object)
+				credential := settings["credentials"].(object)["daemon"]
+				if name == "egressd" {
+					credential = settings["credentials"].(object)["egress"]
+				}
+				foundCredential := false
+				for _, volume := range pod["volumes"].([]any) {
+					if secret, ok := volume.(object)["secret"].(object); ok && secret["secretName"] == credential {
+						foundCredential = true
+					}
+				}
+				if !foundCredential {
+					t.Fatalf("missing credential reference for %s", name)
+				}
 				if pod["automountServiceAccountToken"] != false {
 					t.Fatal("daemon receives a Kubernetes token")
 				}
@@ -203,10 +224,12 @@ func TestDeploymentRejectsUnsafeValues(t *testing.T) {
 	cases := map[string]func(object){
 		"mutable image":            func(v object) { v["images"].(object)["captured"] = "example/captured:latest" },
 		"zero CPU":                 func(v object) { v["capture"].(object)["cpu"] = 0 },
-		"missing credentials":      func(v object) { v["credentials"].(object)["application"] = "" },
+		"missing credentials":      func(v object) { v["credentials"].(object)["daemon"] = "" },
 		"missing context":          func(v object) { v["kubeContext"] = "" },
 		"missing denied endpoints": func(v object) { v["verification"].(object)["blocked"] = []string{} },
-		"obsolete setting":         func(v object) { v["application"].(object)["https_only"] = false },
+		"obsolete daemon section":  func(v object) { v["application"] = v["daemon"] },
+		"obsolete credential key":  func(v object) { v["credentials"].(object)["application"] = "old-secret" },
+		"obsolete setting":         func(v object) { v["daemon"].(object)["https_only"] = false },
 	}
 	for _, mode := range []string{"dev", "prod"} {
 		for name, mutate := range cases {

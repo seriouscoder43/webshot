@@ -55,7 +55,7 @@ func Start(ctx context.Context, c config.Config, dir, proxy, ca string) (*Browse
 		"--proxy-bypass-list=<-loopback>", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
 		"--window-size=1600,900", "about:blank",
 	)
-	// HOME/TMPDIR are process-local browser paths, never application configuration.
+	// HOME/TMPDIR are process-local browser paths, never daemon configuration.
 	cmd.Env = append(os.Environ(), "HOME="+dir, "TMPDIR="+dir)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	cmd.WaitDelay = time.Second

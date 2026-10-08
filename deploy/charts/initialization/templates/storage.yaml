@@ -10,7 +10,7 @@ spec:
   template:
     metadata:
       labels:
-        app: migrate
+        program: migrate
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -55,5 +55,5 @@ spec:
           name: webshot-config
       - name: credentials
         secret:
-          secretName: {{ .Values.credentials.application | quote }}
+          secretName: {{ .Values.credentials.daemon | quote }}
 {{- end }}

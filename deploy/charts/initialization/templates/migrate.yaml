@@ -9,7 +9,7 @@ spec:
   template:
     metadata:
       labels:
-        app: migrate
+        program: migrate
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false

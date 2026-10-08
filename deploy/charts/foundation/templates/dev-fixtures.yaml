@@ -8,10 +8,10 @@ spec:
   replicas: 1
   strategy: {type: Recreate}
   selector:
-    matchLabels: {app: fixtures}
+    matchLabels: {program: fixtures}
   template:
     metadata:
-      labels: {app: fixtures}
+      labels: {program: fixtures}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -53,7 +53,7 @@ metadata:
   name: fixtures
   namespace: webshot
 spec:
-  selector: {app: fixtures}
+  selector: {program: fixtures}
   ports:
     - {name: http, port: 18080}
     - {name: https, port: 18443}
@@ -65,12 +65,12 @@ metadata:
   namespace: webshot
 spec:
   podSelector:
-    matchLabels: {app: fixtures}
+    matchLabels: {program: fixtures}
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - podSelector:
-            matchLabels: {app: egressd}
+            matchLabels: {program: egressd}
       ports:
         - {port: 18080, protocol: TCP}
         - {port: 18443, protocol: TCP}

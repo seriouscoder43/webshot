@@ -18,18 +18,18 @@ install privileged agents to change arbitrary production nodes.
 
 Set `certManager.install` explicitly: true installs the pinned chart; false uses
 your existing cert-manager installation. There is no autodetection or resource
-adoption. Foundation, initialization and application are separate ordered Helm
+adoption. Foundation, initialization and daemon are separate ordered Helm
 releases. Failed migrations, missing credentials/certificates or failed verification
 make apply fail. Captures require the exact current verification generation in
 both admission and scheduling. Never remove these gates to make a deployment pass.
 
 Create credential Secrets in namespace `webshot` using your secret-management
-system. The namespace may be created by the foundation release first; existing
+service. The namespace may be created by the foundation release first; existing
 manually owned stack resources require a deliberate migration, not Helm adoption.
 
 | Secret reference | Required keys | Mounted into |
 | --- | --- | --- |
-| `credentials.application` | `capture-dsn`, `shared-dsn`, `secdist.json` | webshotd |
+| `credentials.daemon` | `capture-dsn`, `shared-dsn`, `secdist.json` | webshotd |
 | `credentials.egress` | `shared-dsn` | egressd |
 | `credentials.migration` | `capture-dsn`, `shared-dsn` | migration Job |
 
@@ -55,9 +55,9 @@ after manually renewing those fixture leaves to make nginx reload them.
 The verifier has a dedicated privileged **trusted coordinator** account with
 node read/patch and node-proxy read permissions, plus capture probe Pod creation.
 Kubernetes node-proxy access is powerful; restrict who can edit/run that image and
-Job. Neither application accounts nor probe/browser Pods receive these privileges.
+Job. Neither daemon accounts nor probe/browser Pods receive these privileges.
 Probe Pods have no service-account token and use the same security/resource
-constraints as captured. Rerun application sync after node or policy changes;
+constraints as captured. Rerun daemon sync after node or policy changes;
 new nodes have no eligibility until verified. Node/kernel administrators remain
 inside the trusted computing base.
 
@@ -84,3 +84,14 @@ Never force-delete a finalizer just to recover capacity on an unreachable node.
 Alert on `capture_termination_unconfirmed` and inspect `capture_reservations`.
 The gateway Cilium deny policy reserves cluster/node ports 80 and 443 against
 browser requests; keep database and DNS connectivity on their separate ports.
+
+Deployment identities are `foundation`, `initialization`, and `daemon` in
+`webshot-infra`; the daemon chart is `deploy/charts/daemon` (`webshot-daemon`).
+Daemon settings live under `daemon`, and its credential reference is
+`credentials.daemon`, defaulting to `dev-daemon` in development and
+`webshot-daemon` in production. Workload labels and selectors use `program`.
+These identities require a fresh deployment: deliberately recreate existing
+releases and resources rather than upgrading them under renamed identities.
+Set `route.namespace` to match your Gateway; its default is `gateway-infra`.
+Operation failure metrics and logs attribute errors with the `component` label
+and field.

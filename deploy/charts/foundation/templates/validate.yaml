@@ -1,3 +1,3 @@
-{{- if or (eq .Values.credentials.application .Values.credentials.egress) (eq .Values.credentials.application .Values.credentials.migration) (eq .Values.credentials.egress .Values.credentials.migration) -}}
-{{- fail "application, egress and migration must use separate credential Secrets" -}}
+{{- if or (eq .Values.credentials.daemon .Values.credentials.egress) (eq .Values.credentials.daemon .Values.credentials.migration) (eq .Values.credentials.egress .Values.credentials.migration) -}}
+{{- fail "daemon, egress and migration must use separate credential Secrets" -}}
 {{- end -}}

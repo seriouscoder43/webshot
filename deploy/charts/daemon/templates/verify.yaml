@@ -9,7 +9,7 @@ spec:
   template:
     metadata:
       labels:
-        app: verify
+        program: verify
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false

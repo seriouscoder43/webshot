@@ -9,7 +9,7 @@
     "credentials",
     "capture",
     "verification",
-    "application",
+    "daemon",
     "route"
   ],
   "properties": {
@@ -52,17 +52,34 @@
     "credentials": {
       "type": "object",
       "required": [
-        "application",
+        "daemon",
         "egress",
         "migration"
       ],
-      "additionalProperties": {
-        "type": "string",
-        "pattern": "^[a-z0-9][a-z0-9.-]*$",
-        "not": {
-          "pattern": "REPLACE|CHANGE_ME"
+      "properties": {
+        "daemon": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]*$",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        },
+        "egress": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]*$",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        },
+        "migration": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]*$",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "capture": {
       "type": "object",
@@ -150,7 +167,7 @@
       },
       "additionalProperties": false
     },
-    "application": {
+    "daemon": {
       "type": "object",
       "required": [
         "s3_endpoint",

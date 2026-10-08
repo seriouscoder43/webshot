@@ -43,7 +43,7 @@ releases:
           enabled: true
 {{- end }}
   - name: foundation
-    namespace: webshot-system
+    namespace: webshot-infra
     chart: deploy/charts/foundation
     needs:
 {{- if .Values.dev }}
@@ -55,14 +55,14 @@ releases:
     values:
       - {{ .Values | toJson }}
   - name: initialization
-    namespace: webshot-system
+    namespace: webshot-infra
     chart: deploy/charts/initialization
-    needs: [webshot-system/foundation]
+    needs: [webshot-infra/foundation]
     values:
       - {{ .Values | toJson }}
-  - name: application
-    namespace: webshot-system
-    chart: deploy/charts/application
-    needs: [webshot-system/initialization]
+  - name: daemon
+    namespace: webshot-infra
+    chart: deploy/charts/daemon
+    needs: [webshot-infra/initialization]
     values:
       - {{ .Values | toJson }}

@@ -23,7 +23,7 @@ capture support is Linux amd64 only. Browser startup reads `/proc/net/if_inet6`
 and waits for tentative pod addresses to finish initialization within the existing
 startup deadline, preventing startup network changes from aborting resource loads.
 Kubernetes owns cgroups and process-tree
-termination. There is no application-level cgroup management, bwrap or systemd.
+termination. There is no daemon-level cgroup management, bwrap or systemd.
 
 Each attempt persists its capability, absolute deadline, creation intent, pod UID, result and
 resource reservation. PostgreSQL serializes claims across webshotd replicas.
@@ -50,14 +50,14 @@ failed attempts are never reused for subsequent jobs.
 Development and production use the same capture isolation. Production uses
 external PostgreSQL and S3, with an operator-owned gateway for TLS and public rate
 limits. No component proxies S3 downloads. API/admin/protocol listeners remain
-separate. Config is TOML and mounted files; no application environment settings
+separate. Config is TOML and mounted files; no daemon environment settings
 are introduced.
 
 The private metrics listener exports `capture_queue_pending`,
 `capture_reservations` and `capture_termination_unconfirmed` directly from durable
 state. An unresolved termination remains visible and continues consuming capacity.
 
-Helmfile orders foundation, initialization and application releases. Shared Helm
+Helmfile orders foundation, initialization and daemon releases. Shared Helm
 values are the source of capture settings, namespace budgets and probe limits.
 The isolated verification Job has its own trusted coordinator account; worker
 probes have no credentials. A security/image generation binds both node eligibility

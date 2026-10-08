@@ -24,11 +24,11 @@ Helmfile orders these releases:
 2. Foundation: namespaces, policies, admission, RBAC, Services, configuration,
    Certificates, and dev PostgreSQL, SeaweedFS and nginx fixtures.
 3. Initialization: bounded database creation/migration and dev bucket/CORS Jobs.
-4. Application: daemons, production route and mandatory isolation verification.
+4. Daemon: daemons, production route and mandatory isolation verification.
 
 Each release waits for readiness and Jobs. An error stops the apply. Initialization
 Jobs are named by their inputs and remain completed across repeated applies.
-Verification runs on every application revision. The admission policy and worker
+Verification runs on every daemon revision. The admission policy and worker
 node selector require the current security/image generation, so a failed upgrade
 cannot authorize captures with old verification labels. The verifier removes
 eligibility before probing, then grants it only after all candidate nodes pass.

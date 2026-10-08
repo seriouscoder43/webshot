@@ -215,8 +215,8 @@ func probeReplay(t *testing.T, captureID string) []byte {
 		t.Context(),
 		"helm",
 		"--kube-context", *browserContext,
-		"-n", "webshot-system",
-		"get", "hooks", "application",
+		"-n", "webshot-infra",
+		"get", "hooks", "daemon",
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

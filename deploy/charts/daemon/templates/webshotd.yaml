@@ -1,7 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: egressd
+  name: webshotd
   namespace: webshot
 spec:
   replicas: 1
@@ -9,11 +9,11 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app: egressd
+      program: webshotd
   template:
     metadata:
       labels:
-        app: egressd
+        program: webshotd
       annotations:
         webshot.io/config: {{ include "webshot.config" . | sha256sum | quote }}
     spec:
@@ -27,14 +27,18 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-      - name: egressd
-        image: {{ index .Values.images "egressd" | quote }}
+      - name: webshotd
+        image: {{ index .Values.images "webshotd" | quote }}
         args:
         - --config
-        - /config/egress.toml
+        - /config/webshot.toml
         ports:
-        - name: proxy
+        - name: public
           containerPort: 8080
+        - name: admin
+          containerPort: 8081
+        - name: capture
+          containerPort: 8443
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -58,22 +62,23 @@ spec:
           readOnly: true
         - name: work
           mountPath: /work
+        - name: kube
+          mountPath: /kube
+          readOnly: true
         - name: credentials
           mountPath: /credentials
           readOnly: true
-        {{- if .Values.dev }}
-        - name: fixture-public
-          mountPath: /fixture-public
+        - name: egress-public
+          mountPath: /egress-public
           readOnly: true
-        {{- end }}
         readinessProbe:
           httpGet:
             path: /health/ready
-            port: proxy
+            port: admin
           periodSeconds: 3
         livenessProbe:
           tcpSocket:
-            port: proxy
+            port: public
           initialDelaySeconds: 10
           periodSeconds: 10
       volumes:
@@ -82,19 +87,30 @@ spec:
           name: webshot-config
       - name: tls
         secret:
-          secretName: egressd-tls
+          secretName: webshotd-tls
           defaultMode: 288
       - name: work
         emptyDir:
           sizeLimit: 256Mi
+      - name: kube
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 3600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
       - name: credentials
         secret:
-          secretName: {{ .Values.credentials.egress | quote }}
-      {{- if .Values.dev }}
-      - name: fixture-public
+          secretName: {{ .Values.credentials.daemon | quote }}
+      - name: egress-public
         secret:
-          secretName: fixture-ca
+          secretName: egressd-tls
           items:
           - key: tls.crt
             path: ca.crt
-      {{- end }}
+      serviceAccountName: webshotd

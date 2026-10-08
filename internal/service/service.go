@@ -103,7 +103,7 @@ func New(
 			Help: "Operation failures.",
 		},
 		[]string{
-			"subsystem",
+			"component",
 			"op",
 		},
 	)
@@ -130,13 +130,13 @@ func (s *Service) Stop() {
 	s.wg.Wait()
 }
 
-func (s *Service) Error(ctx context.Context, subsystem, op string, err error) {
-	s.errors.WithLabelValues(subsystem, op).Inc()
+func (s *Service) Error(ctx context.Context, component, op string, err error) {
+	s.errors.WithLabelValues(component, op).Inc()
 	slog.ErrorContext(
 		ctx,
 		"operation failed",
-		"subsystem",
-		subsystem,
+		"component",
+		component,
 		"operation",
 		op,
 		"error",

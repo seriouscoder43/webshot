@@ -16,7 +16,7 @@ stringData:
 ---
 apiVersion: v1
 kind: Secret
-metadata: {name: dev-application, namespace: webshot}
+metadata: {name: dev-daemon, namespace: webshot}
 stringData:
   capture-dsn: postgresql://postgres@postgres:5432/capture?sslmode=disable
   shared-dsn: postgresql://postgres@postgres:5432/shared?sslmode=disable

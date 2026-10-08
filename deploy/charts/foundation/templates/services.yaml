@@ -15,7 +15,7 @@ spec:
     port: 8443
     targetPort: capture
   selector:
-    app: webshotd
+    program: webshotd
 ---
 apiVersion: v1
 kind: Service
@@ -28,4 +28,4 @@ spec:
     port: 8080
     targetPort: proxy
   selector:
-    app: egressd
+    program: egressd

@@ -231,7 +231,7 @@ func Manifest(s capture.Settings, a store.Attempt, c config.Config) map[string]a
 		"metadata": map[string]any{
 			"name":       Name(a),
 			"finalizers": []string{"webshot.io/termination"},
-			"labels":     map[string]string{"app": "captured", "webshot-job": a.ID.String()},
+			"labels":     map[string]string{"program": "captured", "webshot-job": a.ID.String()},
 		},
 		"spec": map[string]any{
 			"restartPolicy": "Never", "activeDeadlineSeconds": seconds, "terminationGracePeriodSeconds": 2,

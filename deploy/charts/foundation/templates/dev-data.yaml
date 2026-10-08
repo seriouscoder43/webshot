@@ -10,11 +10,11 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app: postgres
+      program: postgres
   template:
     metadata:
       labels:
-        app: postgres
+        program: postgres
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -66,7 +66,7 @@ metadata:
   namespace: webshot
 spec:
   selector:
-    app: postgres
+    program: postgres
   ports:
     - port: 5432
 ---
@@ -78,7 +78,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app: postgres
+      program: postgres
   policyTypes:
     - Ingress
     - Egress
@@ -86,7 +86,7 @@ spec:
     - from:
         - podSelector:
             matchExpressions:
-              - key: app
+              - key: program
                 operator: In
                 values:
                   - webshotd
@@ -100,7 +100,7 @@ spec:
     - to:
         - podSelector:
             matchLabels:
-              app: postgres
+              program: postgres
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -113,11 +113,11 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app: seaweedfs
+      program: seaweedfs
   template:
     metadata:
       labels:
-        app: seaweedfs
+        program: seaweedfs
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -183,7 +183,7 @@ metadata:
   namespace: webshot
 spec:
   selector:
-    app: seaweedfs
+    program: seaweedfs
   ports:
     - port: 8333
 ---
@@ -195,7 +195,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app: seaweedfs
+      program: seaweedfs
   policyTypes:
     - Ingress
     - Egress
@@ -203,7 +203,7 @@ spec:
     - from:
         - podSelector:
             matchExpressions:
-              - key: app
+              - key: program
                 operator: In
                 values:
                   - webshotd
@@ -217,7 +217,7 @@ spec:
     - to:
         - podSelector:
             matchLabels:
-              app: seaweedfs
+              program: seaweedfs
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -227,7 +227,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app: seaweedfs
+      program: seaweedfs
   policyTypes: [Egress]
   egress:
     - to:

@@ -20,15 +20,15 @@ verification:
     - postgres.webshot.svc:5432
     - seaweedfs.webshot.svc:8333
 credentials:
-  application: ''
+  daemon: ''
   egress: ''
   migration: ''
-application:
+daemon:
   s3_endpoint: ''
   s3_bucket: webshot
   public_base_url: ''
 route:
   enabled: false
   gateway: public
-  namespace: gateway-system
+  namespace: gateway-infra
   hostname: ''

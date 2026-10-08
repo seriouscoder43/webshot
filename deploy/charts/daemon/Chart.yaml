@@ -1,4 +1,4 @@
 apiVersion: v2
-name: webshot-application
+name: webshot-daemon
 version: 0.1.0
 type: application
