@@ -14,7 +14,7 @@ inputs:
       nixpkgs:
         follows: nixpkgs
   pgmigrateSrc:
-    url: github:yandex/pgmigrate/76a0eec2cabadae6f3a66527d7e421ca2797bf90
+    url: github:yandex/pgmigrate/a3c7250ae253e59866c380baf71fcf06b5a81cee
     flake: false
   rapidocSrc:
     url: https://registry.npmjs.org/rapidoc/-/rapidoc-9.3.8.tgz
