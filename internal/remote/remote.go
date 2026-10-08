@@ -193,7 +193,7 @@ func (r *Runner) Handler() http.Handler {
 			http.Error(w, "busy", 429)
 			return
 		}
-		ctx, cancel := context.WithTimeout(req.Context(), time.Duration(r.Config.CrawlTimeoutSec+r.Config.CrawlOverheadSec)*time.Second)
+		ctx, cancel := context.WithTimeout(req.Context(), r.Config.CrawlTimeout+r.Config.CrawlOverhead)
 		defer cancel()
 		mux.ServeHTTP(w, req.WithContext(ctx))
 	})

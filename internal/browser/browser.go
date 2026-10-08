@@ -28,7 +28,7 @@ func Start(ctx context.Context, c config.Config, dir, proxy, ca string) (*Browse
 	if proxy == "" || ca == "" {
 		return nil, fmt.Errorf("capture proxy and trust certificate are required")
 	}
-	ready, stop := context.WithTimeout(ctx, time.Duration(c.DevtoolsStartupSec)*time.Second)
+	ready, stop := context.WithTimeout(ctx, c.DevtoolsStartup)
 	defer stop()
 	if err := waitForNetwork(ready, "/proc/net/if_inet6"); err != nil {
 		return nil, fmt.Errorf("wait for pod network: %w", err)

@@ -53,7 +53,7 @@ func (s *Service) dispatch() {
 		_, err := s.DB.Claim(
 			ctx,
 			s.Config.CrawlConcurrency,
-			time.Duration(s.Config.CrawlTimeoutSec+s.Config.CrawlOverheadSec)*time.Second,
+			s.Config.CrawlTimeout+s.Config.CrawlOverhead,
 		)
 		if err != nil {
 			s.Error(ctx, "capture", "claim", err)

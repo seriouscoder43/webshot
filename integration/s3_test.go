@@ -27,7 +27,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 
 	db, isolated := database(t)
 	c.CaptureDSN, c.SharedDSN = isolated.CaptureDSN, isolated.SharedDSN
-	c.LinkRatelimitSec = 60
+	c.LinkRatelimit = 60 * time.Second
 	c.S3Bucket = "ws-" + uuid.New().String()
 	objects, e := storage.New(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
 	if e != nil {
@@ -60,7 +60,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 	t.Cleanup(gate.Close)
 	u.Host = gate.Address()
 	c.S3Endpoint = u.String()
-	c.S3TimeoutMS = 250
+	c.S3Timeout = 250 * time.Millisecond
 	faulted, e := storage.New(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
 	if e != nil {
 		t.Fatal(e)

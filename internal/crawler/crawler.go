@@ -57,7 +57,7 @@ func (r *Runner) Collect(ctx context.Context, l link.Link) (archive.Exchange, er
 
 func (r *Runner) attempt(parent context.Context, seed string) (archive.Exchange, error) {
 	c := r.Config
-	ctx, cancel := context.WithTimeout(parent, time.Duration(c.CrawlTimeoutSec)*time.Second)
+	ctx, cancel := context.WithTimeout(parent, c.CrawlTimeout)
 	defer cancel()
 	dir, err := os.MkdirTemp(c.StateDir, "browser-")
 	if err != nil {
@@ -69,7 +69,7 @@ func (r *Runner) attempt(parent context.Context, seed string) (archive.Exchange,
 		return archive.Exchange{}, err
 	}
 	defer b.Close()
-	client, err := dialCDPTCP(ctx, b.Websocket, c.SizeLimitBytes*2+65536, time.Duration(c.CDPHandshakeSec)*time.Second)
+	client, err := dialCDPTCP(ctx, b.Websocket, c.SizeLimitBytes*2+65536, c.CDPHandshake)
 	if err != nil {
 		return archive.Exchange{}, err
 	}
@@ -143,7 +143,7 @@ func (r *Runner) collect(
 	command := func(sid string) (context.Context, context.CancelFunc) {
 		timeout, cancel := context.WithTimeout(
 			ctx,
-			time.Duration(r.Config.CDPCommandSec)*time.Second,
+			r.Config.CDPCommand,
 		)
 
 		return cdp.WithExecutor(
@@ -249,11 +249,8 @@ func (r *Runner) collect(
 			}
 		case <-ticker.C:
 			if mainReady && !loadedAt.IsZero() &&
-				time.Since(loadedAt) >= time.Duration(
-					r.Config.PostLoadDelaySec+r.Config.PageExtraDelaySec+
-						r.Config.BehaviorTimeoutSec,
-				)*time.Second &&
-				time.Since(lastNetwork) >= time.Duration(r.Config.NetIdleWaitSec)*time.Second {
+				time.Since(loadedAt) >= r.Config.PostLoadDelay+r.Config.PageExtraDelay+r.Config.BehaviorTimeout &&
+				time.Since(lastNetwork) >= r.Config.NetIdleWait {
 				title, _, e := runtime.Evaluate("document.title").WithReturnByValue(true).Do(mainCtx)
 				if e == nil && title != nil {
 					_ = json.Unmarshal(title.Value, &out.Title)

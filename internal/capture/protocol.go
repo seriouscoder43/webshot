@@ -36,12 +36,12 @@ func OptionsFrom(c config.Config) Options {
 		HTTPSOnly:       c.HTTPSOnly,
 		URLBytesMax:     c.URLBytesMax,
 		SizeLimitBytes:  c.SizeLimitBytes,
-		RunSeconds:      c.CrawlTimeoutSec,
-		StartupSeconds:  c.DevtoolsStartupSec,
-		PostLoadSeconds: c.PostLoadDelaySec,
-		IdleSeconds:     c.NetIdleWaitSec,
-		ExtraSeconds:    c.PageExtraDelaySec,
-		BehaviorSeconds: c.BehaviorTimeoutSec,
+		RunSeconds:      int64(c.CrawlTimeout / time.Second),
+		StartupSeconds:  int64(c.DevtoolsStartup / time.Second),
+		PostLoadSeconds: int64(c.PostLoadDelay / time.Second),
+		IdleSeconds:     int64(c.NetIdleWait / time.Second),
+		ExtraSeconds:    int64(c.PageExtraDelay / time.Second),
+		BehaviorSeconds: int64(c.BehaviorTimeout / time.Second),
 		AssertText:      c.AssertTextPage,
 	}
 }
@@ -50,12 +50,12 @@ func (o Options) Config() config.Config {
 	c.HTTPSOnly = o.HTTPSOnly
 	c.URLBytesMax = o.URLBytesMax
 	c.SizeLimitBytes = o.SizeLimitBytes
-	c.CrawlTimeoutSec = o.RunSeconds
-	c.DevtoolsStartupSec = o.StartupSeconds
-	c.PostLoadDelaySec = o.PostLoadSeconds
-	c.NetIdleWaitSec = o.IdleSeconds
-	c.PageExtraDelaySec = o.ExtraSeconds
-	c.BehaviorTimeoutSec = o.BehaviorSeconds
+	c.CrawlTimeout = time.Duration(o.RunSeconds) * time.Second
+	c.DevtoolsStartup = time.Duration(o.StartupSeconds) * time.Second
+	c.PostLoadDelay = time.Duration(o.PostLoadSeconds) * time.Second
+	c.NetIdleWait = time.Duration(o.IdleSeconds) * time.Second
+	c.PageExtraDelay = time.Duration(o.ExtraSeconds) * time.Second
+	c.BehaviorTimeout = time.Duration(o.BehaviorSeconds) * time.Second
 	c.AssertTextPage = o.AssertText
 	c.StateDir = "/work"
 	return c

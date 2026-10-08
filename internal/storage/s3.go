@@ -85,7 +85,7 @@ func New(ctx context.Context, c config.Config, tracer trace.Tracer) (*Client, er
 			secrets.S3.SecretKey,
 			secrets.S3.SessionToken,
 		),
-		HTTPClient: &http.Client{Timeout: time.Duration(c.S3TimeoutMS) * time.Millisecond},
+		HTTPClient: &http.Client{Timeout: c.S3Timeout},
 		Retryer: func() aws.Retryer {
 			return aws.NopRetryer{}
 		},
@@ -95,7 +95,7 @@ func New(ctx context.Context, c config.Config, tracer trace.Tracer) (*Client, er
 	client := &Client{
 		tracer:  tracer,
 		bucket:  c.S3Bucket,
-		timeout: time.Duration(c.S3TimeoutMS) * time.Millisecond,
+		timeout: c.S3Timeout,
 		config:  c,
 	}
 	if c.S3UseSTS {
@@ -152,7 +152,7 @@ func (c *Client) refresh(ctx context.Context) (err error) {
 			RoleArn:         aws.String("ephemeral_s3_credentials"),
 			RoleSessionName: aws.String(uuid.New().String()),
 			Policy:          &policy,
-			DurationSeconds: aws.Int32(int32(c.config.STSDurationSec)),
+			DurationSeconds: aws.Int32(int32(c.config.STSDuration / time.Second)),
 		},
 	)
 	if err != nil {
@@ -192,7 +192,7 @@ func (c *Client) RefreshLoop(ctx context.Context) {
 		c.provider.mu.RUnlock()
 		delay := max(
 			time.Second,
-			time.Until(expiry)-time.Duration(c.config.STSRefreshMarginSec)*time.Second,
+			time.Until(expiry)-c.config.STSRefreshMargin,
 		)
 		timer := time.NewTimer(delay)
 
@@ -208,7 +208,7 @@ func (c *Client) RefreshLoop(ctx context.Context) {
 				break
 			}
 
-			retry := time.NewTimer(time.Duration(c.config.STSRefreshRetrySec) * time.Second)
+			retry := time.NewTimer(c.config.STSRefreshRetry)
 
 			select {
 			case <-ctx.Done():

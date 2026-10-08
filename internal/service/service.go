@@ -154,7 +154,7 @@ func (s *Service) Create(ctx context.Context, l link.Link) (*store.Job, error) {
 	j, created, err := s.DB.CreateJob(
 		ctx,
 		l.Key,
-		time.Duration(s.Config.LinkRatelimitSec)*time.Second,
+		s.Config.LinkRatelimit,
 	)
 	if err != nil {
 		return nil, err
@@ -235,7 +235,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 	}()
 	ctx, cancel := context.WithTimeout(
 		ctx,
-		time.Duration(s.Config.CrawlTimeoutSec+s.Config.CrawlOverheadSec)*time.Second,
+		s.Config.CrawlTimeout+s.Config.CrawlOverhead,
 	)
 	defer cancel()
 	attempt, e := s.DB.Attempt(ctx, id)
@@ -382,7 +382,7 @@ func (s *Service) Deny(ctx context.Context, prefix string) error {
 			defer span.End()
 			ctx, cancel := context.WithTimeout(
 				ctx,
-				time.Duration(s.Config.PurgeTimeoutSec)*time.Second,
+				s.Config.PurgeTimeout,
 			)
 			defer cancel()
 			if err := s.purge(ctx, prefix); err != nil {
@@ -429,7 +429,7 @@ func (s *Service) purge(ctx context.Context, prefix string) error {
 
 func (s *Service) cleanup() {
 	t := time.NewTicker(
-		time.Duration(s.Config.JobCleanupIntervalSec) * time.Second,
+		s.Config.JobCleanupInterval,
 	)
 	defer t.Stop()
 
@@ -442,7 +442,7 @@ func (s *Service) cleanup() {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := s.DB.CleanupJobs(
 				ctx,
-				time.Now().Add(-time.Duration(s.Config.JobRetentionSec)*time.Second),
+				time.Now().Add(-s.Config.JobRetention),
 			)
 			cancel()
 			telemetry.End(span, err)

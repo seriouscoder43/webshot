@@ -132,7 +132,7 @@ func database(t *testing.T) (*store.Store, config.Config) {
 	t.Helper()
 	c := config.Defaults()
 	c.StateDir = t.TempDir()
-	c.LinkRatelimitSec = 60
+	c.LinkRatelimit = 60 * time.Second
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, postgresDSN)
 	if err != nil {
