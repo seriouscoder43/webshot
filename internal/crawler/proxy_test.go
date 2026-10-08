@@ -60,6 +60,7 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 			return "", nil
 		},
 	)
+
 	if e := p.allowed(t.Context(), "http://example.com"); e == nil {
 		t.Fatal("HTTP allowed in HTTPS-only mode")
 	}

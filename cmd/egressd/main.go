@@ -21,7 +21,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/store"
 )
 
-type settings struct {
+type Config struct {
 	Listen        string            `toml:"listen"`
 	DSNFile       string            `toml:"shared_state_dsn_file"`
 	CACert        string            `toml:"ca_cert"`
@@ -35,82 +35,114 @@ type settings struct {
 }
 
 func run() error {
-	path := flag.String("config", "/config/egress.toml", "gateway TOML configuration")
+	path := flag.String(
+		"config",
+		"/config/egress.toml",
+		"gateway TOML configuration",
+	)
 	flag.Parse()
-	var s settings
+	var s Config
 	md, err := toml.DecodeFile(*path, &s)
 	if err != nil {
 		return err
 	}
+
 	if len(md.Undecoded()) > 0 {
-		return fmt.Errorf("unknown egress settings: %v", md.Undecoded())
+		return fmt.Errorf("unknown egress configuration: %v", md.Undecoded())
 	}
+
 	if s.Listen == "" || s.DSNFile == "" || s.SizeMiB <= 0 || s.SizeMiB > 1024 || s.NetworkRatio <= 0 || s.NetworkRatio > 1000 {
 		return fmt.Errorf("invalid gateway limits or endpoints")
 	}
+
 	for k, v := range s.Fixtures {
 		if err := egress.ValidateFixture(k, v); err != nil {
 			return err
 		}
 	}
+
 	ca, err := certificates.Load(s.CACert, s.CAKey, true)
 	if err != nil {
 		return err
 	}
+
 	cert, err := x509.ParseCertificate(ca.Certificate[0])
 	if err != nil {
 		return err
 	}
+
 	if !cert.IsCA || time.Now().After(cert.NotAfter) {
 		return fmt.Errorf("valid signing CA required")
 	}
+
 	var roots *x509.CertPool
+
 	if s.UpstreamCA != "" {
 		roots, err = x509.SystemCertPool()
 		if err != nil {
 			return err
 		}
+
 		b, err := os.ReadFile(s.UpstreamCA)
 		if err != nil {
 			return err
 		}
+
 		if !roots.AppendCertsFromPEM(b) {
 			return fmt.Errorf("invalid upstream CA")
 		}
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+
+	ctx, cancel := signal.NotifyContext(
+		context.Background(),
+		syscall.SIGINT,
+		syscall.SIGTERM,
+	)
 	defer cancel()
+
 	dsn, err := config.ReadCredential(s.DSNFile)
 	if err != nil {
 		return err
 	}
+
 	pc, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return err
 	}
+
 	pc.MaxConns = 8
 	pc.ConnConfig.ConnectTimeout = 5 * time.Second
 	db, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {
 		return err
 	}
+
 	defer db.Close()
+
 	if err = db.Ping(ctx); err != nil {
 		return err
 	}
+
 	if err := store.CheckSchema(ctx, db); err != nil {
 		return err
 	}
+
 	c := config.Defaults()
 	c.HTTPSOnly = s.HTTPSOnly
 	c.AllowlistOnly = s.AllowlistOnly
 	c.SizeLimitBytes = s.SizeMiB << 20
 	c.NetworkRatio = s.NetworkRatio
 	g := &egress.Gateway{
-		Config:   c,
-		DB:       &store.Store{Shared: db},
-		CA:       ca,
-		LoadCA:   func() (tls.Certificate, error) { return certificates.Load(s.CACert, s.CAKey, true) },
+		Config: c,
+		DB:     &store.Store{Shared: db},
+		CA:     ca,
+		LoadCA: func() (tls.Certificate, error) {
+			return certificates.Load(
+				s.CACert,
+				s.CAKey,
+				true,
+			)
+		},
 		Instance: uuid.New().String(),
 		Roots:    roots,
 		Fixtures: s.Fixtures,
@@ -122,10 +154,12 @@ func run() error {
 				http.Error(w, "CA unavailable", 503)
 				return
 			}
+
 			if r.URL.Path == "/health/ready" && r.Method == "GET" && r.URL.Host == "" {
 				w.WriteHeader(200)
 				return
 			}
+
 			g.ServeHTTP(w, r)
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -134,13 +168,18 @@ func run() error {
 		IdleTimeout:       5 * time.Second,
 		MaxHeaderBytes:    65536,
 	}
-	go func() { <-ctx.Done(); _ = server.Close() }()
+	go func() {
+		<-ctx.Done()
+		_ = server.Close()
+	}()
 	err = server.ListenAndServe()
 	if err == http.ErrServerClosed {
 		return nil
 	}
+
 	return err
 }
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

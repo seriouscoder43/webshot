@@ -15,32 +15,60 @@ type captureMetrics struct {
 }
 
 func newCaptureMetrics(db *store.Store) *captureMetrics {
-	return &captureMetrics{db: db, descriptors: [3]*prometheus.Desc{
-		prometheus.NewDesc("capture_queue_pending", "Queued captures waiting for a global reservation.", nil, nil),
-		prometheus.NewDesc("capture_reservations", "Capture reservations including unconfirmed terminations.", nil, nil),
-		prometheus.NewDesc(
-			"capture_termination_unconfirmed",
-			"Terminal jobs whose observed worker termination is still unconfirmed.",
-			nil,
-			nil,
-		),
-	}}
+	return &captureMetrics{
+		db: db,
+		descriptors: [3]*prometheus.Desc{
+			prometheus.NewDesc(
+				"capture_queue_pending",
+				"Queued captures waiting for a global reservation.",
+				nil,
+				nil,
+			),
+			prometheus.NewDesc(
+				"capture_reservations",
+				"Capture reservations including unconfirmed terminations.",
+				nil,
+				nil,
+			),
+			prometheus.NewDesc(
+				"capture_termination_unconfirmed",
+				"Terminal jobs whose observed worker termination is still unconfirmed.",
+				nil,
+				nil,
+			),
+		},
+	}
 }
+
 func (c *captureMetrics) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range c.descriptors {
 		ch <- d
 	}
 }
+
 func (c *captureMetrics) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+
 	var counts [3]int64
-	err := c.db.Shared.QueryRow(ctx, sql.Query("select_capture_lifecycle_counts")).Scan(&counts[0], &counts[1], &counts[2])
+	err := c.db.Shared.QueryRow(
+		ctx,
+		sql.Query("select_capture_lifecycle_counts"),
+	).Scan(
+		&counts[0],
+		&counts[1],
+		&counts[2],
+	)
 	if err != nil {
 		ch <- prometheus.NewInvalidMetric(c.descriptors[0], err)
 		return
 	}
+
 	for i, d := range c.descriptors {
-		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(counts[i]))
+		ch <- prometheus.MustNewConstMetric(
+			d,
+			prometheus.GaugeValue,
+			float64(counts[i]),
+		)
 	}
 }

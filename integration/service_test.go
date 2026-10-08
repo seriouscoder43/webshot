@@ -28,7 +28,10 @@ import (
 
 type captureFunc func(context.Context, link.Link) (archive.Result, error)
 
-func (f captureFunc) Capture(ctx context.Context, l link.Link) (archive.Result, error) {
+func (f captureFunc) Capture(
+	ctx context.Context,
+	l link.Link,
+) (archive.Result, error) {
 	return f(ctx, l)
 }
 
@@ -45,6 +48,7 @@ func (o *objects) Put(
 ) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+
 	if o.fail {
 		return errors.New("upload unavailable")
 	}
@@ -57,6 +61,7 @@ func (o *objects) Put(
 func (o *objects) Delete(_ context.Context, id uuid.UUID) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+
 	delete(o.data, id)
 
 	return nil
@@ -80,6 +85,7 @@ func newFixture(t *testing.T, crawl captureFunc) *fixture {
 	t.Helper()
 	db, c := database(t)
 	obj := &objects{data: make(map[uuid.UUID][]byte)}
+
 	if crawl == nil {
 		crawl = func(_ context.Context, l link.Link) (archive.Result, error) {
 			sum := sha256.Sum256([]byte(l.Key))
@@ -123,6 +129,7 @@ func request(
 ) []byte {
 	t.Helper()
 	var reader io.Reader
+
 	if body != nil {
 		b, e := json.Marshal(body)
 		if e != nil {
@@ -148,6 +155,7 @@ func request(
 	}
 
 	defer resp.Body.Close()
+
 	b, e := io.ReadAll(resp.Body)
 	if e != nil {
 		t.Fatal(e)
@@ -182,6 +190,7 @@ func create(
 		map[string]string{"link": raw},
 		202,
 	)
+
 	if e := json.Unmarshal(b, &j); e != nil {
 		t.Fatal(e)
 	}
@@ -297,6 +306,7 @@ func TestRoutes(t *testing.T) {
 					tc.status,
 				)
 				var e store.ErrorEnvelope
+
 				if err := json.Unmarshal(b, &e); err != nil {
 					t.Fatal(err)
 				}
@@ -368,6 +378,7 @@ func TestConcurrentRateLimit(t *testing.T) {
 	}
 
 	var count int
+
 	if e := f.db.Shared.QueryRow(t.Context(), "select count(*) from crawl_job").Scan(
 		&count,
 	); e != nil || count != 1 {
@@ -430,6 +441,7 @@ func TestJobFailures(t *testing.T) {
 					},
 				)
 				f.objects.fail = tc.upload
+
 				if tc.insert {
 					if _, e := f.db.Capture.Exec(
 						t.Context(),
@@ -517,6 +529,7 @@ func TestPolicyAndPurge(t *testing.T) {
 		map[string]string{"link": "example.com/path/allowed"},
 		204,
 	)
+
 	if j := terminal(
 		t,
 		f,
@@ -559,6 +572,7 @@ func TestDeduplication(t *testing.T) {
 			"example.com",
 		).ID,
 	)
+
 	if _, e := f.db.Shared.Exec(
 		t.Context(),
 		"update crawl_job set created_at=created_at-interval '2 minutes'",
@@ -602,6 +616,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 	} {
 		for range 5 {
 			l, _ := link.Parse("example.com/"+path, 32768)
+
 			if _, e := f.db.Insert(
 				t.Context(),
 				uuid.New(),
@@ -622,6 +637,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 			fmt.Sprint(prefix),
 			func(t *testing.T) {
 				endpoint := "/v1/capture?link=example.com/a"
+
 				if prefix {
 					endpoint = "/v1/capture/prefix?prefix=example.com"
 				}
@@ -640,6 +656,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 						nil,
 						200,
 					)
+
 					if e := json.Unmarshal(b, &p); e != nil {
 						t.Fatal(e)
 					}
@@ -654,6 +671,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 						seen[item.ID] = true
 						ids = append(ids, item.ID)
 					}
+
 					// Prefix cursors summarize earlier links from their newest captures;
 					// they do not remember a short final page from the preceding link.
 					if previous != nil && p.Previous != "" && (!prefix || len(previous) == 2) {
@@ -666,6 +684,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 							nil,
 							200,
 						)
+
 						if e := json.Unmarshal(b, &back); e != nil {
 							t.Fatal(e)
 						}
@@ -687,6 +706,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 
 					if p.Next == "" {
 						want := 5
+
 						if prefix {
 							want = 15
 						}
@@ -722,18 +742,25 @@ func TestDatabaseFaultRecovery(t *testing.T) {
 	}
 
 	defer gate.Close()
+
 	upstream.Host = gate.Address()
 	c.CaptureDSN = upstream.String()
-	faulted, e := store.Open(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
+	faulted, e := store.Open(
+		t.Context(),
+		c,
+		noop.NewTracerProvider().Tracer("test"),
+	)
 	if e != nil {
 		t.Fatal(e)
 	}
 
 	defer faulted.Close()
+
 	_ = db
 	gate.Delay(time.Second, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
+
 	started := time.Now()
 	_, e = faulted.LinkPage(
 		ctx,

@@ -10,6 +10,10 @@ import (
 
 // DownloadURL uses the explicit public object-storage origin. Request headers
 // cannot change the origin embedded in an archive download or replay URL.
-func DownloadURL(c config.Config, _ *http.Request, id uuid.UUID) (string, error) {
+func DownloadURL(
+	c config.Config,
+	_ *http.Request,
+	id uuid.UUID,
+) (string, error) {
 	return strings.TrimRight(c.PublicBaseURL, "/") + "/" + id.String() + ".wacz", nil
 }

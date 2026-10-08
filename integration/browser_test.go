@@ -18,29 +18,65 @@ import (
 	"github.com/seriouscoder43/webshot/internal/store"
 )
 
-var browserConfig = flag.String("browser-config", "", "host TOML for S3 tests; empty generates suite-local configuration")
-var browserURL = flag.String("browser-url", "http://127.0.0.1:8080", "forwarded dev public API")
-var browserAdmin = flag.String("browser-admin", "http://127.0.0.1:8081", "forwarded dev admin API")
+var browserConfig = flag.String(
+	"browser-config",
+	"",
+	"host TOML for S3 tests; empty generates suite-local configuration",
+)
+
+var browserURL = flag.String(
+	"browser-url",
+	"http://127.0.0.1:8080",
+	"forwarded dev public API",
+)
+
+var browserAdmin = flag.String(
+	"browser-admin",
+	"http://127.0.0.1:8081",
+	"forwarded dev admin API",
+)
 
 func clusterCapture(t *testing.T, path string) store.Job {
 	t.Helper()
 	var j store.Job
-	b := request(t, *browserURL, "POST", "/v1/capture", map[string]string{"link": path}, 202)
+	b := request(
+		t,
+		*browserURL,
+		"POST",
+		"/v1/capture",
+		map[string]string{"link": path},
+		202,
+	)
+
 	if err := json.Unmarshal(b, &j); err != nil {
 		t.Fatal(err)
 	}
+
 	until := time.Now().Add(90 * time.Second)
+
 	for time.Now().Before(until) {
-		b = request(t, *browserURL, "GET", "/v1/capture/jobs/"+j.ID.String(), nil, 200)
+		b = request(
+			t,
+			*browserURL,
+			"GET",
+			"/v1/capture/jobs/"+j.ID.String(),
+			nil,
+			200,
+		)
+
 		if err := json.Unmarshal(b, &j); err != nil {
 			t.Fatal(err)
 		}
+
 		if j.Status == "succeeded" || j.Status == "failed" {
 			return j
 		}
+
 		time.Sleep(200 * time.Millisecond)
 	}
+
 	t.Fatal("capture did not complete before its enforced deadline")
+
 	return j
 }
 
@@ -49,21 +85,37 @@ func clusterArchive(t *testing.T, id uuid.UUID) []byte {
 	var c struct {
 		StorageURL string `json:"storage_url"`
 	}
-	if err := json.Unmarshal(request(t, *browserURL, "GET", "/v1/capture/"+id.String(), nil, 200), &c); err != nil {
+
+	if err := json.Unmarshal(
+		request(
+			t,
+			*browserURL,
+			"GET",
+			"/v1/capture/"+id.String(),
+			nil,
+			200,
+		),
+		&c,
+	); err != nil {
 		t.Fatal(err)
 	}
+
 	resp, err := http.Get(c.StorageURL)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer resp.Body.Close()
+
 	if resp.StatusCode != 200 {
 		t.Fatalf("object storage: HTTP %d", resp.StatusCode)
 	}
+
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return b
 }
 
@@ -180,79 +232,97 @@ func TestBrowserCaptures(t *testing.T) {
 			nil,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "denylist-assets" {
-				request(
-					t,
-					*browserAdmin,
-					"POST",
-					"/v1/denylist/deny-and-purge",
-					map[string]string{"link": "test-target/denylist/style.css"},
-					202,
-				)
-			}
-			if tc.name == "state-isolation" {
-				first := clusterCapture(t, "test-target/state-write")
-				if first.Result == nil {
-					t.Fatalf("first capture: %+v", first.Error)
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				if tc.name == "denylist-assets" {
+					request(
+						t,
+						*browserAdmin,
+						"POST",
+						"/v1/denylist/deny-and-purge",
+						map[string]string{"link": "test-target/denylist/style.css"},
+						202,
+					)
 				}
-			}
-			j := clusterCapture(t, tc.path)
-			if tc.fail {
-				if j.Status != "failed" {
-					t.Fatalf("capture unexpectedly succeeded: %+v", j)
-				}
-				return
-			}
-			if j.Result == nil {
-				t.Fatalf("capture failed: %+v", j.Error)
-			}
-			wacz := clusterArchive(t, j.Result.ID)
-			z, err := zip.NewReader(bytes.NewReader(wacz), int64(len(wacz)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var warc []byte
-			for _, f := range z.File {
-				if f.Name == "pages/pages.jsonl" && tc.name == "state-isolation" {
-					rc, err := f.Open()
-					if err != nil {
-						t.Fatal(err)
-					}
-					b, err := io.ReadAll(rc)
-					rc.Close()
-					if err != nil || !bytes.Contains(b, []byte(`"title":"clean state"`)) {
-						t.Fatalf("state leaked: %s, %v", b, err)
+
+				if tc.name == "state-isolation" {
+					first := clusterCapture(t, "test-target/state-write")
+					if first.Result == nil {
+						t.Fatalf("first capture: %+v", first.Error)
 					}
 				}
-				if strings.HasSuffix(f.Name, ".warc.gz") {
-					rc, err := f.Open()
-					if err != nil {
-						t.Fatal(err)
+
+				j := clusterCapture(t, tc.path)
+
+				if tc.fail {
+					if j.Status != "failed" {
+						t.Fatalf("capture unexpectedly succeeded: %+v", j)
 					}
-					gz, err := gzip.NewReader(rc)
-					if err != nil {
-						t.Fatal(err)
+
+					return
+				}
+
+				if j.Result == nil {
+					t.Fatalf("capture failed: %+v", j.Error)
+				}
+
+				wacz := clusterArchive(t, j.Result.ID)
+				z, err := zip.NewReader(bytes.NewReader(wacz), int64(len(wacz)))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				var warc []byte
+
+				for _, f := range z.File {
+					if f.Name == "pages/pages.jsonl" && tc.name == "state-isolation" {
+						rc, err := f.Open()
+						if err != nil {
+							t.Fatal(err)
+						}
+
+						b, err := io.ReadAll(rc)
+						rc.Close()
+						if err != nil || !bytes.Contains(b, []byte(`"title":"clean state"`)) {
+							t.Fatalf("state leaked: %s, %v", b, err)
+						}
 					}
-					b, err := io.ReadAll(gz)
-					gz.Close()
-					rc.Close()
-					if err != nil {
-						t.Fatal(err)
+
+					if strings.HasSuffix(f.Name, ".warc.gz") {
+						rc, err := f.Open()
+						if err != nil {
+							t.Fatal(err)
+						}
+
+						gz, err := gzip.NewReader(rc)
+						if err != nil {
+							t.Fatal(err)
+						}
+
+						b, err := io.ReadAll(gz)
+						gz.Close()
+						rc.Close()
+						if err != nil {
+							t.Fatal(err)
+						}
+
+						warc = append(warc, b...)
 					}
-					warc = append(warc, b...)
 				}
-			}
-			for _, text := range tc.contains {
-				if !bytes.Contains(warc, []byte(text)) {
-					t.Errorf("archive missing %q", text)
+
+				for _, text := range tc.contains {
+					if !bytes.Contains(warc, []byte(text)) {
+						t.Errorf("archive missing %q", text)
+					}
 				}
-			}
-			for _, text := range tc.absent {
-				if bytes.Contains(warc, []byte(text)) {
-					t.Errorf("archive contains %q", text)
+
+				for _, text := range tc.absent {
+					if bytes.Contains(warc, []byte(text)) {
+						t.Errorf("archive contains %q", text)
+					}
 				}
-			}
-		})
+			},
+		)
 	}
 }

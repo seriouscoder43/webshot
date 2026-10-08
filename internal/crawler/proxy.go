@@ -12,6 +12,7 @@ import (
 type Policy interface {
 	Policy(context.Context, string, bool) (string, error)
 }
+
 type proxy struct {
 	config config.Config
 	policy Policy
@@ -19,6 +20,7 @@ type proxy struct {
 
 func (p *proxy) allowed(ctx context.Context, raw string) error {
 	normalized := raw
+
 	if suffix, ok := strings.CutPrefix(raw, "ws://"); ok {
 		normalized = "http://" + suffix
 	}

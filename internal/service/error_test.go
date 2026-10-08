@@ -33,9 +33,11 @@ func TestErrorAttribution(t *testing.T) {
 
 	svc.Error(ctx, "crawler", "capture", errors.New("capture failed"))
 	var record map[string]any
+
 	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
 		t.Fatal(err)
 	}
+
 	if record["component"] != "crawler" || record["operation"] != "capture" {
 		t.Fatalf("incorrect error attribution: %v", record)
 	}
@@ -46,14 +48,18 @@ func TestErrorAttribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(metrics) != 1 || metrics[0].GetName() != "errors_total" {
 		t.Fatalf("incorrect error metrics: %v", metrics)
 	}
+
 	metric := metrics[0].GetMetric()[0]
 	labels := map[string]string{}
+
 	for _, label := range metric.GetLabel() {
 		labels[label.GetName()] = label.GetValue()
 	}
+
 	if len(labels) != 2 || labels["component"] != "crawler" || labels["op"] != "capture" || metric.GetCounter().GetValue() != 1 {
 		t.Fatalf("incorrect error metric attribution: %v", metric)
 	}

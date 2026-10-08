@@ -51,33 +51,56 @@ type attempt struct {
 	token    string
 }
 
-func (g *Gateway) authorize(ctx context.Context, r *http.Request) (attempt, error) {
+func (g *Gateway) authorize(
+	ctx context.Context,
+	r *http.Request,
+) (attempt, error) {
 	a := attempt{}
 	encoded, ok := strings.CutPrefix(r.Header.Get("Proxy-Authorization"), "Basic ")
 	b, err := base64.StdEncoding.DecodeString(encoded)
 	if !ok || err != nil {
 		return a, errors.New("proxy authentication required")
 	}
+
 	token, _, ok := strings.Cut(string(b), ":")
 	if !ok || len(token) != 64 {
 		return a, errors.New("invalid proxy capability")
 	}
+
 	a.token = token
 	// First use pins the attempt to this process generation. Restart never resets a budget.
-	err = g.DB.Shared.QueryRow(ctx, sql.Query("bind_capture_gateway"), token, g.Instance).Scan(&a.id, &a.deadline)
+	err = g.DB.Shared.QueryRow(
+		ctx,
+		sql.Query("bind_capture_gateway"),
+		token,
+		g.Instance,
+	).Scan(
+		&a.id,
+		&a.deadline,
+	)
+
 	return a, err
 }
+
 func (g *Gateway) alive(ctx context.Context, a attempt) error {
 	var ok bool
-	err := g.DB.Shared.QueryRow(ctx, sql.Query("check_capture_gateway"), a.id, g.Instance).Scan(&ok)
+	err := g.DB.Shared.QueryRow(
+		ctx,
+		sql.Query("check_capture_gateway"),
+		a.id,
+		g.Instance,
+	).Scan(&ok)
 	if err != nil {
 		return err
 	}
+
 	if !ok {
 		return errors.New("capture expired")
 	}
+
 	return nil
 }
+
 func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 	// Charge before forwarding: concurrent connections share one authoritative counter.
 	tag, err := g.DB.Shared.Exec(
@@ -91,53 +114,78 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 	if err != nil {
 		return err
 	}
+
 	if tag.RowsAffected() != 1 {
 		_ = g.DB.Revoke(ctx, a.id)
 		return errors.New("capture traffic budget exhausted")
 	}
+
 	return nil
 }
+
 func (g *Gateway) policy(ctx context.Context, raw string) error {
 	if g.Config.HTTPSOnly && !strings.HasPrefix(raw, "https://") {
 		return errors.New("HTTPS required")
 	}
+
 	l, err := link.Parse(raw, g.Config.URLBytesMax)
 	if err != nil {
 		return err
 	}
+
 	reason, err := g.DB.Policy(ctx, l.Prefix(), g.Config.AllowlistOnly)
 	if err != nil {
 		return err
 	}
+
 	if reason != "" {
 		return errors.New(reason)
 	}
+
 	return nil
 }
-func (g *Gateway) dial(ctx context.Context, network, address string) (net.Conn, error) {
+
+func (g *Gateway) dial(
+	ctx context.Context,
+	network, address string,
+) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
 	}
+
 	if port != "80" && port != "443" {
 		return nil, errors.New("destination port denied")
 	}
+
 	if target, ok := g.Fixtures[address]; ok {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", target)
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(
+			ctx,
+			"tcp",
+			target,
+		)
 	}
+
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, err
 	}
+
 	for _, ip := range ips {
 		if !publicIP(ip) {
 			continue
 		}
-		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+
+		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(
+			ctx,
+			"tcp",
+			net.JoinHostPort(ip.String(), port),
+		)
 		if err == nil {
 			return c, nil
 		}
 	}
+
 	return nil, errors.New("no reachable public address")
 }
 
@@ -148,37 +196,50 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="capture"`)
 		http.Error(w, "proxy authentication required", 407)
+
 		return
 	}
+
 	g.mu.Lock()
+
 	if g.connections == nil {
 		g.connections = map[uuid.UUID]int{}
 	}
+
 	n := g.connections[a.id]
 	if n < 32 {
 		g.connections[a.id]++
 	}
+
 	g.mu.Unlock()
+
 	if n >= 32 {
 		http.Error(w, "connection limit", 429)
 		return
 	}
+
 	defer func() {
 		g.mu.Lock()
 		g.connections[a.id]--
+
 		if g.connections[a.id] == 0 {
 			delete(g.connections, a.id)
 		}
+
 		g.mu.Unlock()
 	}()
+
 	ctx, cancel := context.WithDeadline(r.Context(), a.deadline)
 	defer cancel()
+
 	// A compromised worker cannot hold an authorized connection after revocation.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+
 		t := time.NewTicker(200 * time.Millisecond)
 		defer t.Stop()
+
 		for {
 			select {
 			case <-ctx.Done():
@@ -194,7 +255,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	defer func() { cancel(); <-done }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
 	transport := &http.Transport{
 		Proxy:              nil,
 		DialContext:        g.dial,
@@ -210,69 +275,103 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ForceAttemptHTTP2:      false,
 	}
 	defer transport.CloseIdleConnections()
+
 	if r.Method == "CONNECT" {
 		g.connect(ctx, w, r, a, transport)
 		return
 	}
+
 	if !r.URL.IsAbs() || r.URL.Scheme != "http" {
 		http.Error(w, "invalid proxy request", 400)
 		return
 	}
+
 	resp, err := g.forward(ctx, r, a, transport)
 	if err != nil {
 		http.Error(w, "fetch blocked", 403)
 		return
 	}
+
 	defer resp.Body.Close()
+
 	maps.Copy(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, &chargedReader{Reader: resp.Body, g: g, a: a, ctx: ctx})
+	_, _ = io.Copy(w, &chargedReader{
+		Reader: resp.Body,
+		g:      g,
+		a:      a,
+		ctx:    ctx,
+	})
 }
 
-type upstreamError struct{ error }
+type upstreamError struct {
+	error
+}
 
-func (g *Gateway) forward(ctx context.Context, r *http.Request, a attempt, t *http.Transport) (*http.Response, error) {
+func (g *Gateway) forward(
+	ctx context.Context,
+	r *http.Request,
+	a attempt,
+	t *http.Transport,
+) (*http.Response, error) {
 	if err := g.alive(ctx, a); err != nil {
 		return nil, err
 	}
+
 	if r.Method == "CONNECT" || r.Header.Get("Upgrade") != "" || r.URL.User != nil || len(r.URL.String()) > g.Config.URLBytesMax {
 		return nil, errors.New("unsupported proxy request")
 	}
+
 	canonical, err := whatwg.Parse(r.URL.String())
 	if err != nil {
 		return nil, err
 	}
+
 	normalized, err := url.Parse(canonical.Href(false))
 	if err != nil {
 		return nil, err
 	}
+
 	if err := g.policy(ctx, normalized.String()); err != nil {
 		return nil, err
 	}
+
 	u := r.Clone(ctx)
 	u.URL = normalized
 	u.RequestURI = ""
 	u.Header = r.Header.Clone()
 	u.Host = u.URL.Host
 	stripHopHeaders(u.Header)
+
 	if u.Body != nil {
-		u.Body = io.NopCloser(&chargedReader{Reader: u.Body, g: g, a: a, ctx: ctx})
+		u.Body = io.NopCloser(&chargedReader{
+			Reader: u.Body,
+			g:      g,
+			a:      a,
+			ctx:    ctx,
+		})
 	}
+
 	resp, err := t.RoundTrip(u)
 	if err != nil {
 		return nil, upstreamError{err}
 	}
+
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		resp.Body.Close()
 		return nil, errors.New("protocol upgrade denied")
 	}
+
 	stripHopHeaders(resp.Header)
+
 	return resp, nil
 }
+
 func stripHopHeaders(h http.Header) {
 	for k := range strings.SplitSeq(h.Get("Connection"), ",") {
 		h.Del(strings.TrimSpace(k))
 	}
+
 	for _, k := range []string{
 		"Connection",
 		"Proxy-Connection",
@@ -302,6 +401,7 @@ func (b *chargedReader) Read(p []byte) (int, error) {
 			return 0, e
 		}
 	}
+
 	return n, err
 }
 
@@ -310,24 +410,30 @@ func (g *Gateway) certificate(host string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
+
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return tls.Certificate{}, err
 	}
+
 	ca := g.CA
+
 	if g.LoadCA != nil {
 		ca, err = g.LoadCA()
 		if err != nil {
 			return tls.Certificate{}, err
 		}
 	}
+
 	parent, err := x509.ParseCertificate(ca.Certificate[0])
 	if err != nil {
 		return tls.Certificate{}, err
 	}
+
 	if !parent.IsCA {
 		return tls.Certificate{}, errors.New("egress signing certificate is not a CA")
 	}
+
 	leaf := &x509.Certificate{
 		SerialNumber: serial,
 		DNSNames:     []string{host},
@@ -336,42 +442,71 @@ func (g *Gateway) certificate(host string) (tls.Certificate, error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, leaf, parent, &key.PublicKey, ca.PrivateKey)
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, err
+	der, err := x509.CreateCertificate(
+		rand.Reader,
+		leaf,
+		parent,
+		&key.PublicKey,
+		ca.PrivateKey,
+	)
+
+	return tls.Certificate{
+		Certificate: [][]byte{der},
+		PrivateKey:  key,
+	}, err
 }
-func (g *Gateway) connect(ctx context.Context, w http.ResponseWriter, r *http.Request, a attempt, t *http.Transport) {
+
+func (g *Gateway) connect(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	a attempt,
+	t *http.Transport,
+) {
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil || port != "443" || host == "" {
 		http.Error(w, "CONNECT authority denied", 403)
 		return
 	}
+
 	if _, err := netip.ParseAddr(host); err == nil {
 		http.Error(w, "literal IP denied", 403)
 		return
 	}
+
 	if strings.ContainsAny(host, "/@?#%\\") || len(host) > 253 {
 		http.Error(w, "invalid authority", 400)
 		return
 	}
+
 	cert, err := g.certificate(host)
 	if err != nil {
 		http.Error(w, "TLS unavailable", 503)
 		return
 	}
+
 	conn, rw, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		return
 	}
+
 	defer conn.Close()
-	closeOnCancel := context.AfterFunc(ctx, func() { conn.Close() })
+
+	closeOnCancel := context.AfterFunc(ctx, func() {
+		conn.Close()
+	})
 	defer closeOnCancel()
+
 	_ = conn.SetDeadline(a.deadline)
+
 	if _, err = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
+
 	if rw.Flush() != nil {
 		return
 	}
+
 	// Buffered TLS bytes must not be discarded after CONNECT parsing.
 	wrapped := &bufferedConn{
 		Conn: conn,
@@ -390,35 +525,48 @@ func (g *Gateway) connect(ctx context.Context, w http.ResponseWriter, r *http.Re
 				if !strings.EqualFold(h.ServerName, host) {
 					return nil, errors.New("SNI does not match CONNECT")
 				}
+
 				return nil, nil
 			},
 		},
 	)
+
 	if err = tlsConn.HandshakeContext(ctx); err != nil {
 		return
 	}
+
 	reader := bufio.NewReaderSize(tlsConn, 65536)
+
 	for {
 		// Limit request headers independently of attacker-controlled content length.
 		inner, err := readRequest(reader)
 		if err != nil {
 			return
 		}
+
 		if inner.URL.IsAbs() || inner.Method == "CONNECT" || (inner.Host != host && inner.Host != net.JoinHostPort(host, "443")) {
 			inner.Body.Close()
 			return
 		}
+
 		inner.URL.Scheme = "https"
 		inner.URL.Host = net.JoinHostPort(host, "443")
 		resp, err := g.forward(ctx, inner, a, t)
 		if err != nil {
 			inner.Body.Close()
+
 			if _, ok := errors.AsType[upstreamError](err); ok {
 				return
 			}
-			_, _ = io.WriteString(tlsConn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+			_, _ = io.WriteString(
+				tlsConn,
+				"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+			)
+
 			return
 		}
+
 		resp.Close = inner.Close
 		err = resp.Write(tlsConn)
 		resp.Body.Close()
@@ -441,9 +589,13 @@ func (c *bufferedConn) Write(p []byte) (int, error) {
 	if err := c.g.charge(c.ctx, c.a, len(p)); err != nil {
 		return 0, err
 	}
+
 	return c.Conn.Write(p)
 }
-func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
 
 // Bound the next request header before parsing it, retaining the same buffer for
 // its body and subsequent requests. This also preserves pipelined TLS bytes.
@@ -453,15 +605,19 @@ func readRequest(r *bufio.Reader) (*http.Request, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		if end := bytes.Index(buffered, []byte("\r\n\r\n")); end >= 0 {
 			if end+4 > 65536 {
 				return nil, errors.New("proxy headers too large")
 			}
+
 			return http.ReadRequest(r)
 		}
+
 		if len(buffered) >= 65536 {
 			return nil, errors.New("proxy headers too large")
 		}
+
 		if _, err := r.Peek(len(buffered) + 1); err != nil {
 			return nil, err
 		}
@@ -474,6 +630,8 @@ func ValidateFixture(key, target string) error {
 	if err != nil || (u.Hostname() != "test-target" && !strings.HasSuffix(u.Hostname(), ".test-target")) {
 		return fmt.Errorf("invalid fixture origin")
 	}
+
 	_, _, err = net.SplitHostPort(target)
+
 	return err
 }

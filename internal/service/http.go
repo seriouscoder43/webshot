@@ -40,6 +40,7 @@ func jsonResponse(
 ) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
+
 	if err := json.MarshalWrite(w, value); err != nil {
 		slog.Debug(
 			"write response",
@@ -61,7 +62,11 @@ func fail(
 	)
 }
 
-func (s *Service) internalError(ctx context.Context, w http.ResponseWriter, err error) {
+func (s *Service) internalError(
+	ctx context.Context,
+	w http.ResponseWriter,
+	err error,
+) {
 	telemetry.Fail(trace.SpanFromContext(ctx), err)
 	s.Error(
 		ctx,
@@ -86,6 +91,7 @@ func jobDTO(j *store.Job) api.CaptureJob {
 		FinishedAt:      j.FinishedAt,
 		ResultCreatedAt: j.ResultCreatedAt,
 	}
+
 	if j.Error != nil {
 		v.Error = &common.ErrorEnvelope{Error: j.Error.Error}
 	}
@@ -109,7 +115,10 @@ func optional(s string) *string {
 	return &s
 }
 
-func (s *Service) bodyLink(w http.ResponseWriter, r *http.Request) (link.Link, bool) {
+func (s *Service) bodyLink(
+	w http.ResponseWriter,
+	r *http.Request,
+) (link.Link, bool) {
 	b, err := io.ReadAll(http.MaxBytesReader(
 		w,
 		r.Body,
@@ -127,6 +136,7 @@ func (s *Service) bodyLink(w http.ResponseWriter, r *http.Request) (link.Link, b
 
 	b = norm.NFC.Bytes(b)
 	var required map[string]jsontext.Value
+
 	if json.Unmarshal(b, &required) != nil || required["link"] == nil ||
 		bytes.Equal(required["link"], []byte("null")) {
 		fail(
@@ -139,6 +149,7 @@ func (s *Service) bodyLink(w http.ResponseWriter, r *http.Request) (link.Link, b
 	}
 
 	var v api.CreateCaptureRequest
+
 	if json.Unmarshal(
 		b,
 		&v,
@@ -220,7 +231,10 @@ func (s *Service) Handlers() (http.Handler, http.Handler) {
 	public.HandleFunc("GET /v1/capture/prefix", s.listPrefix)
 	public.HandleFunc("GET /v1/capture/jobs/{uuid}", s.job)
 	public.HandleFunc("GET /v1/capture/{uuid}", s.capture)
-	public.HandleFunc("GET /vendor/replaywebpage/replay/{uuid}", s.replay)
+	public.HandleFunc(
+		"GET /vendor/replaywebpage/replay/{uuid}",
+		s.replay,
+	)
 
 	for _, action := range []string{
 		"allowlist/check",
@@ -304,6 +318,7 @@ func (s *Service) Handlers() (http.Handler, http.Handler) {
 		"/style.css",
 	} {
 		pattern := p
+
 		if p == "/" {
 			pattern = "/{$}"
 		}
@@ -356,14 +371,21 @@ func (s *Service) middleware(next *http.ServeMux) http.Handler {
 		func(w http.ResponseWriter, r *http.Request) {
 			_, pattern := next.Handler(r)
 			route := pattern
+
 			if _, path, ok := strings.Cut(pattern, " "); ok {
 				route = path
 			}
+
 			name := r.Method
+
 			if route != "" {
 				name += " " + route
 			}
-			ctx := (propagation.TraceContext{}).Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+
+			ctx := (propagation.TraceContext{}).Extract(
+				r.Context(),
+				propagation.HeaderCarrier(r.Header),
+			)
 			ctx, span := s.tracer.Start(
 				ctx,
 				name,
@@ -374,68 +396,81 @@ func (s *Service) middleware(next *http.ServeMux) http.Handler {
 				),
 			)
 			defer span.End()
+
 			r = r.WithContext(ctx)
 			metrics := httpsnoop.Metrics{Code: http.StatusOK}
 			defer func() {
 				span.SetAttributes(attribute.Int("http.response.status_code", metrics.Code))
+
 				if metrics.Code >= 500 {
 					span.SetStatus(codes.Error, "HTTP server error")
 				}
+
 				slog.InfoContext(
 					ctx,
 					"HTTP request",
-					"method", r.Method,
-					"route", route,
-					"status", metrics.Code,
-					"duration_ms", metrics.Duration.Milliseconds(),
+					"method",
+					r.Method,
+					"route",
+					route,
+					"status",
+					metrics.Code,
+					"duration_ms",
+					metrics.Duration.Milliseconds(),
 				)
 			}()
-			metrics.CaptureMetrics(w, func(w http.ResponseWriter) {
-				defer func() {
-					if v := recover(); v != nil {
-						span.SetStatus(codes.Error, "HTTP panic")
-						slog.ErrorContext(
-							ctx,
-							"HTTP panic",
-							"panic",
-							v,
-						)
+
+			metrics.CaptureMetrics(
+				w,
+				func(w http.ResponseWriter) {
+					defer func() {
+						if v := recover(); v != nil {
+							span.SetStatus(codes.Error, "HTTP panic")
+							slog.ErrorContext(
+								ctx,
+								"HTTP panic",
+								"panic",
+								v,
+							)
+							fail(
+								w,
+								500,
+								"internal server error",
+							)
+						}
+					}()
+
+					select {
+					case slots <- struct{}{}:
+						defer func() {
+							<-slots
+						}()
+					default:
 						fail(
 							w,
-							500,
-							"internal server error",
+							429,
+							"too many requests",
 						)
+						return
 					}
-				}()
 
-				select {
-				case slots <- struct{}{}:
-					defer func() {
-						<-slots
-					}()
-				default:
-					fail(
-						w,
-						429,
-						"too many requests",
-					)
-					return
-				}
+					timeout := 10 * time.Second
 
-				timeout := 10 * time.Second
-				if r.URL.Path == "/v1/capture" {
-					timeout = time.Minute
-				} else if strings.HasPrefix(r.URL.Path, "/v1/capture/jobs/") {
-					timeout = 5 * time.Second
-				} else if strings.HasPrefix(r.URL.Path, "/v1/allowlist/") ||
-					r.URL.Path == "/v1/denylist/check" {
-					timeout = 2 * time.Second
-				}
+					if r.URL.Path == "/v1/capture" {
+						timeout = time.Minute
+					} else if strings.HasPrefix(r.URL.Path, "/v1/capture/jobs/") {
+						timeout = 5 * time.Second
+					} else if strings.HasPrefix(r.URL.Path, "/v1/allowlist/") ||
+						r.URL.Path == "/v1/denylist/check" {
+						timeout = 2 * time.Second
+					}
 
-				ctx, cancel := context.WithTimeout(r.Context(), timeout)
-				defer cancel()
-				next.ServeHTTP(w, r.WithContext(ctx))
-			})
+					ctx, cancel := context.WithTimeout(r.Context(), timeout)
+					defer cancel()
+
+					next.ServeHTTP(w, r.WithContext(ctx))
+				},
+			)
 		},
 	)
 }
@@ -472,6 +507,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "capture queue is full")
 		return
 	}
+
 	if err != nil {
 		s.internalError(r.Context(), w, err)
 
@@ -577,7 +613,11 @@ func (s *Service) listPrefix(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-func (s *Service) pageError(ctx context.Context, w http.ResponseWriter, err error) {
+func (s *Service) pageError(
+	ctx context.Context,
+	w http.ResponseWriter,
+	err error,
+) {
 	if errors.Is(err, store.ErrCursor) {
 		fail(
 			w,

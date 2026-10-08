@@ -31,23 +31,33 @@ type HTTPError struct {
 }
 
 func (e HTTPError) Error() string {
-	return fmt.Sprintf("Kubernetes %s %s: HTTP %d", e.Method, e.Path, e.Status)
+	return fmt.Sprintf(
+		"Kubernetes %s %s: HTTP %d",
+		e.Method,
+		e.Path,
+		e.Status,
+	)
 }
 
-type preparationError struct{ error }
+type preparationError struct {
+	error
+}
 
 func CreationRejected(err error) bool {
 	if _, ok := errors.AsType[preparationError](err); ok {
 		return true
 	}
+
 	e, ok := errors.AsType[HTTPError](err)
+
 	return ok && e.Status >= 400 && e.Status < 500 && e.Status != 408 && e.Status != 409
 }
 
 type Client struct {
-	HTTP     *http.Client
-	Settings capture.Settings
+	HTTP   *http.Client
+	Config capture.Config
 }
+
 type Pod struct {
 	Metadata struct {
 		Finalizers        []string   `json:"finalizers"`
@@ -75,9 +85,11 @@ func (p Pod) Terminated() bool {
 	if p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" {
 		return false
 	}
+
 	if len(p.Status.ContainerStatuses) == 0 {
 		return false
 	}
+
 	for _, s := range p.Status.ContainerStatuses {
 		terminal := s.State.Terminated
 		// Kubernetes may synthesize a terminated state when the runtime's outcome
@@ -87,88 +99,138 @@ func (p Pod) Terminated() bool {
 			return false
 		}
 	}
+
 	return true
 }
-func New(s capture.Settings) (*Client, error) {
+
+func New(s capture.Config) (*Client, error) {
 	h, err := capture.HTTPClient(s.CAFile)
 	if err != nil {
 		return nil, err
 	}
+
 	h.Timeout = 5 * time.Second
-	return &Client{h, s}, nil
+
+	return &Client{
+		h,
+		s,
+	}, nil
 }
-func Name(a store.Attempt) string { return "capture-" + a.ID.String() }
-func (c *Client) request(ctx context.Context, method, path string, in, out any) error {
+
+func Name(a store.Attempt) string {
+	return "capture-" + a.ID.String()
+}
+
+func (c *Client) request(
+	ctx context.Context,
+	method, path string,
+	in, out any,
+) error {
 	var body []byte
 	var err error
+
 	if in != nil {
 		body, err = json.Marshal(in)
 		if err != nil {
 			return err
 		}
 	}
-	token, err := os.ReadFile(c.Settings.TokenFile)
+
+	token, err := os.ReadFile(c.Config.TokenFile)
 	if err != nil {
 		return err
 	}
+
 	r, err := http.NewRequestWithContext(
 		ctx,
 		method,
-		c.Settings.API+"/api/v1/namespaces/"+c.Settings.Namespace+"/"+path,
+		c.Config.API+"/api/v1/namespaces/"+c.Config.Namespace+"/"+path,
 		bytes.NewReader(body),
 	)
 	if err != nil {
 		return err
 	}
-	r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+
+	r.Header.Set(
+		"Authorization",
+		"Bearer "+strings.TrimSpace(string(token)),
+	)
 	r.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(r)
 	if err != nil {
 		return err
 	}
+
 	defer resp.Body.Close()
+
 	if resp.StatusCode == 404 {
 		return ErrNotFound
 	}
+
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return HTTPError{Status: resp.StatusCode, Method: method, Path: path}
+		return HTTPError{
+			Status: resp.StatusCode,
+			Method: method,
+			Path:   path,
+		}
 	}
+
 	if out != nil {
 		return json.UnmarshalRead(io.LimitReader(resp.Body, 2<<20), out)
 	}
+
 	return nil
 }
+
 func (c *Client) Get(ctx context.Context, a store.Attempt) (Pod, error) {
 	var p Pod
 	err := c.request(ctx, "GET", "pods/"+Name(a), nil, &p)
+
 	return p, err
 }
-func (c *Client) Create(ctx context.Context, a store.Attempt, limits config.Config) (Pod, error) {
-	settings := c.Settings
-	protocol, err := url.Parse(settings.ProtocolURL)
+
+func (c *Client) Create(
+	ctx context.Context,
+	a store.Attempt,
+	limits config.Config,
+) (Pod, error) {
+	cfg := c.Config
+	protocol, err := url.Parse(cfg.ProtocolURL)
 	if err != nil {
 		return Pod{}, preparationError{err}
 	}
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", protocol.Hostname())
+
+	addresses, err := net.DefaultResolver.LookupNetIP(
+		ctx,
+		"ip4",
+		protocol.Hostname(),
+	)
 	if err != nil || len(addresses) != 1 {
 		return Pod{}, preparationError{fmt.Errorf("resolve protocol endpoint: %v", err)}
 	}
-	settings.ProtocolIP = addresses[0].String()
-	ca, err := certificates.PublicCA(settings.ProtocolCA)
+
+	cfg.ProtocolIP = addresses[0].String()
+	ca, err := certificates.PublicCA(cfg.ProtocolCA)
 	if err != nil {
 		return Pod{}, preparationError{err}
 	}
-	egressCA, err := certificates.PublicCA(settings.EgressCA)
+
+	egressCA, err := certificates.PublicCA(cfg.EgressCA)
 	if err != nil {
 		return Pod{}, preparationError{err}
 	}
+
 	secret := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
 		"metadata":   map[string]any{"name": Name(a)},
 		"type":       "Opaque",
 		"immutable":  true,
-		"stringData": map[string]string{"token": a.Token, "ca.crt": string(ca), "egress-ca.crt": string(egressCA)},
+		"stringData": map[string]string{
+			"token":         a.Token,
+			"ca.crt":        string(ca),
+			"egress-ca.crt": string(egressCA),
+		},
 	}
 	// Existing secret is accepted only if it contains this attempt's capability.
 	var old struct {
@@ -180,13 +242,17 @@ func (c *Client) Create(ctx context.Context, a store.Attempt, limits config.Conf
 	} else if err == nil && string(old.Data["token"]) != a.Token {
 		err = fmt.Errorf("capture secret identity mismatch")
 	}
+
 	if err != nil {
 		return Pod{}, preparationError{err}
 	}
+
 	var p Pod
-	err = c.request(ctx, "POST", "pods", Manifest(settings, a, limits), &p)
+	err = c.request(ctx, "POST", "pods", Manifest(cfg, a, limits), &p)
+
 	return p, err
 }
+
 func (c *Client) Delete(ctx context.Context, a store.Attempt) error {
 	err := c.request(
 		ctx,
@@ -203,44 +269,78 @@ func (c *Client) Delete(ctx context.Context, a store.Attempt) error {
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
+
 	return err
 }
+
 func (c *Client) DeleteSecret(ctx context.Context, a store.Attempt) error {
 	err := c.request(
 		ctx,
 		"DELETE",
 		"secrets/"+Name(a),
-		map[string]string{"apiVersion": "v1", "kind": "DeleteOptions"},
+		map[string]string{
+			"apiVersion": "v1",
+			"kind":       "DeleteOptions",
+		},
 		nil,
 	)
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
+
 	return err
 }
 
-func Manifest(s capture.Settings, a store.Attempt, c config.Config) map[string]any {
+func Manifest(
+	s capture.Config,
+	a store.Attempt,
+	c config.Config,
+) map[string]any {
 	seconds := max(int64(time.Until(a.Deadline).Seconds()), 1)
 	resources := map[string]string{
 		"cpu":               fmt.Sprint(c.CrawlCPUCores),
 		"memory":            fmt.Sprint(c.CrawlMemoryBytes),
 		"ephemeral-storage": fmt.Sprintf("%dMi", s.ScratchMiB),
 	}
+
 	return map[string]any{
-		"apiVersion": "v1", "kind": "Pod",
+		"apiVersion": "v1",
+		"kind":       "Pod",
 		"metadata": map[string]any{
 			"name":       Name(a),
 			"finalizers": []string{"webshot.io/termination"},
-			"labels":     map[string]string{"program": "captured", "webshot-job": a.ID.String()},
+			"labels": map[string]string{
+				"program":     "captured",
+				"webshot-job": a.ID.String(),
+			},
 		},
 		"spec": map[string]any{
-			"restartPolicy": "Never", "activeDeadlineSeconds": seconds, "terminationGracePeriodSeconds": 2,
-			"automountServiceAccountToken": false, "enableServiceLinks": false, "hostNetwork": false, "hostPID": false, "hostIPC": false,
-			"nodeSelector": map[string]string{"kubernetes.io/arch": "amd64", "webshot.io/capture-isolation": s.Generation},
-			"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
-				"seccompProfile": map[string]string{"type": "Localhost", "localhostProfile": s.SeccompProfile}},
+			"restartPolicy":                 "Never",
+			"activeDeadlineSeconds":         seconds,
+			"terminationGracePeriodSeconds": 2,
+			"automountServiceAccountToken":  false,
+			"enableServiceLinks":            false,
+			"hostNetwork":                   false,
+			"hostPID":                       false,
+			"hostIPC":                       false,
+			"nodeSelector": map[string]string{
+				"kubernetes.io/arch":           "amd64",
+				"webshot.io/capture-isolation": s.Generation,
+			},
+			"securityContext": map[string]any{
+				"runAsNonRoot": true,
+				"runAsUser":    1000,
+				"runAsGroup":   1000,
+				"fsGroup":      1000,
+				"seccompProfile": map[string]string{
+					"type":             "Localhost",
+					"localhostProfile": s.SeccompProfile,
+				},
+			},
 			"containers": []any{map[string]any{
-				"name": "captured", "image": s.Image, "imagePullPolicy": "IfNotPresent",
+				"name":            "captured",
+				"image":           s.Image,
+				"imagePullPolicy": "IfNotPresent",
 				"args": []string{
 					"--server",
 					s.ProtocolURL,
@@ -258,19 +358,41 @@ func Manifest(s capture.Settings, a store.Attempt, c config.Config) map[string]a
 					"readOnlyRootFilesystem":   true,
 					"capabilities":             map[string]any{"drop": []string{"ALL"}},
 				},
-				"resources": map[string]any{"requests": resources, "limits": resources},
+				"resources": map[string]any{
+					"requests": resources,
+					"limits":   resources,
+				},
 				"volumeMounts": []any{
-					map[string]any{"name": "work", "mountPath": "/work"},
-					map[string]any{"name": "work", "mountPath": "/tmp"},
-					map[string]any{"name": "attempt", "mountPath": "/attempt", "readOnly": true},
+					map[string]any{
+						"name":      "work",
+						"mountPath": "/work",
+					},
+					map[string]any{
+						"name":      "work",
+						"mountPath": "/tmp",
+					},
+					map[string]any{
+						"name":      "attempt",
+						"mountPath": "/attempt",
+						"readOnly":  true,
+					},
 				},
 			}},
 			"volumes": []any{
 				map[string]any{
-					"name":     "work",
-					"emptyDir": map[string]any{"medium": "Memory", "sizeLimit": fmt.Sprintf("%dMi", s.ScratchMiB)},
+					"name": "work",
+					"emptyDir": map[string]any{
+						"medium":    "Memory",
+						"sizeLimit": fmt.Sprintf("%dMi", s.ScratchMiB),
+					},
 				},
-				map[string]any{"name": "attempt", "secret": map[string]any{"secretName": Name(a), "defaultMode": 288}},
+				map[string]any{
+					"name": "attempt",
+					"secret": map[string]any{
+						"secretName":  Name(a),
+						"defaultMode": 288,
+					},
+				},
 			},
 		},
 	}
@@ -282,46 +404,68 @@ func (c *Client) Finalize(ctx context.Context, a store.Attempt) error {
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
+
 	if err != nil {
 		return err
 	}
+
 	if p.Metadata.UID != a.PodUID {
 		return fmt.Errorf("capture pod identity mismatch")
 	}
-	finalizers := slices.DeleteFunc(p.Metadata.Finalizers, func(v string) bool { return v == "webshot.io/termination" })
+
+	finalizers := slices.DeleteFunc(
+		p.Metadata.Finalizers,
+		func(v string) bool {
+			return v == "webshot.io/termination"
+		},
+	)
 	if finalizers == nil {
 		finalizers = []string{}
 	}
-	token, err := os.ReadFile(c.Settings.TokenFile)
+
+	token, err := os.ReadFile(c.Config.TokenFile)
 	if err != nil {
 		return err
 	}
+
 	body, _ := json.Marshal(
 		map[string]any{
-			"metadata": map[string]any{"uid": a.PodUID, "resourceVersion": p.Metadata.ResourceVersion, "finalizers": finalizers},
+			"metadata": map[string]any{
+				"uid":             a.PodUID,
+				"resourceVersion": p.Metadata.ResourceVersion,
+				"finalizers":      finalizers,
+			},
 		},
 	)
 	req, err := http.NewRequestWithContext(
 		ctx,
 		"PATCH",
-		c.Settings.API+"/api/v1/namespaces/"+c.Settings.Namespace+"/pods/"+Name(a),
+		c.Config.API+"/api/v1/namespaces/"+c.Config.Namespace+"/pods/"+Name(a),
 		bytes.NewReader(body),
 	)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+
+	req.Header.Set(
+		"Authorization",
+		"Bearer "+strings.TrimSpace(string(token)),
+	)
 	req.Header.Set("Content-Type", "application/merge-patch+json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return err
 	}
+
 	defer resp.Body.Close()
+
 	if resp.StatusCode == 404 {
 		return nil
 	}
+
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("finalize capture pod: HTTP %d", resp.StatusCode)
 	}
+
 	return nil
 }

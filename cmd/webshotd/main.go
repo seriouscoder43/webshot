@@ -24,7 +24,11 @@ func main() {
 		"config/dev.toml",
 		"TOML configuration file",
 	)
-	initStorage := flag.Bool("init-storage", false, "initialize development S3 bucket and CORS, then exit")
+	initStorage := flag.Bool(
+		"init-storage",
+		false,
+		"initialize development S3 bucket and CORS, then exit",
+	)
 	flag.Parse()
 	slog.SetDefault(slog.New(telemetry.LogHandler{Handler: slog.NewJSONHandler(os.Stderr, nil)}))
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
@@ -42,17 +46,24 @@ func main() {
 		syscall.SIGTERM,
 	)
 	defer cancel()
+
 	if *initStorage {
 		ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
+
 		var objects *storage.Client
-		objects, err = storage.New(ctx, c, noop.NewTracerProvider().Tracer("bootstrap"))
+		objects, err = storage.New(
+			ctx,
+			c,
+			noop.NewTracerProvider().Tracer("bootstrap"),
+		)
 		if err == nil {
 			err = objects.EnsureBucket(ctx)
 		}
 	} else {
 		err = daemon.Run(ctx, c)
 	}
+
 	if err != nil {
 		slog.Error(
 			"webshotd failed",

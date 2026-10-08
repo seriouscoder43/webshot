@@ -31,11 +31,12 @@ type Ready struct {
 }
 
 func Run(ctx context.Context, c config.Config) error {
-	settings, err := capture.LoadSettings(c.CaptureConfig)
+	captureConfig, err := capture.LoadConfig(c.CaptureConfig)
 	if err != nil {
 		return err
 	}
-	cluster, err := kube.New(settings)
+
+	cluster, err := kube.New(captureConfig)
 	if err != nil {
 		return err
 	}
@@ -48,18 +49,23 @@ func Run(ctx context.Context, c config.Config) error {
 	if err != nil {
 		return err
 	}
+
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+
 		if err := provider.Shutdown(shutdown); err != nil {
 			slog.Error("flush tracing", "error", err)
 		}
 	}()
+
 	tracer := provider.Tracer("github.com/seriouscoder43/webshot")
 	slog.Info(
 		"tracing configured",
-		"enabled", c.TracingEnabled,
-		"sample_ratio", c.TracingSampleRatio,
+		"enabled",
+		c.TracingEnabled,
+		"sample_ratio",
+		c.TracingSampleRatio,
 	)
 	db, err := store.Open(ctx, c, tracer)
 	if err != nil {
@@ -67,6 +73,7 @@ func Run(ctx context.Context, c config.Config) error {
 	}
 
 	defer db.Close()
+
 	objects, err := storage.New(ctx, c, tracer)
 	if err != nil {
 		return err
@@ -74,7 +81,13 @@ func Run(ctx context.Context, c config.Config) error {
 
 	lifetime, cancel := context.WithCancel(ctx)
 	defer cancel()
-	runner := &remote.Runner{Config: c, Settings: settings, DB: db, Kube: cluster}
+
+	runner := &remote.Runner{
+		Config:        c,
+		CaptureConfig: captureConfig,
+		DB:            db,
+		Kube:          cluster,
+	}
 	svc := service.New(
 		lifetime,
 		c,
@@ -84,29 +97,38 @@ func Run(ctx context.Context, c config.Config) error {
 		tracer,
 	)
 	defer svc.Stop()
+
 	refreshDone := make(chan struct{})
 	go func() {
 		defer close(refreshDone)
+
 		objects.RefreshLoop(lifetime)
 	}()
 	defer func() {
 		cancel()
 		<-refreshDone
 	}()
+
 	handlers := []http.Handler{}
 	public, admin := svc.Handlers()
 	readiness := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/health/ready" {
-				if _, err := certificates.Load(settings.TLSCert, settings.TLSKey, false); err != nil {
+				if _, err := certificates.Load(
+					captureConfig.TLSCert,
+					captureConfig.TLSKey,
+					false,
+				); err != nil {
 					http.Error(w, "TLS unavailable", 503)
 					return
 				}
-				if _, err := certificates.PublicCA(settings.EgressCA); err != nil {
+
+				if _, err := certificates.PublicCA(captureConfig.EgressCA); err != nil {
 					http.Error(w, "egress trust unavailable", 503)
 					return
 				}
 			}
+
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -132,7 +154,7 @@ func Run(ctx context.Context, c config.Config) error {
 	for i, address := range []string{
 		c.Listen,
 		c.AdminListen,
-		settings.ProtocolListen,
+		captureConfig.ProtocolListen,
 	} {
 		l, err := net.Listen("tcp", address)
 		if err != nil {
@@ -155,12 +177,14 @@ func Run(ctx context.Context, c config.Config) error {
 
 	readyPath := filepath.Join(c.StateDir, "ready.json")
 	defer os.Remove(readyPath)
+
 	b, _ := json.Marshal(
 		Ready{
 			Public: listeners[0].Addr().String(),
 			Admin:  listeners[1].Addr().String(),
 		},
 	)
+
 	if err = os.WriteFile(
 		readyPath,
 		b,
@@ -174,15 +198,24 @@ func Run(ctx context.Context, c config.Config) error {
 	for i, s := range servers {
 		go func() {
 			var err error
+
 			if i == 2 {
-				s.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-					cert, err := certificates.Load(settings.TLSCert, settings.TLSKey, false)
-					return &cert, err
-				}}
+				s.TLSConfig = &tls.Config{
+					MinVersion: tls.VersionTLS12,
+					GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+						cert, err := certificates.Load(
+							captureConfig.TLSCert,
+							captureConfig.TLSKey,
+							false,
+						)
+						return &cert, err
+					},
+				}
 				err = s.ServeTLS(listeners[i], "", "")
 			} else {
 				err = s.Serve(listeners[i])
 			}
+
 			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				failed <- err
 			}

@@ -91,6 +91,7 @@ func TestWACZOffsets(t *testing.T) {
 			URL          string `json:"url"`
 			RecordDigest string `json:"recordDigest"`
 		}
+
 		if err = json.Unmarshal([]byte(parts[2]), &v); err != nil {
 			t.Fatal(err)
 		}
@@ -141,11 +142,13 @@ func TestContentIdentity(t *testing.T) {
 	b := fixture()
 	b.Main.Time = time.Now()
 	b.PageID = "different"
+
 	if !bytes.Equal(ContentHash(a), ContentHash(b)) {
 		t.Fatal("timestamps or IDs changed content identity")
 	}
 
 	b.Resources[0].Method = "GET"
+
 	if bytes.Equal(ContentHash(a), ContentHash(b)) {
 		t.Fatal("resource method missing from hash")
 	}

@@ -27,12 +27,14 @@ func TestGatesAreIsolated(t *testing.T) {
 					),
 				)
 				defer upstream.Close()
+
 				gate, err := NewGate(t.Context(), strings.TrimPrefix(upstream.URL, "http://"))
 				if err != nil {
 					t.Fatal(err)
 				}
 
 				defer gate.Close()
+
 				if fault == "refuse" {
 					gate.Refuse(true)
 				}
@@ -60,6 +62,7 @@ func TestGatesAreIsolated(t *testing.T) {
 				gate.Disconnect()
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
+
 				request, _ := http.NewRequestWithContext(
 					ctx,
 					"GET",
@@ -72,6 +75,7 @@ func TestGatesAreIsolated(t *testing.T) {
 				}
 
 				response.Body.Close()
+
 				if response.StatusCode != 204 {
 					t.Fatal(response.Status)
 				}

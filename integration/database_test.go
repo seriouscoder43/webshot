@@ -37,6 +37,7 @@ func TestMain(m *testing.M) {
 		}
 
 		defer os.RemoveAll(dir)
+
 		run := func(name string, args ...string) error {
 			cmd := exec.Command(name, args...)
 			b, e := cmd.CombinedOutput()
@@ -52,6 +53,7 @@ func TestMain(m *testing.M) {
 			return nil
 		}
 		data := filepath.Join(dir, "postgres")
+
 		if err = run(
 			"initdb",
 			"-D",
@@ -75,6 +77,7 @@ func TestMain(m *testing.M) {
 
 		port := listener.Addr().(*net.TCPAddr).Port
 		listener.Close()
+
 		if err = run(
 			"pg_ctl",
 			"-D",
@@ -108,18 +111,21 @@ func TestMain(m *testing.M) {
 				fmt.Fprintln(os.Stderr, err)
 			}
 		}()
+
 		postgresDSN = fmt.Sprintf(
 			"postgresql://postgres@127.0.0.1:%d/postgres?sslmode=disable",
 			port,
 		)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+
 		for _, setup := range suiteFixtures {
 			cleanup, err := setup(ctx, dir)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 1
 			}
+
 			defer cleanup()
 		}
 
@@ -150,6 +156,7 @@ func database(t *testing.T) (*store.Store, config.Config) {
 			"-",
 			"",
 		)
+
 		if _, err = admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()); err != nil {
 			t.Fatal(err)
 		}
@@ -158,6 +165,7 @@ func database(t *testing.T) (*store.Store, config.Config) {
 			func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
+
 				conn, e := pgx.Connect(ctx, postgresDSN)
 				if e != nil {
 					t.Error(e)
@@ -166,6 +174,7 @@ func database(t *testing.T) (*store.Store, config.Config) {
 				}
 
 				defer conn.Close(ctx)
+
 				if _, e = conn.Exec(
 					ctx,
 					"drop database "+pgx.Identifier{name}.Sanitize()+" with (force)",
@@ -204,6 +213,7 @@ func database(t *testing.T) (*store.Store, config.Config) {
 			"/"+name+"?",
 			1,
 		)
+
 		if i == 0 {
 			c.CaptureDSN = dsn
 		} else {

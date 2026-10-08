@@ -43,10 +43,16 @@ type session struct {
 	id     string
 }
 
-func dialCDPTCP(ctx context.Context, address string, maxBytes int64, handshake time.Duration) (*cdpClient, error) {
+func dialCDPTCP(
+	ctx context.Context,
+	address string,
+	maxBytes int64,
+	handshake time.Duration,
+) (*cdpClient, error) {
 	transport := &http.Transport{Proxy: nil}
 	dialCtx, dialCancel := context.WithTimeout(ctx, handshake)
 	defer dialCancel()
+
 	conn, _, err := websocket.Dial(
 		dialCtx,
 		address,
@@ -81,6 +87,7 @@ func (c *cdpClient) Close() {
 
 func (c *cdpClient) read() {
 	defer close(c.done)
+
 	defer c.cancel()
 
 	for {
@@ -94,6 +101,7 @@ func (c *cdpClient) read() {
 		}
 
 		var m message
+
 		if err = json.Unmarshal(b, &m); err != nil {
 			c.mu.Lock()
 			c.err = err
@@ -106,6 +114,7 @@ func (c *cdpClient) read() {
 			c.mu.Lock()
 			ch := c.pending[m.ID]
 			c.mu.Unlock()
+
 			if ch != nil {
 				ch <- m
 			}
@@ -155,6 +164,7 @@ func (s session) Execute(
 		delete(c.pending, id)
 		c.mu.Unlock()
 	}()
+
 	if err = c.conn.Write(
 		ctx,
 		websocket.MessageText,

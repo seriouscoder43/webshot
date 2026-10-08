@@ -94,6 +94,7 @@ func (g *Gate) accept() {
 		}
 
 		g.mu.Unlock()
+
 		if refused {
 			c.Close()
 			continue
@@ -106,12 +107,15 @@ func (g *Gate) accept() {
 
 func (g *Gate) forward(client net.Conn) {
 	defer g.wg.Done()
+
 	defer client.Close()
+
 	defer func() {
 		g.mu.Lock()
 		delete(g.connections, client)
 		g.mu.Unlock()
 	}()
+
 	upstream, err := (&net.Dialer{}).DialContext(
 		g.ctx,
 		"tcp",
@@ -122,6 +126,7 @@ func (g *Gate) forward(client net.Conn) {
 	}
 
 	defer upstream.Close()
+
 	g.mu.Lock()
 	g.connections[upstream] = struct{}{}
 	g.mu.Unlock()
@@ -130,9 +135,11 @@ func (g *Gate) forward(client net.Conn) {
 		delete(g.connections, upstream)
 		g.mu.Unlock()
 	}()
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+
 		g.copy(
 			upstream,
 			client,
@@ -160,6 +167,7 @@ func (g *Gate) copy(dst, src net.Conn, direction int) error {
 			g.mu.Lock()
 			delay := g.delays[direction]
 			g.mu.Unlock()
+
 			if delay > 0 {
 				timer := time.NewTimer(delay)
 

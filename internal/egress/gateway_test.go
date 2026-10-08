@@ -25,16 +25,20 @@ func TestPipelinedRequestBufferPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	body, err := io.ReadAll(first.Body)
 	first.Body.Close()
 	if err != nil || string(body) != "data" {
 		t.Fatalf("first body: %s %v", body, err)
 	}
+
 	second, err := readRequest(r)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	second.Body.Close()
+
 	if second.URL.Path != "/two" {
 		t.Fatalf("lost second request: %s", second.URL)
 	}

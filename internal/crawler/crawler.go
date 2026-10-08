@@ -46,35 +46,63 @@ func (e *navigationError) Error() string {
 
 // Collect runs only in the disposable capture container. Policy and resource
 // enforcement remain outside this process, even if it is compromised.
-func (r *Runner) Collect(ctx context.Context, l link.Link) (archive.Exchange, error) {
+func (r *Runner) Collect(
+	ctx context.Context,
+	l link.Link,
+) (archive.Exchange, error) {
 	exchange, err := r.attempt(ctx, l.URL(true))
 	var nav *navigationError
 	if !r.Config.HTTPSOnly && errors.As(err, &nav) && nav.noResponse {
 		return r.attempt(ctx, l.URL(false))
 	}
+
 	return exchange, err
 }
 
-func (r *Runner) attempt(parent context.Context, seed string) (archive.Exchange, error) {
+func (r *Runner) attempt(
+	parent context.Context,
+	seed string,
+) (archive.Exchange, error) {
 	c := r.Config
 	ctx, cancel := context.WithTimeout(parent, c.CrawlTimeout)
 	defer cancel()
+
 	dir, err := os.MkdirTemp(c.StateDir, "browser-")
 	if err != nil {
 		return archive.Exchange{}, err
 	}
+
 	defer os.RemoveAll(dir)
+
 	b, err := browser.Start(ctx, c, dir, r.ProxyURL, r.CAFile)
 	if err != nil {
 		return archive.Exchange{}, err
 	}
+
 	defer b.Close()
-	client, err := dialCDPTCP(ctx, b.Websocket, c.SizeLimitBytes*2+65536, c.CDPHandshake)
+
+	client, err := dialCDPTCP(
+		ctx,
+		b.Websocket,
+		c.SizeLimitBytes*2+65536,
+		c.CDPHandshake,
+	)
 	if err != nil {
 		return archive.Exchange{}, err
 	}
+
 	defer client.Close()
-	return r.collect(ctx, client, &proxy{config: c, policy: r.Policy}, seed, r.Token)
+
+	return r.collect(
+		ctx,
+		client,
+		&proxy{
+			config: c,
+			policy: r.Policy,
+		},
+		seed,
+		r.Token,
+	)
 }
 
 type requestState struct {
@@ -102,6 +130,7 @@ func (r *Runner) applyResponse(s *requestState, v *network.Response) {
 	s.response.Status = int64(v.Status)
 	s.response.StatusText = v.StatusText
 	s.response.Headers = responseHeaders(v.Headers)
+
 	if loc := s.response.Headers["location"]; loc != "" {
 		canonical := loc
 		u, e := url.Parse(canonical)
@@ -124,6 +153,7 @@ func (r *Runner) collect(
 	defer func() {
 		telemetry.End(span, err)
 	}()
+
 	out = archive.Exchange{
 		SeedURL: seed,
 		PageID:  uuid.New().String(),
@@ -157,6 +187,7 @@ func (r *Runner) collect(
 	initialize := func(sid string) error {
 		c, cancel := command(sid)
 		defer cancel()
+
 		if err := network.Enable().WithMaxTotalBufferSize(
 			r.Config.SizeLimitBytes * 2,
 		).
@@ -195,6 +226,7 @@ func (r *Runner) collect(
 
 		return runtime.RunIfWaitingForDebugger().Do(c)
 	}
+
 	if err = initialize(mainSession); err != nil {
 		return out, err
 	}
@@ -206,6 +238,7 @@ func (r *Runner) collect(
 			id:     mainSession,
 		},
 	)
+
 	if err = page.Enable().Do(mainCtx); err != nil {
 		return out, err
 	}
@@ -317,6 +350,7 @@ func (r *Runner) collect(
 						q := requests[m.Session+":"+string(e.NetworkID)]
 						if q != nil && (e.ResponseStatusCode < 300 || e.ResponseStatusCode >= 400) {
 							var body []byte
+
 							if q.response.Method != "HEAD" && e.ResponseStatusCode != 204 {
 								var err error
 								body, err = fetch.GetResponseBody(e.RequestID).Do(eventCtx)
@@ -422,6 +456,7 @@ func (r *Runner) collect(
 					}
 					if prev := requests[key]; prev != nil && e.RedirectResponse != nil {
 						r.applyResponse(prev, e.RedirectResponse)
+
 						if prev.main {
 							out.Redirects = append(out.Redirects, prev.response)
 						} else {
@@ -485,12 +520,19 @@ func (r *Runner) collect(
 					q := requests[key]
 					delete(requests, key)
 					if q != nil {
-						slog.WarnContext(ctx, "browser request failed",
-							"resource_type", q.response.ResourceType,
-							"main_document", q.main,
-							"error", e.ErrorText,
-							"blocked_reason", e.BlockedReason,
-							"canceled", e.Canceled,
+						slog.WarnContext(
+							ctx,
+							"browser request failed",
+							"resource_type",
+							q.response.ResourceType,
+							"main_document",
+							q.main,
+							"error",
+							e.ErrorText,
+							"blocked_reason",
+							e.BlockedReason,
+							"canceled",
+							e.Canceled,
 						)
 					}
 					if q != nil && q.main {

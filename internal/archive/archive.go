@@ -153,6 +153,7 @@ func surt(raw string) string {
 	h := strings.Split(strings.TrimRight(u.Hostname(), "."), ".")
 	slices.Reverse(h)
 	host := strings.Join(h, ",")
+
 	if u.Port() != "" {
 		host += ":" + u.Port()
 	}
@@ -174,6 +175,7 @@ func record(
 		date,
 		id,
 	)
+
 	if concurrent != "" {
 		fmt.Fprintf(
 			&b,
@@ -187,6 +189,7 @@ func record(
 		"WARC-Page-ID: %s\r\n",
 		pageID,
 	)
+
 	if resourceType != "" {
 		fmt.Fprintf(
 			&b,
@@ -210,6 +213,7 @@ func record(
 func gzipMember(b []byte) ([]byte, error) {
 	var out bytes.Buffer
 	w := gzip.NewWriter(&out)
+
 	if _, err := w.Write(b); err != nil {
 		return nil, err
 	}
@@ -227,6 +231,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 	}
 
 	first := e.Main.Time
+
 	if len(e.Redirects) > 0 {
 		first = e.Redirects[0].Time
 	}
@@ -311,6 +316,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 		payload.WriteString("\r\n")
 		payload.Write(r.Body)
 		id := "urn:uuid:" + uuid.New().String()
+
 		if err := appendRecord(
 			r,
 			record(
@@ -367,6 +373,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 			"status": r.Status,
 			"mime":   mime(r),
 		}
+
 		if r.ResourceType != "" {
 			info["type"] = r.ResourceType
 		}
@@ -395,6 +402,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 		Headers: map[string]string{"content-type": "application/json"},
 		Body:    pageinfo,
 	}
+
 	if err := appendRecord(
 		info,
 		record(
@@ -415,6 +423,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 	slices.Sort(lines)
 	cdx := []byte(strings.Join(lines, "\n") + "\n")
 	loadState := 0
+
 	if e.Main.Status >= 200 && e.Main.Status < 400 {
 		loadState = 2
 	}

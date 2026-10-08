@@ -130,7 +130,11 @@ func (s *Service) Stop() {
 	s.wg.Wait()
 }
 
-func (s *Service) Error(ctx context.Context, component, op string, err error) {
+func (s *Service) Error(
+	ctx context.Context,
+	component, op string,
+	err error,
+) {
 	s.errors.WithLabelValues(component, op).Inc()
 	slog.ErrorContext(
 		ctx,
@@ -144,9 +148,13 @@ func (s *Service) Error(ctx context.Context, component, op string, err error) {
 	)
 }
 
-func (s *Service) Create(ctx context.Context, l link.Link) (*store.Job, error) {
+func (s *Service) Create(
+	ctx context.Context,
+	l link.Link,
+) (*store.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if s.stopping {
 		return nil, ErrStopping
 	}
@@ -175,6 +183,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		trace.WithAttributes(attribute.String("webshot.job.id", id.String())),
 	)
 	defer span.End()
+
 	started := time.Now()
 	var result *store.Capture
 	var runErr error
@@ -190,11 +199,17 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 			runErr = errors.New("internal server error")
 			category = "internal_server_error"
 		}
+
 		// An expired browser deadline must not suppress the terminal database update.
-		ctx, cancel := context.WithTimeout(telemetry.Continue(context.Background(), ctx), 5*time.Second)
+		ctx, cancel := context.WithTimeout(
+			telemetry.Continue(context.Background(), ctx),
+			5*time.Second,
+		)
 		defer cancel()
+
 		outcome := "succeeded"
 		message := ""
+
 		if runErr != nil {
 			result = nil
 			outcome = "failed"
@@ -209,6 +224,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 
 		telemetry.Fail(span, runErr)
 		span.SetAttributes(attribute.String("webshot.job.outcome", outcome))
+
 		if err := s.DB.Finish(
 			ctx,
 			id,
@@ -233,21 +249,25 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 			float64(time.Since(started).Milliseconds()),
 		)
 	}()
+
 	ctx, cancel := context.WithTimeout(
 		ctx,
 		s.Config.CrawlTimeout+s.Config.CrawlOverhead,
 	)
 	defer cancel()
+
 	attempt, e := s.DB.Attempt(ctx, id)
 	if e != nil {
 		runErr = e
 		return
 	}
+
 	var stop context.CancelFunc
 	ctx, stop = context.WithDeadline(capture.WithJob(ctx, id), attempt.Deadline)
 	defer stop()
 
 	_, queueSpan := s.tracer.Start(ctx, "capture.wait")
+
 	select {
 	case s.slots <- struct{}{}:
 		defer func() {
@@ -258,6 +278,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		telemetry.End(queueSpan, runErr)
 		return
 	}
+
 	queueSpan.End()
 
 	var reason string
@@ -282,6 +303,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		defer func() {
 			telemetry.End(crawlSpan, err)
 		}()
+
 		return s.Crawler.Capture(crawlCtx, l)
 	}()
 	if runErr != nil {
@@ -347,8 +369,12 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 	}
 
 	if runErr != nil {
-		cleanup, cancel := context.WithTimeout(telemetry.Continue(context.Background(), ctx), 5*time.Second)
+		cleanup, cancel := context.WithTimeout(
+			telemetry.Continue(context.Background(), ctx),
+			5*time.Second,
+		)
 		defer cancel()
+
 		if err := s.Objects.Delete(cleanup, id); err != nil {
 			s.Error(
 				ctx,
@@ -363,6 +389,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 func (s *Service) Deny(ctx context.Context, prefix string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if s.stopping {
 		return ErrStopping
 	}
@@ -380,11 +407,13 @@ func (s *Service) Deny(ctx context.Context, prefix string) error {
 		func() {
 			ctx, span := s.tracer.Start(parent, "capture.purge")
 			defer span.End()
+
 			ctx, cancel := context.WithTimeout(
 				ctx,
 				s.Config.PurgeTimeout,
 			)
 			defer cancel()
+
 			if err := s.purge(ctx, prefix); err != nil {
 				telemetry.Fail(span, err)
 				s.Error(

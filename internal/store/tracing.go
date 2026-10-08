@@ -31,10 +31,12 @@ func newQueryTracer(tracer trace.Tracer, database string) *queryTracer {
 	if err != nil {
 		panic(err)
 	}
+
 	for _, file := range files {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, "query/"), ".sql")
 		names[sql.Query(name)] = name
 	}
+
 	return &queryTracer{
 		tracer:   tracer,
 		database: database,
@@ -42,11 +44,16 @@ func newQueryTracer(tracer trace.Tracer, database string) *queryTracer {
 	}
 }
 
-func (t *queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (t *queryTracer) TraceQueryStart(
+	ctx context.Context,
+	_ *pgx.Conn,
+	data pgx.TraceQueryStartData,
+) context.Context {
 	name := t.names[data.SQL]
 	if name == "" {
 		name = "query"
 	}
+
 	ctx, _ = t.tracer.Start(
 		ctx,
 		"postgresql."+name,
@@ -57,18 +64,28 @@ func (t *queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 			attribute.String("db.query.summary", name),
 		),
 	)
+
 	return ctx
 }
 
-func (t *queryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (t *queryTracer) TraceQueryEnd(
+	ctx context.Context,
+	_ *pgx.Conn,
+	data pgx.TraceQueryEndData,
+) {
 	err := data.Err
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
+
 	telemetry.End(trace.SpanFromContext(ctx), err)
 }
 
-func (t *queryTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+func (t *queryTracer) TraceAcquireStart(
+	ctx context.Context,
+	_ *pgxpool.Pool,
+	_ pgxpool.TraceAcquireStartData,
+) context.Context {
 	ctx, _ = t.tracer.Start(
 		ctx,
 		"postgresql.acquire",
@@ -77,6 +94,10 @@ func (t *queryTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ 
 	return ctx
 }
 
-func (t *queryTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+func (t *queryTracer) TraceAcquireEnd(
+	ctx context.Context,
+	_ *pgxpool.Pool,
+	data pgxpool.TraceAcquireEndData,
+) {
 	telemetry.End(trace.SpanFromContext(ctx), data.Err)
 }

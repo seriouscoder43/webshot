@@ -17,10 +17,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-func New(ctx context.Context, c config.Config) (*sdktrace.TracerProvider, error) {
+func New(
+	ctx context.Context,
+	c config.Config,
+) (*sdktrace.TracerProvider, error) {
 	if err := c.ValidateTracing(); err != nil {
 		return nil, err
 	}
+
 	opts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "webshotd"))),
 		sdktrace.WithRawSpanLimits(sdktrace.SpanLimits{
@@ -32,6 +36,7 @@ func New(ctx context.Context, c config.Config) (*sdktrace.TracerProvider, error)
 			AttributePerLinkCountLimit:  16,
 		}),
 	}
+
 	if !c.TracingEnabled {
 		opts = append(opts, sdktrace.WithSampler(sdktrace.NeverSample()))
 		return sdktrace.NewTracerProvider(opts...), nil
@@ -49,7 +54,8 @@ func New(ctx context.Context, c config.Config) (*sdktrace.TracerProvider, error)
 		return nil, fmt.Errorf("initialize tracing: %w", err)
 	}
 
-	opts = append(opts,
+	opts = append(
+		opts,
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(c.TracingSampleRatio))),
 		sdktrace.WithBatcher(
 			exporter,
@@ -59,12 +65,16 @@ func New(ctx context.Context, c config.Config) (*sdktrace.TracerProvider, error)
 			sdktrace.WithExportTimeout(5*time.Second),
 		),
 	)
+
 	return sdktrace.NewTracerProvider(opts...), nil
 }
 
 // Continue carries only trace identity into a different cancellation lifetime.
 func Continue(lifetime, parent context.Context) context.Context {
-	return trace.ContextWithSpanContext(lifetime, trace.SpanContextFromContext(parent))
+	return trace.ContextWithSpanContext(
+		lifetime,
+		trace.SpanContextFromContext(parent),
+	)
 }
 
 // Fail deliberately excludes error messages: driver and browser errors can
@@ -80,6 +90,7 @@ func Fail(span trace.Span, err error) {
 	} else if errors.Is(err, context.Canceled) {
 		kind = "canceled"
 	}
+
 	span.SetAttributes(attribute.String("error.type", kind))
 	span.SetStatus(codes.Error, "operation failed")
 }
@@ -101,6 +112,7 @@ func (h LogHandler) Handle(ctx context.Context, record slog.Record) error {
 			slog.String("span_id", sc.SpanID().String()),
 		)
 	}
+
 	return h.Handler.Handle(ctx, record)
 }
 

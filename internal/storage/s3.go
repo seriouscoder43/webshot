@@ -40,6 +40,7 @@ type credentialProvider struct {
 func (p *credentialProvider) Retrieve(context.Context) (aws.Credentials, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+
 	if p.value.Expired() {
 		return aws.Credentials{}, errors.New("S3 credentials expired")
 	}
@@ -63,13 +64,18 @@ type Client struct {
 	config   config.Config
 }
 
-func New(ctx context.Context, c config.Config, tracer trace.Tracer) (*Client, error) {
+func New(
+	ctx context.Context,
+	c config.Config,
+	tracer trace.Tracer,
+) (*Client, error) {
 	b, err := os.ReadFile(c.SecdistPath)
 	if err != nil {
 		return nil, fmt.Errorf("read credentials: %w", err)
 	}
 
 	var secrets Secrets
+
 	if err = json.Unmarshal(b, &secrets); err != nil {
 		return nil, err
 	}
@@ -98,6 +104,7 @@ func New(ctx context.Context, c config.Config, tracer trace.Tracer) (*Client, er
 		timeout: c.S3Timeout,
 		config:  c,
 	}
+
 	if c.S3UseSTS {
 		// The signing source is explicitly the configured static key, never the ambient SDK chain.
 		stsCfg := cfg
@@ -113,6 +120,7 @@ func New(ctx context.Context, c config.Config, tracer trace.Tracer) (*Client, er
 			},
 		)
 		client.provider = &credentialProvider{}
+
 		if err = client.refresh(ctx); err != nil {
 			return nil, err
 		}
@@ -132,13 +140,19 @@ func New(ctx context.Context, c config.Config, tracer trace.Tracer) (*Client, er
 }
 
 func (c *Client) refresh(ctx context.Context) (err error) {
-	ctx, span := c.tracer.Start(ctx, "sts.AssumeRole", trace.WithSpanKind(trace.SpanKindClient))
+	ctx, span := c.tracer.Start(
+		ctx,
+		"sts.AssumeRole",
+		trace.WithSpanKind(trace.SpanKindClient),
+	)
 	defer func() {
 		if err != nil {
 			slog.ErrorContext(ctx, "STS refresh failed", "error", err)
 		}
+
 		telemetry.End(span, err)
 	}()
+
 	policy := fmt.Sprintf(
 		`{"Version":"2012-10-17","Statement":{"Sid":"access",`+
 			`"Effect":"Allow","Principal":"*",`+
@@ -234,8 +248,10 @@ func (c *Client) Put(
 	defer func() {
 		telemetry.End(span, err)
 	}()
+
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+
 	_, err = c.api.PutObject(
 		ctx,
 		&s3.PutObjectInput{
@@ -259,8 +275,10 @@ func (c *Client) Delete(ctx context.Context, id uuid.UUID) (err error) {
 	defer func() {
 		telemetry.End(span, err)
 	}()
+
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+
 	_, err = c.api.DeleteObject(
 		ctx,
 		&s3.DeleteObjectInput{

@@ -20,29 +20,45 @@ type object = map[string]any
 func values(t *testing.T, mode string) object {
 	t.Helper()
 	result := object{}
+
 	for _, name := range []string{"common", mode} {
 		data, err := os.ReadFile(filepath.Join("values", name+".yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		var next object
+
 		if err := yaml.Unmarshal(data, &next); err != nil {
 			t.Fatal(err)
 		}
+
 		merge(result, next)
 	}
+
 	images := object{}
+
 	for _, name := range []string{
-		"webshotd", "captured", "egressd", "verify-isolation", "migrate",
-		"postgres", "seaweedfs", "fixtures", "replayprobe",
+		"webshotd",
+		"captured",
+		"egressd",
+		"verify-isolation",
+		"migrate",
+		"postgres",
+		"seaweedfs",
+		"fixtures",
+		"replayprobe",
 	} {
 		images[name] = "example/" + name + "@sha256:" + strings.Repeat("a", 64)
 	}
+
 	result["images"] = images
 	result["kubeContext"] = "review-" + mode
 	result["verification"].(object)["blocked"] = []string{
-		"database.example:5432", "objects.example:443",
+		"database.example:5432",
+		"objects.example:443",
 	}
+
 	return result
 }
 
@@ -58,186 +74,277 @@ func merge(dst, src object) {
 	}
 }
 
-func render(t *testing.T, chart string, settings object, valid bool) []object {
+func render(
+	t *testing.T,
+	chart string,
+	settings object,
+	valid bool,
+) []object {
 	t.Helper()
 	data, err := yaml.Marshal(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	path := filepath.Join(t.TempDir(), "values.yaml")
+
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), "helm", "template", chart, "charts/"+chart, "-f", path)
+
+	cmd := exec.CommandContext(
+		t.Context(),
+		"helm",
+		"template",
+		chart,
+		"charts/"+chart,
+		"-f",
+		path,
+	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+
 	if !valid {
 		if err == nil {
 			t.Fatal("unsafe configuration rendered successfully")
 		}
+
 		return nil
 	}
+
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, &stderr)
 	}
+
 	var objects []object
 	decoder := yaml.NewDecoder(bytes.NewReader(out))
+
 	for {
 		var item object
+
 		if err := decoder.Decode(&item); err == io.EOF {
 			break
 		} else if err != nil {
 			t.Fatal(err)
 		}
+
 		if item != nil {
 			objects = append(objects, item)
 		}
 	}
+
 	return objects
 }
 
 func named(t *testing.T, objects []object, kind, name string) object {
 	t.Helper()
+
 	for _, item := range objects {
 		if item["kind"] == kind && item["metadata"].(object)["name"] == name {
 			return item
 		}
 	}
+
 	t.Fatalf("missing %s %s", kind, name)
+
 	return nil
 }
 
 func tomlConfig(t *testing.T, config object, name string) object {
 	t.Helper()
 	var result object
+
 	if _, err := toml.Decode(config["data"].(object)[name].(string), &result); err != nil {
 		t.Fatal(err)
 	}
+
 	return result
 }
 
 func TestDeploymentBoundaries(t *testing.T) {
 	for _, mode := range []string{"dev", "prod"} {
-		t.Run(mode, func(t *testing.T) {
-			settings := values(t, mode)
-			foundation := render(t, "foundation", settings, true)
-			initialization := render(t, "initialization", settings, true)
-			daemons := render(t, "daemon", settings, true)
-			config := named(t, foundation, "ConfigMap", "webshot-config")
-			configs := map[string]object{}
-			for name := range config["data"].(object) {
-				configs[name] = tomlConfig(t, config, name)
-			}
-			if _, exists := configs["webshot.toml"]["pg_capture_meta_db_dsn"]; exists {
-				t.Fatal("plaintext database credential in TOML")
-			}
-			schemaData, err := os.ReadFile("charts/foundation/values.schema.json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var schema object
-			if err := json.Unmarshal(schemaData, &schema); err != nil {
-				t.Fatal(err)
-			}
-			properties := schema["properties"].(object)["daemon"].(object)["properties"].(object)
-			for key, property := range properties {
-				if value, exists := configs["webshot.toml"][key]; exists && property.(object)["type"] == "integer" {
-					if _, ok := value.(int64); !ok {
-						t.Fatalf("TOML integer became %T: %s", value, key)
+		t.Run(
+			mode,
+			func(t *testing.T) {
+				settings := values(t, mode)
+				foundation := render(t, "foundation", settings, true)
+				initialization := render(t, "initialization", settings, true)
+				daemons := render(t, "daemon", settings, true)
+				config := named(t, foundation, "ConfigMap", "webshot-config")
+				configs := map[string]object{}
+
+				for name := range config["data"].(object) {
+					configs[name] = tomlConfig(t, config, name)
+				}
+
+				if _, exists := configs["webshot.toml"]["pg_capture_meta_db_dsn"]; exists {
+					t.Fatal("plaintext database credential in TOML")
+				}
+
+				schemaData, err := os.ReadFile("charts/foundation/values.schema.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				var schema object
+
+				if err := json.Unmarshal(schemaData, &schema); err != nil {
+					t.Fatal(err)
+				}
+
+				properties := schema["properties"].(object)["daemon"].(object)["properties"].(object)
+
+				for key, property := range properties {
+					if value, exists := configs["webshot.toml"][key]; exists && property.(object)["type"] == "integer" {
+						if _, ok := value.(int64); !ok {
+							t.Fatalf("TOML integer became %T: %s", value, key)
+						}
 					}
 				}
-			}
-			generation := configs["capture.toml"]["generation"].(string)
-			admission := named(t, foundation, "ValidatingAdmissionPolicy", "webshot-capture-generation")
-			expression := admission["spec"].(object)["validations"].([]any)[0].(object)["expression"].(string)
-			if !strings.Contains(expression, generation) {
-				t.Fatal("admission does not require the current generation")
-			}
-			for _, name := range []string{"webshotd", "egressd"} {
-				deployment := named(t, daemons, "Deployment", name)["spec"].(object)
-				template := deployment["template"].(object)
-				labels := template["metadata"].(object)["labels"].(object)
-				selector := deployment["selector"].(object)["matchLabels"].(object)
-				serviceSelector := named(t, foundation, "Service", name)["spec"].(object)["selector"].(object)
-				if labels["program"] != name || selector["program"] != name || serviceSelector["program"] != name {
-					t.Fatalf("workload selectors disagree for %s", name)
+
+				generation := configs["capture.toml"]["generation"].(string)
+				admission := named(
+					t,
+					foundation,
+					"ValidatingAdmissionPolicy",
+					"webshot-capture-generation",
+				)
+				expression := admission["spec"].(object)["validations"].([]any)[0].(object)["expression"].(string)
+				if !strings.Contains(expression, generation) {
+					t.Fatal("admission does not require the current generation")
 				}
-				pod := template["spec"].(object)
-				credential := settings["credentials"].(object)["daemon"]
-				if name == "egressd" {
-					credential = settings["credentials"].(object)["egress"]
-				}
-				foundCredential := false
-				for _, volume := range pod["volumes"].([]any) {
-					if secret, ok := volume.(object)["secret"].(object); ok && secret["secretName"] == credential {
-						foundCredential = true
+
+				for _, name := range []string{"webshotd", "egressd"} {
+					deployment := named(t, daemons, "Deployment", name)["spec"].(object)
+					template := deployment["template"].(object)
+					labels := template["metadata"].(object)["labels"].(object)
+					selector := deployment["selector"].(object)["matchLabels"].(object)
+					serviceSelector := named(t, foundation, "Service", name)["spec"].(object)["selector"].(object)
+					if labels["program"] != name || selector["program"] != name || serviceSelector["program"] != name {
+						t.Fatalf("workload selectors disagree for %s", name)
+					}
+
+					pod := template["spec"].(object)
+					credential := settings["credentials"].(object)["daemon"]
+
+					if name == "egressd" {
+						credential = settings["credentials"].(object)["egress"]
+					}
+
+					foundCredential := false
+
+					for _, volume := range pod["volumes"].([]any) {
+						if secret, ok := volume.(object)["secret"].(object); ok && secret["secretName"] == credential {
+							foundCredential = true
+						}
+					}
+
+					if !foundCredential {
+						t.Fatalf("missing credential reference for %s", name)
+					}
+
+					if pod["automountServiceAccountToken"] != false {
+						t.Fatal("daemon receives a Kubernetes token")
+					}
+
+					for _, container := range pod["containers"].([]any) {
+						security := container.(object)["securityContext"].(object)
+						drop := security["capabilities"].(object)["drop"].([]any)
+						if security["allowPrivilegeEscalation"] != false || security["readOnlyRootFilesystem"] != true ||
+							len(drop) != 1 || drop[0] != "ALL" {
+							t.Fatalf("unsafe daemon container: %v", security)
+						}
 					}
 				}
-				if !foundCredential {
-					t.Fatalf("missing credential reference for %s", name)
-				}
-				if pod["automountServiceAccountToken"] != false {
-					t.Fatal("daemon receives a Kubernetes token")
-				}
-				for _, container := range pod["containers"].([]any) {
-					security := container.(object)["securityContext"].(object)
-					drop := security["capabilities"].(object)["drop"].([]any)
-					if security["allowPrivilegeEscalation"] != false || security["readOnlyRootFilesystem"] != true ||
-						len(drop) != 1 || drop[0] != "ALL" {
-						t.Fatalf("unsafe daemon container: %v", security)
+
+				for _, item := range append(initialization, daemons...) {
+					if item["kind"] != "Job" {
+						continue
+					}
+
+					spec := item["spec"].(object)
+					deadline := spec["activeDeadlineSeconds"].(int)
+					if deadline <= 0 || deadline > 600 || spec["backoffLimit"] != 0 {
+						t.Fatalf("unbounded Job: %v", item["metadata"])
+					}
+
+					if annotations, ok := item["metadata"].(object)["annotations"].(object); ok && annotations["helm.sh/hook"] != nil {
+						t.Fatal("rollout Job must not be a Helm hook")
 					}
 				}
-			}
-			for _, item := range append(initialization, daemons...) {
-				if item["kind"] != "Job" {
-					continue
+
+				for _, item := range foundation {
+					metadata := item["metadata"].(object)
+					if item["kind"] == "Secret" && (metadata["namespace"] == "webshot-capture" || mode == "prod") {
+						t.Fatalf("credential crosses deployment boundary: %v", metadata)
+					}
+
+					if mode == "prod" && slices.Contains(
+						[]any{
+							"postgres",
+							"seaweedfs",
+							"fixtures",
+						},
+						metadata["name"],
+					) {
+						t.Fatal("development fixture rendered in production")
+					}
 				}
-				spec := item["spec"].(object)
-				deadline := spec["activeDeadlineSeconds"].(int)
-				if deadline <= 0 || deadline > 600 || spec["backoffLimit"] != 0 {
-					t.Fatalf("unbounded Job: %v", item["metadata"])
+
+				settings["images"].(object)["captured"] = "example/captured@sha256:" + strings.Repeat("b", 64)
+				changed := named(
+					t,
+					render(t, "foundation", settings, true),
+					"ConfigMap",
+					"webshot-config",
+				)
+				if tomlConfig(t, changed, "capture.toml")["generation"] == generation {
+					t.Fatal("capture image change did not invalidate verification")
 				}
-				if annotations, ok := item["metadata"].(object)["annotations"].(object); ok && annotations["helm.sh/hook"] != nil {
-					t.Fatal("rollout Job must not be a Helm hook")
-				}
-			}
-			for _, item := range foundation {
-				metadata := item["metadata"].(object)
-				if item["kind"] == "Secret" && (metadata["namespace"] == "webshot-capture" || mode == "prod") {
-					t.Fatalf("credential crosses deployment boundary: %v", metadata)
-				}
-				if mode == "prod" && slices.Contains([]any{"postgres", "seaweedfs", "fixtures"}, metadata["name"]) {
-					t.Fatal("development fixture rendered in production")
-				}
-			}
-			settings["images"].(object)["captured"] = "example/captured@sha256:" + strings.Repeat("b", 64)
-			changed := named(t, render(t, "foundation", settings, true), "ConfigMap", "webshot-config")
-			if tomlConfig(t, changed, "capture.toml")["generation"] == generation {
-				t.Fatal("capture image change did not invalidate verification")
-			}
-		})
+			},
+		)
 	}
 }
 
 func TestDeploymentRejectsUnsafeValues(t *testing.T) {
 	cases := map[string]func(object){
-		"mutable image":            func(v object) { v["images"].(object)["captured"] = "example/captured:latest" },
-		"zero CPU":                 func(v object) { v["capture"].(object)["cpu"] = 0 },
-		"missing credentials":      func(v object) { v["credentials"].(object)["daemon"] = "" },
-		"missing context":          func(v object) { v["kubeContext"] = "" },
-		"missing denied endpoints": func(v object) { v["verification"].(object)["blocked"] = []string{} },
-		"obsolete daemon section":  func(v object) { v["application"] = v["daemon"] },
-		"obsolete credential key":  func(v object) { v["credentials"].(object)["application"] = "old-secret" },
-		"obsolete setting":         func(v object) { v["daemon"].(object)["https_only"] = false },
+		"mutable image": func(v object) {
+			v["images"].(object)["captured"] = "example/captured:latest"
+		},
+		"zero CPU": func(v object) {
+			v["capture"].(object)["cpu"] = 0
+		},
+		"missing credentials": func(v object) {
+			v["credentials"].(object)["daemon"] = ""
+		},
+		"missing context": func(v object) {
+			v["kubeContext"] = ""
+		},
+		"missing denied endpoints": func(v object) {
+			v["verification"].(object)["blocked"] = []string{}
+		},
+		"obsolete daemon section": func(v object) {
+			v["application"] = v["daemon"]
+		},
+		"obsolete credential key": func(v object) {
+			v["credentials"].(object)["application"] = "old-secret"
+		},
+		"obsolete setting": func(v object) {
+			v["daemon"].(object)["https_only"] = false
+		},
 	}
+
 	for _, mode := range []string{"dev", "prod"} {
 		for name, mutate := range cases {
-			t.Run(mode+"/"+name, func(t *testing.T) {
-				settings := values(t, mode)
-				mutate(settings)
-				render(t, "foundation", settings, false)
-			})
+			t.Run(
+				mode+"/"+name,
+				func(t *testing.T) {
+					settings := values(t, mode)
+					mutate(settings)
+					render(t, "foundation", settings, false)
+				},
+			)
 		}
 	}
 }

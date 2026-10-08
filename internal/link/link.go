@@ -58,6 +58,7 @@ func Parse(input string, maxBytes int) (Link, error) {
 	u.SetHash("")
 	u.SetPort("")
 	u.SetHostname(strings.TrimSuffix(u.Hostname(), "."))
+
 	if len(strings.TrimSuffix(u.Href(false), "/")) > maxBytes {
 		return Link{}, ErrInvalid
 	}
@@ -65,7 +66,10 @@ func Parse(input string, maxBytes int) (Link, error) {
 	u.SetProtocol("http")
 
 	return Link{
-		Key:  strings.TrimSuffix(strings.TrimPrefix(u.Href(false), "http://"), "/"),
+		Key: strings.TrimSuffix(
+			strings.TrimPrefix(u.Href(false), "http://"),
+			"/",
+		),
 		Host: u.Hostname(),
 		Path: u.Pathname(),
 	}, nil

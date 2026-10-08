@@ -43,6 +43,7 @@ func publicIP(ip netip.Addr) bool {
 			return false
 		}
 	}
+
 	b := ip.As16()
 	high := binary.BigEndian.Uint64(b[:8])
 	low := binary.BigEndian.Uint64(b[8:])

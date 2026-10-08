@@ -11,7 +11,13 @@ import (
 func TestDownloadOriginIgnoresForwardedHeaders(t *testing.T) {
 	c := config.Defaults()
 	c.PublicBaseURL = "https://objects.example/archives/"
-	r := &http.Request{Host: "attacker.example", Header: http.Header{"X-Forwarded-Host": {"attacker.example"}, "X-Forwarded-Proto": {"http"}}}
+	r := &http.Request{
+		Host: "attacker.example",
+		Header: http.Header{
+			"X-Forwarded-Host":  {"attacker.example"},
+			"X-Forwarded-Proto": {"http"},
+		},
+	}
 	id := uuid.New()
 	got, err := DownloadURL(c, r, id)
 	if err != nil || got != "https://objects.example/archives/"+id.String()+".wacz" {

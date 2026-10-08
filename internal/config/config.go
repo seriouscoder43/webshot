@@ -104,23 +104,108 @@ type durationSetting struct {
 // durationSettings pairs the file units with their runtime durations.
 func (f *fileConfig) durationSettings() []durationSetting {
 	return []durationSetting{
-		{"s3_timeout_ms", &f.S3TimeoutMS, &f.Config.S3Timeout, time.Millisecond},
-		{"s3_credentials_duration_sec", &f.STSDurationSec, &f.Config.STSDuration, time.Second},
-		{"s3_credentials_refresh_margin_sec", &f.STSRefreshMarginSec, &f.Config.STSRefreshMargin, time.Second},
-		{"s3_credentials_refresh_retry_sec", &f.STSRefreshRetrySec, &f.Config.STSRefreshRetry, time.Second},
-		{"link_ratelimit_sec", &f.LinkRatelimitSec, &f.Config.LinkRatelimit, time.Second},
-		{"crawl_job_retention_sec", &f.JobRetentionSec, &f.Config.JobRetention, time.Second},
-		{"crawl_job_cleanup_interval_sec", &f.JobCleanupIntervalSec, &f.Config.JobCleanupInterval, time.Second},
-		{"purge_job_timeout_sec", &f.PurgeTimeoutSec, &f.Config.PurgeTimeout, time.Second},
-		{"crawler_run_timeout_sec", &f.CrawlTimeoutSec, &f.Config.CrawlTimeout, time.Second},
-		{"crawler_job_overhead_timeout_sec", &f.CrawlOverheadSec, &f.Config.CrawlOverhead, time.Second},
-		{"crawler_post_load_delay_sec", &f.PostLoadDelaySec, &f.Config.PostLoadDelay, time.Second},
-		{"crawler_net_idle_wait_sec", &f.NetIdleWaitSec, &f.Config.NetIdleWait, time.Second},
-		{"crawler_page_extra_delay_sec", &f.PageExtraDelaySec, &f.Config.PageExtraDelay, time.Second},
-		{"crawler_behavior_timeout_sec", &f.BehaviorTimeoutSec, &f.Config.BehaviorTimeout, time.Second},
-		{"crawler_devtools_startup_timeout_sec", &f.DevtoolsStartupSec, &f.Config.DevtoolsStartup, time.Second},
-		{"crawler_cdp_handshake_timeout_sec", &f.CDPHandshakeSec, &f.Config.CDPHandshake, time.Second},
-		{"crawler_cdp_command_timeout_sec", &f.CDPCommandSec, &f.Config.CDPCommand, time.Second},
+		{
+			"s3_timeout_ms",
+			&f.S3TimeoutMS,
+			&f.Config.S3Timeout,
+			time.Millisecond,
+		},
+		{
+			"s3_credentials_duration_sec",
+			&f.STSDurationSec,
+			&f.Config.STSDuration,
+			time.Second,
+		},
+		{
+			"s3_credentials_refresh_margin_sec",
+			&f.STSRefreshMarginSec,
+			&f.Config.STSRefreshMargin,
+			time.Second,
+		},
+		{
+			"s3_credentials_refresh_retry_sec",
+			&f.STSRefreshRetrySec,
+			&f.Config.STSRefreshRetry,
+			time.Second,
+		},
+		{
+			"link_ratelimit_sec",
+			&f.LinkRatelimitSec,
+			&f.Config.LinkRatelimit,
+			time.Second,
+		},
+		{
+			"crawl_job_retention_sec",
+			&f.JobRetentionSec,
+			&f.Config.JobRetention,
+			time.Second,
+		},
+		{
+			"crawl_job_cleanup_interval_sec",
+			&f.JobCleanupIntervalSec,
+			&f.Config.JobCleanupInterval,
+			time.Second,
+		},
+		{
+			"purge_job_timeout_sec",
+			&f.PurgeTimeoutSec,
+			&f.Config.PurgeTimeout,
+			time.Second,
+		},
+		{
+			"crawler_run_timeout_sec",
+			&f.CrawlTimeoutSec,
+			&f.Config.CrawlTimeout,
+			time.Second,
+		},
+		{
+			"crawler_job_overhead_timeout_sec",
+			&f.CrawlOverheadSec,
+			&f.Config.CrawlOverhead,
+			time.Second,
+		},
+		{
+			"crawler_post_load_delay_sec",
+			&f.PostLoadDelaySec,
+			&f.Config.PostLoadDelay,
+			time.Second,
+		},
+		{
+			"crawler_net_idle_wait_sec",
+			&f.NetIdleWaitSec,
+			&f.Config.NetIdleWait,
+			time.Second,
+		},
+		{
+			"crawler_page_extra_delay_sec",
+			&f.PageExtraDelaySec,
+			&f.Config.PageExtraDelay,
+			time.Second,
+		},
+		{
+			"crawler_behavior_timeout_sec",
+			&f.BehaviorTimeoutSec,
+			&f.Config.BehaviorTimeout,
+			time.Second,
+		},
+		{
+			"crawler_devtools_startup_timeout_sec",
+			&f.DevtoolsStartupSec,
+			&f.Config.DevtoolsStartup,
+			time.Second,
+		},
+		{
+			"crawler_cdp_handshake_timeout_sec",
+			&f.CDPHandshakeSec,
+			&f.Config.CDPHandshake,
+			time.Second,
+		},
+		{
+			"crawler_cdp_command_timeout_sec",
+			&f.CDPCommandSec,
+			&f.Config.CDPCommand,
+			time.Second,
+		},
 	}
 }
 
@@ -130,12 +215,19 @@ func fileSettings(c Config) (fileConfig, error) {
 		CrawlMemoryGiB: c.CrawlMemoryBytes >> 30,
 		SizeLimitMiB:   c.SizeLimitBytes >> 20,
 	}
+
 	for _, setting := range f.durationSettings() {
 		if *setting.value%setting.unit != 0 {
-			return f, fmt.Errorf("%s requires a whole number of %s", setting.name, setting.unit)
+			return f, fmt.Errorf(
+				"%s requires a whole number of %s",
+				setting.name,
+				setting.unit,
+			)
 		}
+
 		*setting.raw = int64(*setting.value / setting.unit)
 	}
+
 	return f, nil
 }
 
@@ -190,6 +282,7 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
+
 	md, err := toml.DecodeFile(path, &f)
 	if err != nil {
 		return f.Config, fmt.Errorf("read TOML configuration: %w", err)
@@ -202,16 +295,23 @@ func Load(path string) (Config, error) {
 	if f.CrawlMemoryGiB <= 0 || f.CrawlMemoryGiB > math.MaxInt64>>30 {
 		return f.Config, fmt.Errorf("crawler_memory_gib is outside the supported byte range")
 	}
+
 	if f.SizeLimitMiB <= 0 || f.SizeLimitMiB > math.MaxInt64>>20 {
 		return f.Config, fmt.Errorf("crawler_size_limit_mib is outside the supported byte range")
 	}
+
 	for _, setting := range f.durationSettings() {
 		if *setting.raw > math.MaxInt64/int64(setting.unit) ||
 			*setting.raw < math.MinInt64/int64(setting.unit) {
-			return f.Config, fmt.Errorf("%s is outside the supported duration range", setting.name)
+			return f.Config, fmt.Errorf(
+				"%s is outside the supported duration range",
+				setting.name,
+			)
 		}
+
 		*setting.value = time.Duration(*setting.raw) * setting.unit
 	}
+
 	c = f.Config
 	c.CrawlMemoryBytes = f.CrawlMemoryGiB << 30
 	c.SizeLimitBytes = f.SizeLimitMiB << 20
@@ -220,10 +320,12 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
+
 	c.SharedDSN, err = ReadCredential(c.SharedDSNFile)
 	if err != nil {
 		return c, err
 	}
+
 	return c, c.Validate()
 }
 
@@ -231,6 +333,7 @@ func (c Config) ValidateTracing() error {
 	if math.IsNaN(c.TracingSampleRatio) || c.TracingSampleRatio < 0 || c.TracingSampleRatio > 1 {
 		return fmt.Errorf("tracing_sample_ratio must be between 0 and 1")
 	}
+
 	u, err := url.Parse(c.TracingEndpoint)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path == "" {
@@ -263,6 +366,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s must be positive", name)
 		}
 	}
+
 	for name, value := range map[string]time.Duration{
 		"crawler_run_timeout_sec":              c.CrawlTimeout,
 		"crawler_job_overhead_timeout_sec":     c.CrawlOverhead,
@@ -355,13 +459,16 @@ func Write(path string, c Config) error {
 	if c.CrawlMemoryBytes <= 0 || c.CrawlMemoryBytes%(1<<30) != 0 {
 		return fmt.Errorf("crawler_memory_gib requires a positive whole number of GiB")
 	}
+
 	if c.SizeLimitBytes <= 0 || c.SizeLimitBytes%(1<<20) != 0 {
 		return fmt.Errorf("crawler_size_limit_mib requires a positive whole number of MiB")
 	}
+
 	settings, err := fileSettings(c)
 	if err != nil {
 		return err
 	}
+
 	f, err := os.OpenFile(
 		path,
 		os.O_CREATE|os.O_TRUNC|os.O_WRONLY,
@@ -386,9 +493,11 @@ func ReadCredential(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read credential file %q: %w", path, err)
 	}
+
 	value := strings.TrimSpace(string(b))
 	if value == "" {
 		return "", fmt.Errorf("empty credential file %q", path)
 	}
+
 	return value, nil
 }

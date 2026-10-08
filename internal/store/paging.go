@@ -42,6 +42,7 @@ func decodeCursor(token string, prefix *string) (*cursor, error) {
 	}
 
 	var c cursor
+
 	if json.Unmarshal(
 		b,
 		&c,
@@ -88,6 +89,7 @@ func boundary(
 		Direction: direction,
 		Prefix:    prefix,
 	}
+
 	if prefix != nil {
 		v.Link = &c.Link
 	}
@@ -112,8 +114,10 @@ func (s *Store) rowsForLink(
 		key,
 		limit,
 	}
+
 	if c != nil && c.T != nil {
 		name = "select_capture_by_link_next"
+
 		if c.Direction == "previous" {
 			name = "select_capture_by_link_prev"
 		}
@@ -167,8 +171,10 @@ func (s *Store) LinkPage(
 	}
 
 	prev, next := c != nil && c.Direction == "next", c != nil && c.Direction == "previous"
+
 	if len(rows) > limit {
 		rows = rows[:limit]
+
 		if c != nil && c.Direction == "previous" {
 			prev = true
 		} else {
@@ -181,6 +187,7 @@ func (s *Store) LinkPage(
 	}
 
 	p.Items = append(p.Items, rows...)
+
 	if len(rows) > 0 {
 		if prev {
 			p.Previous = boundary(
@@ -215,8 +222,10 @@ func (s *Store) prefixLinks(
 		prefix,
 		link.PrefixUpper(prefix),
 	}
+
 	if direction != "" {
 		name = "select_distinct_links_by_prefix_next"
+
 		if direction == "previous" {
 			name = "select_distinct_links_by_prefix_prev"
 		}
@@ -250,8 +259,10 @@ func (s *Store) PrefixPage(
 
 	var links []string
 	morePrev, moreNext := false, false
+
 	if c != nil && c.Direction == "previous" {
 		include := false
+
 		if c.T != nil {
 			rows, e := s.rowsForLink(
 				ctx,
@@ -267,6 +278,7 @@ func (s *Store) PrefixPage(
 		}
 
 		n := linksMax
+
 		if include {
 			n--
 		}
@@ -288,14 +300,17 @@ func (s *Store) PrefixPage(
 		}
 
 		slices.Reverse(links)
+
 		if include {
 			links = append(links, *c.Link)
 		}
 	} else {
 		from, dir := "", ""
 		n := linksMax + 1
+
 		if c != nil {
 			from, dir = *c.Link, "next"
+
 			if c.T != nil {
 				links = append(links, *c.Link)
 				n--
@@ -342,6 +357,7 @@ func (s *Store) PrefixPage(
 
 		if len(rows) > perLink {
 			rows = rows[:perLink]
+
 			if prevCursor {
 				withinPrev = true
 			} else if i == len(links)-1 {

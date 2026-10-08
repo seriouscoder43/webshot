@@ -21,7 +21,10 @@ func TestSTSCredentialsAndFailedRefresh(t *testing.T) {
 	endpoint := httptest.NewServer(
 		http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if !strings.Contains(r.Header.Get("Authorization"), "Credential=source/") ||
+				if !strings.Contains(
+					r.Header.Get("Authorization"),
+					"Credential=source/",
+				) ||
 					r.Header.Get("X-Amz-Security-Token") != "" {
 					t.Error(
 						"STS must use the explicit source key without its session token",
@@ -62,10 +65,12 @@ func TestSTSCredentialsAndFailedRefresh(t *testing.T) {
 		),
 	)
 	defer endpoint.Close()
+
 	c := config.Defaults()
 	c.S3UseSTS = true
 	c.STSEndpoint = endpoint.URL
 	c.SecdistPath = filepath.Join(t.TempDir(), "secdist.json")
+
 	if err := os.WriteFile(
 		c.SecdistPath,
 		[]byte(
@@ -77,7 +82,11 @@ func TestSTSCredentialsAndFailedRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client, err := New(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
+	client, err := New(
+		t.Context(),
+		c,
+		noop.NewTracerProvider().Tracer("test"),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +102,7 @@ func TestSTSCredentialsAndFailedRefresh(t *testing.T) {
 	}
 
 	fail.Store(true)
+
 	if err = client.refresh(t.Context()); err == nil {
 		t.Fatal("refresh unexpectedly succeeded")
 	}
@@ -118,6 +128,7 @@ func TestSTSCredentialsAndFailedRefresh(t *testing.T) {
 
 	got.Expires = time.Now().Add(-time.Second)
 	client.provider.set(got)
+
 	if _, err := client.provider.Retrieve(t.Context()); err == nil {
 		t.Fatal("expired credentials accepted")
 	}

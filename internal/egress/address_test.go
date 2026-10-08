@@ -75,6 +75,7 @@ func prefixPolicy(ip netip.Addr) bool {
 func TestEgressPreservesExistingDenials(t *testing.T) {
 	check := func(ip netip.Addr) {
 		t.Helper()
+
 		if got, want := publicIP(ip), prefixPolicy(ip); got && !want {
 			t.Fatalf(
 				"policy for %s: got %t, want %t",
@@ -85,6 +86,7 @@ func TestEgressPreservesExistingDenials(t *testing.T) {
 		}
 	}
 	check(netip.Addr{})
+
 	// Every first/second-octet combination covers both sides of all IPv4 masks.
 	// Vary the remaining bits to check exact IPv6 loopback and mapped prefixes.
 	for high := range 1 << 16 {
@@ -166,7 +168,12 @@ func BenchmarkEgressPolicy(b *testing.B) {
 }
 
 func TestTranslatedPrivateDestinationsDenied(t *testing.T) {
-	for _, raw := range []string{"64:ff9b::a00:1", "64:ff9b:1::c0a8:1", "2002:7f00:1::1", "2001::1"} {
+	for _, raw := range []string{
+		"64:ff9b::a00:1",
+		"64:ff9b:1::c0a8:1",
+		"2002:7f00:1::1",
+		"2001::1",
+	} {
 		if publicIP(netip.MustParseAddr(raw)) {
 			t.Errorf("translated destination allowed: %s", raw)
 		}

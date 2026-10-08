@@ -53,7 +53,11 @@ type Store struct {
 	Capture, Shared *pgxpool.Pool
 }
 
-func Open(ctx context.Context, c config.Config, tracer trace.Tracer) (*Store, error) {
+func Open(
+	ctx context.Context,
+	c config.Config,
+	tracer trace.Tracer,
+) (*Store, error) {
 	open := func(dsn, database string) (*pgxpool.Pool, error) {
 		cfg, err := pgxpool.ParseConfig(dsn)
 		if err != nil {
@@ -67,6 +71,7 @@ func Open(ctx context.Context, c config.Config, tracer trace.Tracer) (*Store, er
 		// Refuse a read-only endpoint; topology and failover belong to infrastructure.
 		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 			var readonly string
+
 			if err := conn.QueryRow(ctx, "show transaction_read_only").Scan(&readonly); err != nil {
 				return err
 			}
@@ -92,6 +97,7 @@ func Open(ctx context.Context, c config.Config, tracer trace.Tracer) (*Store, er
 			pool.Close()
 			return nil, err
 		}
+
 		return pool, nil
 	}
 	a, err := open(c.CaptureDSN, "capture_meta_db")
@@ -123,6 +129,7 @@ func (s *Store) Listed(
 	allow bool,
 ) (bool, error) {
 	name := "check_denylist_tree"
+
 	if allow {
 		name = "check_allowlist_tree"
 	}
@@ -184,6 +191,7 @@ func (s *Store) AddPrefix(
 	allow bool,
 ) error {
 	name, reason := "insert_denylist_prefix", "deny_and_purge"
+
 	if allow {
 		name, reason = "insert_allowlist_prefix", "allowlist_add"
 	}
@@ -243,6 +251,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 
 	if j.Status == "failed" {
 		msg := "internal server error"
+
 		if category != nil && *category == "crawler_failed" {
 			msg = "capture failed"
 		}
@@ -278,6 +287,7 @@ func (s *Store) CreateJob(
 	}
 
 	defer tx.Rollback(ctx)
+
 	if ratelimit > 0 {
 		if _, err = tx.Exec(
 			ctx,
@@ -306,10 +316,13 @@ func (s *Store) CreateJob(
 	if _, err = tx.Exec(ctx, sql.Query("capture_queue_lock")); err != nil {
 		return nil, false, err
 	}
+
 	var queued int
+
 	if err = tx.QueryRow(ctx, sql.Query("count_pending_capture_jobs")).Scan(&queued); err != nil {
 		return nil, false, err
 	}
+
 	if queued >= 200 {
 		return nil, false, ErrQueueFull
 	}
@@ -321,6 +334,7 @@ func (s *Store) CreateJob(
 		Link:   key,
 		Status: "pending",
 	}
+
 	if err = tx.QueryRow(
 		ctx,
 		sql.Query("insert_crawl_job"),
@@ -362,6 +376,7 @@ func (s *Store) Finish(
 		category,
 		message,
 	}
+
 	if result != nil {
 		name = "update_crawl_job_succeeded"
 		args = []any{
@@ -495,11 +510,17 @@ func (s *Store) DeleteCaptures(ctx context.Context, ids []uuid.UUID) error {
 // CheckSchema rejects absent and incompatible schemas before a daemon serves work.
 func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	var version int
-	if err := pool.QueryRow(ctx, "SELECT version FROM webshot_schema_contract WHERE singleton").Scan(&version); err != nil {
+
+	if err := pool.QueryRow(
+		ctx,
+		"SELECT version FROM webshot_schema_contract WHERE singleton",
+	).Scan(&version); err != nil {
 		return fmt.Errorf("database schema contract unavailable: %w", err)
 	}
+
 	if version != 1 {
 		return fmt.Errorf("incompatible database schema contract %d", version)
 	}
+
 	return nil
 }
