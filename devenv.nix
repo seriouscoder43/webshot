@@ -356,9 +356,45 @@ in {
         '')
         // {wantedBy = [];};
       "proj:devCluster" =
-        (task "${kindCommand} create cluster --config deploy/cluster/kind.yaml")
+        (task ''
+          cluster="${cluster}"
+          clusters=$(${kindCommand} get clusters)
+          if ! rg -qx -- "$cluster" <<< "$clusters"; then
+            ${kindCommand} create cluster --config deploy/cluster/kind.yaml
+          fi
+
+          nodes=$(${kindCommand} get nodes --name "$cluster")
+          if [[ -z $nodes ]]; then
+            echo "No nodes found for kind cluster $cluster" >&2
+            exit 1
+          fi
+
+          while IFS= read -r node; do
+            state=$(${dockerCommand} inspect --format '{{.State.Status}}' "$node")
+            case "$state" in
+              running) ;;
+              created|exited)
+                echo "Starting kind node $node ($state)"
+                ${dockerCommand} start "$node"
+                ;;
+              *)
+                echo "Cannot start kind node $node in state $state" >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$nodes"
+
+          echo "Waiting for the API of kind cluster $cluster"
+          deadline=$((SECONDS + 120))
+          until ${kubectlCommand} --request-timeout=5s get --raw=/readyz; do
+            if ((SECONDS >= deadline)); then
+              echo "Kind cluster $cluster API did not become ready within 120 seconds" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+        '')
         // {
-          status = "${kindCommand} get clusters | rg -x \"${cluster}\"";
           after = ["proj:devDocker"];
           wantedBy = [];
         };

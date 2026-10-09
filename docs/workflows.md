@@ -10,7 +10,10 @@ the kind development cluster.
 `helmfile -e dev sync`. Task dependencies declare the build, kind, Compose,
 publication and rollout order. `deploy/values/dev.yaml` declares the explicit
 context. The registry-enabled cluster is `webshot-registry`; existing clusters
-and their data are left intact. Delete an older cluster explicitly when you no
+and their data are left intact. Startup creates the selected cluster when absent,
+starts its stopped node containers, and waits up to two minutes for its API.
+Cluster startup runs on every `devUp`; an existing container alone does not prove
+the cluster is ready. Delete an older cluster explicitly when you no
 longer need its data.
 
 Development commands clear inherited `DOCKER_HOST` and `DOCKER_CONTEXT` overrides
