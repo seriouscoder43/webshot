@@ -28,6 +28,25 @@ func TestManifestMemoryBytes(t *testing.T) {
 	}
 }
 
+func TestManifestSupportedNodes(t *testing.T) {
+	pod := Manifest(capture.Config{Generation: "generation"}, store.Attempt{}, config.Defaults())
+	spec := pod["spec"].(map[string]any)
+	selector := spec["nodeSelector"].(map[string]string)
+	if selector["kubernetes.io/os"] != "linux" || selector["webshot.io/capture-node"] != "true" || selector["webshot.io/capture-isolation"] != "generation" {
+		t.Fatal("capture can escape the designated verified Linux pool")
+	}
+	if _, exists := selector["kubernetes.io/arch"]; exists {
+		t.Fatal("capture still selects one architecture")
+	}
+	affinity := spec["affinity"].(map[string]any)["nodeAffinity"].(map[string]any)
+	terms := affinity["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any)["nodeSelectorTerms"].([]any)
+	expression := terms[0].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)
+	architectures := expression["values"].([]string)
+	if len(architectures) != 2 || architectures[0] != "amd64" || architectures[1] != "arm64" {
+		t.Fatal("capture architecture gate is incorrect")
+	}
+}
+
 func TestPreparationFailureIsDefinitive(t *testing.T) {
 	// No API client: missing trust must fail before any Pod creation can be attempted.
 	client := Client{Config: capture.Config{

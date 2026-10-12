@@ -14,13 +14,21 @@ spec:
   automountServiceAccountToken: false
   enableServiceLinks: false
   nodeSelector:
+    kubernetes.io/os: linux
+    webshot.io/capture-node: 'true'
     webshot.io/capture-isolation: {{ include "webshot.generation" . | quote }}
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - {key: kubernetes.io/arch, operator: In, values: [amd64, arm64]}
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000
     runAsGroup: 1000
     fsGroup: 1000
-    seccompProfile: {type: Localhost, localhostProfile: webshot/captured-amd64.json}
+    seccompProfile: {type: Localhost, localhostProfile: {{ include "webshot.profile" . | quote }}}
   containers:
     - name: replayprobe
       image: {{ .Values.images.replayprobe | quote }}

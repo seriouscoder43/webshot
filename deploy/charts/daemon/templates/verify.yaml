@@ -1,3 +1,60 @@
+{{- define "webshot.verifierPod" -}}
+metadata:
+  labels: {program: {{ if eq .mode "wait" }}verification-gate{{ else }}verify{{ end }}}
+spec:
+  restartPolicy: {{ if eq .mode "wait" }}Never{{ else }}Always{{ end }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  serviceAccountName: {{ .account }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: verify
+      image: {{ index .root.Values.images "verify-isolation" | quote }}
+      args: [--config, /verification/settings.json, --mode, {{ .mode | quote }}]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 100m, memory: 64Mi}
+        limits: {cpu: '1', memory: 256Mi}
+{{- if eq .mode "controller" }}
+      readinessProbe:
+        httpGet: {path: /ready, port: 8080}
+        periodSeconds: 5
+        failureThreshold: 1
+{{- end }}
+      volumeMounts:
+        - {name: config, mountPath: /verification, readOnly: true}
+        - {name: kube, mountPath: /kube, readOnly: true}
+  volumes:
+    - name: config
+      configMap:
+        name: webshot-verification-{{ include "webshot.generation" .root }}
+    - name: kube
+      projected:
+        defaultMode: 288
+        sources:
+          - serviceAccountToken: {path: token, expirationSeconds: 3600}
+          - configMap:
+              name: kube-root-ca.crt
+              items: [{key: ca.crt, path: ca.crt}]
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: isolation-verifier, namespace: webshot}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {program: verify}
+  template: {{ include "webshot.verifierPod" (dict "root" . "mode" "controller" "account" "isolation-verifier") | nindent 4 }}
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -6,61 +63,4 @@ metadata:
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 540
-  template:
-    metadata:
-      labels:
-        program: verify
-    spec:
-      restartPolicy: Never
-      automountServiceAccountToken: false
-      enableServiceLinks: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
-        fsGroup: 1000
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-      - name: verify
-        image: {{ index .Values.images "verify-isolation" | quote }}
-        args:
-        - --config
-        - /verification/settings.json
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities:
-            drop:
-            - ALL
-        resources:
-          requests:
-            cpu: 100m
-            memory: 64Mi
-          limits:
-            cpu: '1'
-            memory: 256Mi
-        volumeMounts:
-        - name: config
-          mountPath: /verification
-          readOnly: true
-        - name: kube
-          mountPath: /kube
-          readOnly: true
-      volumes:
-      - name: config
-        configMap:
-          name: webshot-verification-{{ include "webshot.generation" . }}
-      - name: kube
-        projected:
-          defaultMode: 288
-          sources:
-          - serviceAccountToken:
-              path: token
-              expirationSeconds: 3600
-          - configMap:
-              name: kube-root-ca.crt
-              items:
-              - key: ca.crt
-                path: ca.crt
-      serviceAccountName: isolation-verifier
+  template: {{ include "webshot.verifierPod" (dict "root" . "mode" "wait" "account" "verification-gate") | nindent 4 }}

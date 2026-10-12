@@ -68,8 +68,8 @@ spec:
   ingress:
     - from:
         - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: webshot-capture
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: [webshot-capture, webshot-probe]}
           podSelector:
             matchLabels:
               program: captured
@@ -101,8 +101,8 @@ spec:
   ingress:
     - from:
         - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: webshot-capture
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: [webshot-capture, webshot-probe]}
           podSelector:
             matchLabels:
               program: captured
@@ -155,3 +155,52 @@ spec:
   ingress:
     - from: [{podSelector: {matchLabels: {program: verify}}}]
       ports: [{port: 8080}, {port: 8443}]
+
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: captured
+  namespace: webshot-probe
+spec:
+  endpointSelector:
+    matchLabels:
+      program: captured
+  ingress: []
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: webshot
+            k8s:program: egressd
+      toPorts:
+        - ports:
+            - port: '8080'
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: webshot
+            k8s:program: webshotd
+      toPorts:
+        - ports:
+            - port: '8443'
+              protocol: TCP
+  egressDeny:
+    - toEntities:
+        - host
+        - remote-node
+        - kube-apiserver
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: webshot-probe}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: webshot-node-preparation}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]

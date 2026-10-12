@@ -42,7 +42,8 @@
         "captured",
         "egressd",
         "migrate",
-        "verify-isolation"
+        "verify-isolation",
+        "prepare-node"
       ],
       "additionalProperties": {
         "type": "string",

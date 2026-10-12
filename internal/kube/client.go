@@ -60,6 +60,7 @@ type Client struct {
 
 type Pod struct {
 	Metadata struct {
+		Name              string     `json:"name"`
 		Finalizers        []string   `json:"finalizers"`
 		ResourceVersion   string     `json:"resourceVersion"`
 		UID               string     `json:"uid"`
@@ -324,8 +325,20 @@ func Manifest(
 			"hostPID":                       false,
 			"hostIPC":                       false,
 			"nodeSelector": map[string]string{
-				"kubernetes.io/arch":           "amd64",
+				"kubernetes.io/os":             "linux",
+				"webshot.io/capture-node":      "true",
 				"webshot.io/capture-isolation": s.Generation,
+			},
+			"affinity": map[string]any{
+				"nodeAffinity": map[string]any{
+					"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{
+						"nodeSelectorTerms": []any{map[string]any{
+							"matchExpressions": []any{map[string]any{
+								"key": "kubernetes.io/arch", "operator": "In", "values": []string{"amd64", "arm64"},
+							}},
+						}},
+					},
+				},
 			},
 			"securityContext": map[string]any{
 				"runAsNonRoot": true,

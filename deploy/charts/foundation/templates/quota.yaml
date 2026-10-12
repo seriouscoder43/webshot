@@ -11,3 +11,18 @@ spec:
     requests.ephemeral-storage: {{ mul .Values.capture.concurrency .Values.capture.scratchMiB }}Mi
     limits.ephemeral-storage: {{ mul .Values.capture.concurrency .Values.capture.scratchMiB }}Mi
     count/secrets: {{ mul 2 .Values.capture.concurrency | quote }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: probe-budget, namespace: webshot-probe}
+spec:
+  hard:
+    pods: '1'
+    count/pods: '1'
+    requests.cpu: {{ .Values.capture.cpu | quote }}
+    limits.cpu: {{ .Values.capture.cpu | quote }}
+    requests.memory: {{ .Values.capture.memoryGiB }}Gi
+    limits.memory: {{ .Values.capture.memoryGiB }}Gi
+    requests.ephemeral-storage: {{ .Values.capture.scratchMiB }}Mi
+    limits.ephemeral-storage: {{ .Values.capture.scratchMiB }}Mi
+    count/secrets: '0'

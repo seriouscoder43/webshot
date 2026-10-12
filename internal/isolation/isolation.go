@@ -4,16 +4,17 @@ package isolation
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
-	"uuid"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
@@ -22,16 +23,20 @@ import (
 )
 
 type Config struct {
-	Image      string   `json:"image"`
-	Generation string   `json:"generation"`
-	CPU        int64    `json:"cpu"`
-	MemoryGiB  int64    `json:"memoryGiB"`
-	ScratchMiB int64    `json:"scratchMiB"`
-	Blocked    []string `json:"blocked"`
+	Image          string   `json:"image"`
+	Generation     string   `json:"generation"`
+	CPU            int64    `json:"cpu"`
+	MemoryGiB      int64    `json:"memoryGiB"`
+	ScratchMiB     int64    `json:"scratchMiB"`
+	Blocked        []string `json:"blocked"`
+	SeccompProfile string   `json:"seccompProfile"`
+	PrepareImage   string   `json:"prepareImage"`
 }
 
 type client struct {
-	http *http.Client
+	http      *http.Client
+	api       string
+	tokenFile string
 }
 
 func (c client) request(
@@ -49,7 +54,7 @@ func (c client) request(
 		}
 	}
 
-	token, err := os.ReadFile("/kube/token")
+	token, err := os.ReadFile(c.tokenFile)
 	if err != nil {
 		return err
 	}
@@ -57,7 +62,7 @@ func (c client) request(
 	req, err := http.NewRequestWithContext(
 		ctx,
 		method,
-		"https://kubernetes.default.svc"+path,
+		c.api+path,
 		bytes.NewReader(data),
 	)
 	if err != nil {
@@ -82,12 +87,7 @@ func (c client) request(
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf(
-			"verification %s %s: HTTP %d",
-			method,
-			path,
-			resp.StatusCode,
-		)
+		return &httpError{resp.StatusCode, method, path}
 	}
 
 	if out != nil {
@@ -118,12 +118,11 @@ func resolve(ctx context.Context, endpoint string) (string, error) {
 func (c client) probe(
 	ctx context.Context,
 	s Config,
-	node string,
+	n node,
 	args []string,
 	deadline bool,
 ) error {
 	a := store.Attempt{
-		ID:       uuid.New(),
 		Deadline: time.Now().Add(60 * time.Second),
 	}
 	cfg := config.Defaults()
@@ -133,17 +132,24 @@ func (c client) probe(
 		capture.Config{
 			Image:          s.Image,
 			Generation:     s.Generation,
-			SeccompProfile: "webshot/captured-amd64.json",
+			SeccompProfile: s.SeccompProfile,
 			ScratchMiB:     s.ScratchMiB,
 		},
 		a,
 		cfg,
 	)
 	meta := pod["metadata"].(map[string]any)
-	delete(meta, "finalizers")
+	stage := "restrictions"
+	if deadline {
+		stage = "termination"
+	}
+	name := fmt.Sprintf("isolation-%x", sha256.Sum256([]byte(n.identity()+s.Generation+stage)))[:42]
+	meta["name"] = name
+	meta["labels"] = map[string]string{"program": "captured", "webshot-probe": "true"}
 	spec := pod["spec"].(map[string]any)
-	spec["nodeName"] = node
+	spec["nodeName"] = n.Metadata.Name
 	delete(spec, "nodeSelector")
+	delete(spec, "affinity")
 	delete(spec, "volumes")
 	container := spec["containers"].([]any)[0].(map[string]any)
 	delete(container, "volumeMounts")
@@ -153,15 +159,31 @@ func (c client) probe(
 		spec["activeDeadlineSeconds"] = 5
 	}
 
-	path := "/api/v1/namespaces/webshot-capture/pods"
-
-	if err := c.request(ctx, "POST", path, pod, nil); err != nil {
-		return err
+	path := probePath + "/" + name
+	var existing kube.Pod
+	if err := c.request(ctx, "GET", path, nil, &existing); err != nil {
+		var e *httpError
+		if !errors.As(err, &e) || e.status != http.StatusNotFound {
+			return err
+		}
+		var pods podList
+		if err := c.request(ctx, "GET", probePath, nil, &pods); err != nil {
+			return err
+		}
+		for _, prior := range pods.Items {
+			if !prior.Terminated() {
+				return fmt.Errorf("probe %s has unconfirmed termination", prior.Metadata.Name)
+			}
+			if err := c.deleteProbe(ctx, prior); err != nil {
+				return err
+			}
+		}
+		if err := c.request(ctx, "POST", probePath, pod, nil); err != nil {
+			return err
+		}
 	}
-
-	path += "/" + kube.Name(a)
-	// Never remove an unconfirmed running probe. Its own deadline bounds it;
-	// failed Jobs and probe statuses remain available for inspection.
+	// Never remove an unconfirmed probe. Its deadline bounds execution; the
+	// finalizer retains runtime evidence across coordinator restarts and node loss.
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -184,20 +206,17 @@ func (c client) probe(
 			}
 
 			if !valid {
+				if err := c.deleteProbe(ctx, p); err != nil {
+					return err
+				}
 				return fmt.Errorf(
 					"isolation probe %s failed on %s",
-					kube.Name(a),
-					node,
+					name,
+					n.Metadata.Name,
 				)
 			}
 
-			return c.request(
-				ctx,
-				"DELETE",
-				path,
-				map[string]any{"preconditions": map[string]string{"uid": p.Metadata.UID}},
-				nil,
-			)
+			return c.deleteProbe(ctx, p)
 		}
 
 		select {
@@ -208,211 +227,33 @@ func (c client) probe(
 	}
 }
 
-func Run(ctx context.Context, path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
+type httpError struct {
+	status       int
+	method, path string
+}
+
+func (e *httpError) Error() string {
+	return fmt.Sprintf("verification %s %s: HTTP %d", e.method, e.path, e.status)
+}
+
+const probePath = "/api/v1/namespaces/webshot-probe/pods"
+
+type podList struct {
+	Items []kube.Pod `json:"items"`
+}
+
+func (c client) deleteProbe(ctx context.Context, p kube.Pod) error {
+	if !p.Terminated() {
+		return fmt.Errorf("probe %s has unconfirmed termination", p.Metadata.Name)
+	}
+	path := probePath + "/" + p.Metadata.Name
+	finalizers := slices.DeleteFunc(slices.Clone(p.Metadata.Finalizers), func(f string) bool {
+		return f == "webshot.io/termination"
+	})
+	if err := c.request(ctx, "PATCH", path, map[string]any{"metadata": map[string]any{
+		"uid": p.Metadata.UID, "resourceVersion": p.Metadata.ResourceVersion, "finalizers": finalizers,
+	}}, nil); err != nil {
 		return err
 	}
-
-	var s Config
-
-	if err = json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
-		return err
-	}
-
-	if s.MemoryGiB <= 0 || s.MemoryGiB > math.MaxInt64>>30 {
-		return fmt.Errorf("memoryGiB is outside the supported byte range")
-	}
-
-	h, err := capture.HTTPClient("/kube/ca.crt")
-	if err != nil {
-		return err
-	}
-
-	h.Timeout = 10 * time.Second
-	c := client{h}
-	var nodes struct {
-		Items []struct {
-			Metadata struct {
-				Name   string            `json:"name"`
-				Labels map[string]string `json:"labels"`
-			} `json:"metadata"`
-			Status struct {
-				Addresses []struct {
-					Type    string `json:"type"`
-					Address string `json:"address"`
-				} `json:"addresses"`
-			} `json:"status"`
-		} `json:"items"`
-	}
-
-	if err = c.request(
-		ctx,
-		"GET",
-		"/api/v1/nodes?labelSelector=kubernetes.io%2Farch%3Damd64",
-		nil,
-		&nodes,
-	); err != nil {
-		return err
-	}
-
-	if len(nodes.Items) == 0 {
-		return fmt.Errorf("no amd64 capture nodes")
-	}
-
-	// Revoke all prior eligibility before any test can fail.
-	for _, n := range nodes.Items {
-		if err = c.request(
-			ctx,
-			"PATCH",
-			"/api/v1/nodes/"+n.Metadata.Name,
-			map[string]any{"metadata": map[string]any{"labels": map[string]any{"webshot.io/capture-isolation": nil}}},
-			nil,
-		); err != nil {
-			return err
-		}
-	}
-
-	proxy, err := resolve(ctx, "egressd.webshot.svc:8080")
-	if err != nil {
-		return err
-	}
-
-	protocol, err := resolve(ctx, "webshotd.webshot.svc:8443")
-	if err != nil {
-		return err
-	}
-
-	dns, err := resolve(ctx, "kube-dns.kube-system.svc:53")
-	if err != nil {
-		return err
-	}
-
-	api, err := resolve(ctx, "kubernetes.default.svc:443")
-	if err != nil {
-		return err
-	}
-
-	// Waiting here avoids dependence on resource creation order inside the release.
-	for _, endpoint := range []string{proxy, protocol} {
-		for {
-			conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(
-				ctx,
-				"tcp",
-				endpoint,
-			)
-			if err == nil {
-				_ = conn.Close()
-				break
-			}
-
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Second):
-			}
-		}
-	}
-
-	blocked := []string{
-		api,
-		dns,
-		"1.1.1.1:443",
-		"169.254.169.254:80",
-		"[2606:4700:4700::1111]:443",
-		"[fd00::1]:443",
-	}
-
-	for _, b := range s.Blocked {
-		host, port, err := net.SplitHostPort(b)
-		if err != nil {
-			return err
-		}
-
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		if err != nil || len(ips) == 0 {
-			return fmt.Errorf("resolve denied endpoint %s: %v", b, err)
-		}
-
-		for _, ip := range ips {
-			blocked = append(blocked, net.JoinHostPort(ip.String(), port))
-		}
-	}
-
-	for _, n := range nodes.Items {
-		var cfg struct {
-			Kubelet struct {
-				PIDs int64 `json:"podPidsLimit"`
-			} `json:"kubeletconfig"`
-		}
-
-		if err = c.request(
-			ctx,
-			"GET",
-			"/api/v1/nodes/"+n.Metadata.Name+"/proxy/configz",
-			nil,
-			&cfg,
-		); err != nil {
-			return err
-		}
-
-		if cfg.Kubelet.PIDs <= 0 || cfg.Kubelet.PIDs > 256 {
-			return fmt.Errorf(
-				"node %s requires podPidsLimit in 1..256",
-				n.Metadata.Name,
-			)
-		}
-
-		args := []string{
-			"--probe",
-			"--deny-dns",
-			dns,
-			"--allow-tcp",
-			proxy,
-			"--allow-tcp",
-			protocol,
-		}
-
-		for _, b := range blocked {
-			args = append(args, "--deny-tcp", b)
-		}
-
-		for _, a := range n.Status.Addresses {
-			if a.Type == "InternalIP" {
-				args = append(args, "--deny-tcp", net.JoinHostPort(a.Address, "10250"))
-			}
-		}
-
-		if err = c.probe(ctx, s, n.Metadata.Name, args, false); err != nil {
-			return err
-		}
-
-		if err = c.probe(
-			ctx,
-			s,
-			n.Metadata.Name,
-			[]string{
-				"--probe",
-				"--hold-probe",
-			},
-			true,
-		); err != nil {
-			return err
-		}
-	}
-
-	// Grant only after the entire candidate node set passed.
-	for _, n := range nodes.Items {
-		if err = c.request(
-			ctx,
-			"PATCH",
-			"/api/v1/nodes/"+n.Metadata.Name,
-			map[string]any{"metadata": map[string]any{"labels": map[string]string{"webshot.io/capture-isolation": s.Generation}}},
-			nil,
-		); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return c.request(ctx, "DELETE", path, map[string]any{"preconditions": map[string]string{"uid": p.Metadata.UID}}, nil)
 }

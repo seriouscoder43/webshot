@@ -7,8 +7,14 @@ defaults:
     shell: bash
 jobs:
   test:
-    name: static build, race tests, browser replay
-    runs-on: ubuntu-latest
+    name: ${{ matrix.arch }} build, isolation, browser replay
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -29,6 +35,18 @@ jobs:
         run: |
           mkdir -p ci-artifacts
           devenv tasks run proj:ci 2>&1 | tee ci-artifacts/test.log
+      - name: Export tested native production images
+        run: |
+          mkdir -p ci-images
+          for image in webshotd captured egressd migrate verify-isolation prepare-node; do
+            cp -L "build/images/result/$image.tar.gz" "ci-images/$image.tar.gz"
+          done
+      - name: Upload native production images
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: images-${{ github.sha }}-${{ matrix.arch }}
+          path: ci-images
+          retention-days: 7
       - name: Collect failure diagnostics
         if: failure()
         run: |
@@ -38,6 +56,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: go-tests-${{ github.run_number }}-${{ github.sha }}
+          name: go-tests-${{ matrix.arch }}-${{ github.run_number }}-${{ github.sha }}
           path: ci-artifacts
           retention-days: 7

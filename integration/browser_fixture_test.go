@@ -30,6 +30,12 @@ var browserContext = flag.String(
 	"Kubernetes context; empty uses the declared development context",
 )
 
+var browserKubeconfig = flag.String(
+	"browser-kubeconfig",
+	"",
+	"explicit kubeconfig for the browser test cluster",
+)
+
 func init() {
 	suiteFixtures = append(suiteFixtures, setupBrowser)
 }
@@ -125,6 +131,9 @@ func setupBrowser(ctx context.Context, dir string) (func(), error) {
 			"service/" + forward.service,
 		}
 		args = append(args, forward.ports...)
+		if *browserKubeconfig != "" {
+			args = append(args, "--kubeconfig", *browserKubeconfig)
+		}
 		cmd := exec.CommandContext(ctx, "kubectl", args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 		cmd.Stdout, cmd.Stderr = log, log
@@ -251,6 +260,9 @@ func kubectlOutput(
 		},
 		args...,
 	)
+	if *browserKubeconfig != "" {
+		args = append(args, "--kubeconfig", *browserKubeconfig)
+	}
 	cmd := exec.CommandContext(ctx, "kubectl", args...)
 	cmd.Stdin = bytes.NewReader(input)
 	var stderr bytes.Buffer
@@ -314,6 +326,9 @@ func probeReplay(t *testing.T, captureID string) []byte {
 		"hooks",
 		"daemon",
 	)
+	if *browserKubeconfig != "" {
+		cmd.Args = append(cmd.Args, "--kubeconfig", *browserKubeconfig)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	hooks, err := cmd.Output()

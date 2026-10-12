@@ -2,7 +2,9 @@ package deploy_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -43,6 +45,7 @@ func values(t *testing.T, mode string) object {
 		"captured",
 		"egressd",
 		"verify-isolation",
+		"prepare-node",
 		"migrate",
 		"postgres",
 		"seaweedfs",
@@ -204,6 +207,56 @@ func TestDeploymentBoundaries(t *testing.T) {
 				}
 
 				generation := configs["capture.toml"]["generation"].(string)
+				profileBytes, err := os.ReadFile("security/captured.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				profileHash := fmt.Sprintf("%x", sha256.Sum256(profileBytes))
+				profilePath := "webshot/captured-" + profileHash + ".json"
+				if configs["capture.toml"]["seccomp_profile"] != profilePath {
+					t.Fatal("capture profile path does not identify its exact contents")
+				}
+				profile := named(t, foundation, "ConfigMap", "webshot-profile-"+profileHash)
+				if profile["immutable"] != true || profile["data"].(object)["security.json"] != string(profileBytes) {
+					t.Fatal("mounted profile bytes or immutability differ from the reviewed profile")
+				}
+				installer := named(t, foundation, "DaemonSet", "webshot-profile")["spec"].(object)["template"].(object)["spec"].(object)
+				if installer["automountServiceAccountToken"] != false || installer["securityContext"].(object)["runAsUser"] != 0 {
+					t.Fatal("installer credential boundary is incorrect")
+				}
+				writes := 0
+				for _, v := range installer["volumes"].([]any) {
+					if host, ok := v.(object)["hostPath"].(object); ok {
+						writes++
+						if host["path"] != "/var/lib/kubelet/seccomp/webshot" {
+							t.Fatal("installer can write outside the Webshot seccomp directory")
+						}
+					}
+				}
+				security := installer["containers"].([]any)[0].(object)["securityContext"].(object)
+				if writes != 1 || security["privileged"] != false || security["allowPrivilegeEscalation"] != false || security["readOnlyRootFilesystem"] != true {
+					t.Fatal("installer has unnecessary host privileges")
+				}
+				verification := named(t, daemons, "ConfigMap", "webshot-verification-"+generation)
+				var verificationSettings object
+				if err := json.Unmarshal([]byte(verification["data"].(object)["settings.json"].(string)), &verificationSettings); err != nil {
+					t.Fatal(err)
+				}
+				if verificationSettings["seccompProfile"] != profilePath || verificationSettings["prepareImage"] != settings["images"].(object)["prepare-node"] {
+					t.Fatal("verifier and installer disagree on the expected profile or image")
+				}
+				probeQuota := named(t, foundation, "ResourceQuota", "probe-budget")
+				if probeQuota["metadata"].(object)["namespace"] != "webshot-probe" || probeQuota["spec"].(object)["hard"].(object)["pods"] != "1" {
+					t.Fatal("isolation probes do not have an independent bounded budget")
+				}
+				verifier := named(t, daemons, "Deployment", "isolation-verifier")["spec"].(object)
+				if verifier["replicas"] != 1 || verifier["strategy"].(object)["type"] != "Recreate" {
+					t.Fatal("verifier rollout can overlap controllers")
+				}
+				gate := named(t, daemons, "Job", "webshot-verify-"+generation+"-1")["spec"].(object)["template"].(object)
+				if gate["metadata"].(object)["labels"].(object)["program"] == verifier["selector"].(object)["matchLabels"].(object)["program"] {
+					t.Fatal("deployment selector also matches the verification gate")
+				}
 				admission := named(
 					t,
 					foundation,

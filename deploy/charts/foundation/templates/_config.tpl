@@ -34,7 +34,7 @@ capture.toml: |
   protocol_ca = "/tls/ca.crt"
   egress_ca = "/egress-public/ca.crt"
   proxy_url = "http://egressd.webshot.svc:8080"
-  seccomp_profile = "webshot/captured-amd64.json"
+  seccomp_profile = {{ include "webshot.profile" . | quote }}
   scratch_mib = {{ .Values.capture.scratchMiB }}
 egress.toml: |
   listen = "0.0.0.0:8080"

@@ -71,6 +71,9 @@ func run() error {
 	}
 
 	if *probe {
+		if err := capture.CheckABI(); err != nil {
+			return err
+		}
 		if *denyDNS != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			resolver := &net.Resolver{

@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: webshot-profile-{{ include "webshot.profileHash" . }}
+  namespace: webshot-node-preparation
+immutable: true
+data:
+  security.json: |{{ .Files.Get "files/security.json" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: webshot-profile, namespace: webshot-node-preparation}
+spec:
+  selector:
+    matchLabels: {program: prepare-node}
+  template:
+    metadata:
+      labels: {program: prepare-node}
+      annotations:
+        webshot.io/seccomp-profile: {{ include "webshot.profile" . | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        webshot.io/capture-node: 'true'
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: kubernetes.io/arch, operator: In, values: [amd64, arm64]}
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: prepare
+          image: {{ index .Values.images "prepare-node" | quote }}
+          args: [--sha256, {{ include "webshot.profileHash" . | quote }}]
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 32Mi}
+          readinessProbe:
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 1
+          volumeMounts:
+            - {name: profile, mountPath: /profile, readOnly: true}
+            - {name: host-seccomp, mountPath: /host-seccomp}
+      volumes:
+        - name: profile
+          configMap:
+            name: webshot-profile-{{ include "webshot.profileHash" . }}
+        - name: host-seccomp
+          hostPath:
+            path: /var/lib/kubelet/seccomp/webshot
+            type: DirectoryOrCreate

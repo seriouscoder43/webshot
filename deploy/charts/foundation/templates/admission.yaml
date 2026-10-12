@@ -1,5 +1,4 @@
 # Publish the required generation before migrations or daemon rollout.
-# A previous daemon cannot schedule against stale verified labels after a failed apply.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: webshot-capture-generation}
@@ -9,19 +8,46 @@ spec:
     resourceRules:
       - apiGroups: ['']
         apiVersions: [v1]
-        operations: [CREATE]
-        resources: [pods]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
   matchConditions:
     - name: capture-namespace
-      expression: "request.namespace == 'webshot-capture'"
+      expression: "request.namespace in ['webshot-capture', 'webshot-probe']"
   validations:
     - expression: >-
-        request.userInfo.username == 'system:serviceaccount:webshot:isolation-verifier' ||
-        (has(object.spec.nodeSelector) &&
+        (request.operation == 'UPDATE' && object.spec == oldObject.spec) ||
+        (request.namespace == 'webshot-probe' &&
+         request.userInfo.username == 'system:serviceaccount:webshot:isolation-verifier' &&
+         has(object.spec.nodeName) && object.spec.nodeName != '') ||
+        (request.namespace == 'webshot-capture' && has(object.spec.nodeSelector) &&
          'webshot.io/capture-isolation' in object.spec.nodeSelector &&
          object.spec.nodeSelector['webshot.io/capture-isolation'] == '{{ include "webshot.generation" . }}' &&
-         (!has(object.spec.nodeName) || object.spec.nodeName == ''))
-      message: Capture pod requires the current verified isolation generation.
+         'webshot.io/capture-node' in object.spec.nodeSelector && object.spec.nodeSelector['webshot.io/capture-node'] == 'true' &&
+         'kubernetes.io/os' in object.spec.nodeSelector && object.spec.nodeSelector['kubernetes.io/os'] == 'linux' &&
+         (request.operation == 'UPDATE' || !has(object.spec.nodeName) || object.spec.nodeName == '') &&
+         has(object.spec.affinity) && has(object.spec.affinity.nodeAffinity) &&
+         has(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution) &&
+         object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.size() > 0 &&
+         object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.all(t,
+           has(t.matchExpressions) && t.matchExpressions.exists(e,
+             e.key == 'kubernetes.io/arch' && e.operator == 'In' && has(e.values) &&
+             e.values.size() > 0 && e.values.all(a, a in ['amd64', 'arm64']))))
+      message: Capture pod requires designated Linux nodes, supported CPU architecture and the current verified generation.
+    - expression: >-
+        (request.operation == 'UPDATE' && object.spec == oldObject.spec) ||
+        has(object.spec.securityContext) && has(object.spec.securityContext.seccompProfile) &&
+        object.spec.securityContext.seccompProfile.type == 'Localhost' &&
+        has(object.spec.securityContext.seccompProfile.localhostProfile) &&
+        object.spec.securityContext.seccompProfile.localhostProfile == '{{ include "webshot.profile" . }}' &&
+        object.spec.containers.size() == 1 &&
+        object.spec.containers.all(c, c.image == '{{ .Values.images.captured }}' &&
+          (!has(c.securityContext) || !has(c.securityContext.seccompProfile) ||
+           (c.securityContext.seccompProfile.type == 'Localhost' &&
+            has(c.securityContext.seccompProfile.localhostProfile) &&
+            c.securityContext.seccompProfile.localhostProfile == '{{ include "webshot.profile" . }}'))) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.size() == 0) &&
+        (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.size() == 0)
+      message: Capture containers must use the reviewed image and immutable seccomp profile.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

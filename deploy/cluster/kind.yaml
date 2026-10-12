@@ -6,6 +6,8 @@ networking:
   podSubnet: 10.244.0.0/16
 nodes:
   - role: control-plane
+    labels:
+      webshot.io/capture-node: 'true'
     kubeadmConfigPatches:
       - |
         kind: KubeletConfiguration
@@ -16,9 +18,6 @@ nodes:
         imageGCLowThresholdPercent: 70
         imageMaximumGCAge: 24h
     extraMounts:
-      - hostPath: ./deploy/security
-        containerPath: /var/lib/kubelet/seccomp/webshot
-        readOnly: true
       # containerd supports this port namespace without Docker's volume separator.
       - hostPath: ./deploy/registry/certs.d/localhost_5001_
         containerPath: /etc/containerd/certs.d/localhost_5001_

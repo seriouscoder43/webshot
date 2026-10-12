@@ -3,4 +3,4 @@ kind: ConfigMap
 metadata: {name: webshot-verification-{{ include "webshot.generation" . }}, namespace: webshot}
 data:
   settings.json: |
-    {{ dict "image" .Values.images.captured "generation" (include "webshot.generation" .) "cpu" .Values.capture.cpu "memoryGiB" .Values.capture.memoryGiB "scratchMiB" .Values.capture.scratchMiB "blocked" .Values.verification.blocked | toJson }}
+    {{ dict "image" .Values.images.captured "generation" (include "webshot.generation" .) "cpu" .Values.capture.cpu "memoryGiB" .Values.capture.memoryGiB "scratchMiB" .Values.capture.scratchMiB "blocked" .Values.verification.blocked "seccompProfile" (include "webshot.profile" .) "prepareImage" (index .Values.images "prepare-node") | toJson }}

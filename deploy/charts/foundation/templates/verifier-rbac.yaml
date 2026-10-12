@@ -22,15 +22,15 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: webshot-
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: {name: isolation-verifier, namespace: webshot-capture}
+metadata: {name: isolation-verifier, namespace: webshot-probe}
 rules:
   - apiGroups: ['']
     resources: [pods]
-    verbs: [get, create, delete]
+    verbs: [get, list, create, delete, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {name: isolation-verifier, namespace: webshot-capture}
+metadata: {name: isolation-verifier, namespace: webshot-probe}
 subjects: [{kind: ServiceAccount, name: isolation-verifier, namespace: webshot}]
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: isolation-verifier}
 ---
@@ -38,6 +38,42 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: isolation-verifier, namespace: webshot}
 spec:
-  podSelector: {matchLabels: {program: verify}}
+  podSelector:
+    matchExpressions: [{key: program, operator: In, values: [verify, verification-gate]}]
   policyTypes: [Ingress, Egress]
   egress: [{}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: verification-gate, namespace: webshot}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: webshot-verification-gate}
+rules:
+  - apiGroups: ['']
+    resources: [nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: webshot-verification-gate}
+subjects: [{kind: ServiceAccount, name: verification-gate, namespace: webshot}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: webshot-verification-gate}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: profile-status, namespace: webshot-node-preparation}
+rules:
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: profile-status, namespace: webshot-node-preparation}
+subjects:
+  - {kind: ServiceAccount, name: isolation-verifier, namespace: webshot}
+  - {kind: ServiceAccount, name: verification-gate, namespace: webshot}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: profile-status}

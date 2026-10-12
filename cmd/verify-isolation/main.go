@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/seriouscoder43/webshot/internal/isolation"
@@ -16,11 +18,22 @@ func main() {
 		"/verification/settings.json",
 		"verification configuration",
 	)
+	mode := flag.String("mode", "controller", "controller or wait")
 	flag.Parse()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-
-	if err := isolation.Run(ctx, *path); err != nil {
+	var err error
+	switch *mode {
+	case "controller":
+		err = isolation.Run(ctx, *path)
+	case "wait":
+		bounded, stop := context.WithTimeout(ctx, 8*time.Minute)
+		defer stop()
+		err = isolation.Wait(bounded, *path)
+	default:
+		err = fmt.Errorf("unknown verification mode: %s", *mode)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

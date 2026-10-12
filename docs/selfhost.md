@@ -9,12 +9,36 @@ locally generated certificates or generated `build/prod` directory is required.
 Use `helmfile -e prod template` to review the manifests first.
 
 The cluster must provide Cilium enforcement including node traffic, Kubernetes
-ValidatingAdmissionPolicy support, resource quotas, and Linux amd64 capture nodes.
-Install `deploy/security/captured-amd64.json` at
-`/var/lib/kubelet/seccomp/webshot/captured-amd64.json` on those nodes, and configure
-kubelet `podPidsLimit` between 1 and 256. The trusted verifier checks all amd64
-nodes. Node provisioning belongs to your infrastructure; this repository does not
-install privileged agents to change arbitrary production nodes.
+ValidatingAdmissionPolicy support, resource quotas, and Linux amd64 or arm64 capture
+nodes. A single deployment can use both architectures. Configure kubelet
+`podPidsLimit` between 1 and 256 and label each permitted node:
+
+```sh
+kubectl --context YOUR_CONTEXT label node YOUR_NODE webshot.io/capture-node=true
+```
+
+The foundation installs a trusted profile-preparation DaemonSet only on designated
+supported nodes. It writes `deploy/security/captured.json` under a filename containing
+its SHA-256 digest in `/var/lib/kubelet/seccomp/webshot`. The host mount is limited
+to that directory. The installer runs as root with dropped capabilities, without
+privileged mode or a Kubernetes token; it receives no credentials. Its separate
+namespace permits this host mount. Nodes must permit these writes at the standard
+kubelet location. A differing existing file or symlink fails installation rather
+than being overwritten. Older profiles remain installed during upgrades.
+
+Production images must cover both platforms through immutable OCI index references,
+including the new `prepare-node` image. CI exports tested native image bundles for
+each architecture. To publish matching bundles built from the same source revision:
+
+```sh
+deploy/publish-images.sh ./images-amd64 ./images-arm64 registry.example/webshot ./images.yaml
+```
+
+This requires Skopeo, Crane, jq and sha256sum with registry authentication already
+configured. It validates both native image sets, publishes six production images,
+checks each resulting index and replaces the output values only after all succeed.
+Copy the resulting `images` mapping into `instance.yaml`. Building from source uses
+Nix; deploying published images still requires only Helm and Helmfile.
 
 Set `certManager.install` explicitly: true installs the pinned chart; false uses
 your existing cert-manager installation. There is no autodetection or resource
@@ -53,13 +77,23 @@ The dev nginx fixture certificates are test infrastructure; restart its deployme
 after manually renewing those fixture leaves to make nginx reload them.
 
 The verifier has a dedicated privileged **trusted coordinator** account with
-node read/patch and node-proxy read permissions, plus capture probe Pod creation.
+node read/patch and node-proxy read permissions, plus isolated probe Pod creation.
 Kubernetes node-proxy access is powerful; restrict who can edit/run that image and
-Job. Neither daemon accounts nor probe/browser Pods receive these privileges.
+controller. Neither daemon accounts nor probe/browser Pods receive these privileges.
 Probe Pods have no service-account token and use the same security/resource
-constraints as captured. Rerun daemon sync after node or policy changes;
-new nodes have no eligibility until verified. Node/kernel administrators remain
-inside the trusted computing base.
+constraints as captured. Probes have a separate one-Pod quota in `webshot-probe`,
+so verification can run when capture capacity is full. Their termination finalizer
+preserves unresolved probes across coordinator restarts and node loss.
+
+The verifier observes nodes every 15 seconds. A new designated node becomes eligible
+automatically after profile installation and successful isolation, PID, network and
+termination checks. Reboots, readiness loss, installer failure and ten-minute
+verification expiry revoke eligibility until checks pass again. Coordinator startup
+and a new security generation require the whole designated pool to pass first.
+A separate read-only gate Job makes deployment wait for verification. Inspect
+`isolation-verifier` logs and preparation Pod readiness when a node remains ineligible.
+Node/kernel administrators remain inside the trusted computing base; policy or
+kubelet changes still require reviewed maintenance and deployment as described below.
 
 Production uses external PostgreSQL and S3. Configure `route` for an operator-owned
 Gateway API controller, HTTPS listener, redirects, client-IP trust and rate limits.

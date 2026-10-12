@@ -1,4 +1,4 @@
-# Copy to instance.yaml. Fill all digests from your published image set.
+# Copy to instance.yaml. Use immutable OCI indexes covering linux/amd64 and linux/arm64.
 kubeContext: REPLACE_PRODUCTION_CONTEXT
 certManager:
   install: false # Explicitly use a cert-manager installation you already manage.
@@ -7,6 +7,7 @@ images:
   captured: registry.example/captured@sha256:REPLACE
   egressd: registry.example/egressd@sha256:REPLACE
   migrate: registry.example/migrate@sha256:REPLACE
+  prepare-node: registry.example/prepare-node@sha256:REPLACE
   verify-isolation: registry.example/verify-isolation@sha256:REPLACE
 verification:
   blocked:

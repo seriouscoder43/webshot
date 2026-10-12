@@ -19,7 +19,7 @@ a read-only root, bounded scratch memory, CPU/RAM limits and a mandatory custom
 seccomp profile. The profile prohibits creating or joining namespaces and blocks
 ptrace, BPF, perf, keyrings, mount operations, io_uring and other privileged APIs.
 `clone3` returns ENOSYS; normal process creation uses filtered clone. Current
-capture support is Linux amd64 only. Browser startup reads `/proc/net/if_inet6`
+capture support is Linux amd64 and arm64, including mixed node pools. Browser startup reads `/proc/net/if_inet6`
 and waits for tentative pod addresses to finish initialization within the existing
 startup deadline, preventing startup network changes from aborting resource loads.
 Kubernetes owns cgroups and process-tree
@@ -59,10 +59,19 @@ state. An unresolved termination remains visible and continues consuming capacit
 
 Helmfile orders foundation, initialization and daemon releases. Shared Helm
 values are the source of capture settings, namespace budgets and probe limits.
-The isolated verification Job has its own trusted coordinator account; worker
-probes have no credentials. A security/image generation binds both node eligibility
+The continuous verifier has its own trusted coordinator account; worker probes
+have no credentials and a separate one-Pod namespace budget. A read-only Job gates
+deployment on verification. A security/image generation binds both node eligibility
 and the admission rule, preventing older verification from authorizing a changed
 stack. The foundation publishes this rule before initialization and daemon rollout.
+
+Only nodes labelled `webshot.io/capture-node=true` are candidates. A separate
+trusted DaemonSet installs the shared amd64/arm64 seccomp profile atomically under
+its content hash, with root access restricted to the Webshot seccomp directory and
+no Kubernetes token. Installation readiness never grants eligibility. The verifier
+checks each node before admission, revokes eligibility on reboot or readiness loss,
+and renews checks every ten minutes. Unconfirmed probes retain their finalizer and
+quota reservation across verifier restarts.
 
 cert-manager manages internal TLS. The controller resolves Service DNS and places
 public trust snapshots in an immutable per-attempt Secret. The worker dials literal

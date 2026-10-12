@@ -3,7 +3,7 @@
 Enter `devenv shell` once, then use ordinary commands. Do not repeatedly evaluate
 devenv while editing. Nix pins Go, Chromium, assets and OCI images. Helm and
 Helmfile deploy Kubernetes resources; production deployment does not need Nix.
-Linux amd64 and the rootful Docker daemon at `/run/docker.sock` are required for
+Linux amd64 or arm64 and the rootful Docker daemon at `/run/docker.sock` are required for
 the kind development cluster.
 
 `devenv tasks run proj:devUp` builds images, prepares kind, then runs
@@ -31,12 +31,22 @@ Helmfile orders these releases:
 
 Each release waits for readiness and Jobs. An error stops the apply. Initialization
 Jobs are named by their inputs and remain completed across repeated applies.
-Verification runs on every daemon revision. The admission policy and worker
+The persistent verifier observes designated capture nodes every 15 seconds, and a
+read-only gate Job waits on every daemon revision. The admission policy and worker
 node selector require the current security/image generation, so a failed upgrade
-cannot authorize captures with old verification labels. The verifier removes
-eligibility before probing, then grants it only after all candidate nodes pass.
-It tests the actual seccomp restrictions, PID bound, network denials, and forced
-termination of a SIGTERM-ignoring process tree.
+cannot authorize captures with old verification labels. On startup the verifier
+removes eligibility before probing, then grants it only after all designated nodes
+pass. Newly added nodes are prepared and verified automatically. Checks expire
+after ten minutes and repeat after a reboot, readiness loss or installer failure.
+Probes use a separate namespace and one-Pod quota, preserving capture capacity.
+They test seccomp restrictions, compatibility ABI rejection, PID bounds, network
+denials and forced termination of a SIGTERM-ignoring process tree.
+
+The kind node is labelled `webshot.io/capture-node=true`. The profile installer
+writes the content-hashed shared profile directly into the node's kubelet seccomp
+directory. Existing development clusters with the former read-only profile mount
+must be deliberately recreated; preserve any needed data first. No task deletes
+an existing cluster to make this migration pass.
 
 Configuration lives in `deploy/values/common.yaml`, `dev.yaml` and `prod.yaml`.
 Capture limits and policy are defined once and used for daemon settings, quotas
@@ -87,7 +97,8 @@ CGO_ENABLED=1 go test -count=1 -race -tags integration,browserintegration ./... 
 Browser-tagged runs require `proj:devUp` to have succeeded. Tests do not build
 images, create clusters or redeploy releases. The browser suite accepts
 `-browser-context`, `-browser-url`, `-browser-admin` and `-browser-config` through
-Go's `-args`; empty context/config flags explicitly select the declared context
+Go's `-args`; `-browser-kubeconfig` selects an explicit kubeconfig for an isolated
+test cluster. Empty context/config flags explicitly select the declared context
 and generated configuration. URL flags select loopback HTTP ports. Object access
 retains the declared S3 port 8333. PostgreSQL tests own their host database process.
 `proj:devTest` and `proj:devTestFailFast` invoke Go directly; `proj:ci` first
@@ -99,6 +110,12 @@ realize its derivation with `nix-store --realise --add-root`; they do not nest a
 second devenv evaluation. `build/images/result` roots the latest successful
 bundle, and `build/images/paths.json` links to its archive mapping. A failed build
 leaves the previous bundle rooted. There are no free-space checks.
+
+Builds produce native images for the host architecture, including a static
+compatibility-ABI test executable in the capture image. CI runs the complete native
+stack on amd64 and arm64 and exports production archives for each target. Mixed
+production clusters use OCI indexes assembled by `deploy/publish-images.sh` from
+matching native bundles; see the production guide for its arguments.
 
 `deploy/registry/compose.yaml` declares the pinned local registry, persistent
 volume and kind network. The registry's `certs.d/localhost_5001_` directory is

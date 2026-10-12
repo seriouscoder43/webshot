@@ -47,7 +47,7 @@
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"];
     };
     vendorHash = "sha256-Z6XtztyhqfXmvgmqnWxIu62Yv3kQ0RakWlnT2G8vraI=";
-    subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/replayprobe" "cmd/verify-isolation"];
+    subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/replayprobe" "cmd/verify-isolation" "cmd/prepare-node"];
     env.CGO_ENABLED = "0";
     tags = ["netgo" "osusergo"];
     ldflags = ["-s" "-w"];
@@ -64,11 +64,27 @@
       ln -s ${assets} $out/share/webshot/assets
     '';
     meta = {
-      platforms = lib.platforms.linux;
+      platforms = ["x86_64-linux" "aarch64-linux"];
       mainProgram = "webshotd";
     };
   };
   images = let
+    compatPackages =
+      if pkgs.stdenv.hostPlatform.isx86_64
+      then pkgs.pkgsCross.gnu32
+      else pkgs.pkgsCross.armv7l-hf-multiplatform;
+    compatProbe = compatPackages.buildGo127Module {
+      pname = "capture-abi-probe";
+      version = "0.1.0";
+      src = ./cmd/capture-abi-probe;
+      vendorHash = null;
+      env.CGO_ENABLED = "0";
+    };
+    x32Probe = pkgs.runCommand "capture-x32-probe" {nativeBuildInputs = [pkgs.binutils];} ''
+      mkdir -p $out/bin
+      as ${./deploy/security/probe-x32-amd64.S} -o probe.o
+      ld -o $out/bin/capture-x32-probe probe.o
+    '';
     binary = name:
       pkgs.runCommand "${name}-root" {} ''
         mkdir -p $out/bin
@@ -124,9 +140,10 @@
       exec ${pkgs.postgresql_18}/bin/postgres -D /data/pg -h 0.0.0.0 -k /tmp
     '';
   in {
+    prepareImage = image "prepare-node" [];
     verifyImage = image "verify-isolation" [];
     webshotdImage = image "webshotd" [imageAssets];
-    capturedImage = image "captured" [chromium fonts];
+    capturedImage = image "captured" ([chromium fonts compatProbe] ++ lib.optionals pkgs.stdenv.hostPlatform.isx86_64 [x32Probe]);
     replayprobeImage = image "replayprobe" [chromium fonts];
     egressdImage = image "egressd" [];
     postgresImage = infra "postgres" [pkgs.postgresql_18] [postgresStart];
@@ -139,6 +156,7 @@
     captured = images.capturedImage;
     egressd = images.egressdImage;
     "verify-isolation" = images.verifyImage;
+    "prepare-node" = images.prepareImage;
     replayprobe = images.replayprobeImage;
     postgres = images.postgresImage;
     seaweedfs = images.seaweedfsImage;
@@ -324,6 +342,7 @@ in {
       docker
       docker-compose
       skopeo
+      crane
       yq-go
       curl
       util-linux
