@@ -31,11 +31,11 @@ including the new `prepare-node` image. CI exports tested native image bundles f
 each architecture. To publish matching bundles built from the same source revision:
 
 ```sh
-deploy/publish-images.sh ./images-amd64 ./images-arm64 registry.example/webshot ./images.yaml
+go run ./cmd/proj publish-images ./images-amd64 ./images-arm64 registry.example/webshot ./images.yaml
 ```
 
-This requires Skopeo, Crane, jq and sha256sum with registry authentication already
-configured. It validates both native image sets, publishes six production images,
+Run this from the repository with Go 1.27, Skopeo and Crane, with registry
+authentication already configured. It validates both native image sets, publishes six production images,
 checks each resulting index and replaces the output values only after all succeed.
 Copy the resulting `images` mapping into `instance.yaml`. Building from source uses
 Nix; deploying published images still requires only Helm and Helmfile.

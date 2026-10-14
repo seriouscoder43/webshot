@@ -1,29 +1,67 @@
 # Development and verification
 
+The devenv shell keeps Go downloads (including downloaded toolchains), installed
+commands, build/test caches, temporary files and `go env -w` settings under
+`build/.go/`. It adds `build/.go/bin` to PATH. Repo-local XDG cache/config directories
+under `build/cache/` and `build/config/` also keep gopls caches and Go telemetry
+under `build/`; other tools in the shell use those XDG directories too. Temporary
+files from Go subprocesses and tests use `build/.go/tmp/`. These paths are absolute,
+so commands run from nested directories use the same locations. The `.go` directory
+is hidden so `go test ./...` and `go vet ./...` exclude downloaded dependency source
+and temporary packages. Existing caches outside the repo are not moved or reused.
+Nix-managed Go and other pinned packages remain in the Nix store. Enter a fresh
+shell to pick up these settings.
+
 Enter `devenv shell` once, then use ordinary commands. Do not repeatedly evaluate
 devenv while editing. Nix pins Go, Chromium, assets and OCI images. Helm and
 Helmfile deploy Kubernetes resources; production deployment does not need Nix.
-Linux amd64 or arm64 and the rootful Docker daemon at `/run/docker.sock` are required for
-the kind development cluster.
+The longer workflows live in `cmd/proj/`, invoked with `go run ./cmd/proj` by
+devenv tasks. Nix retains task dependencies and short build steps. The Go utility
+owns VM lifecycle, SSH, kubeconfig, forwarding, cluster preparation, publication,
+image cleanup and test orchestration. It invokes the pinned tools directly.
+Linux amd64 or arm64 and read/write access to `/dev/kvm` are required for local
+development. Run devenv as your ordinary user. A Nix-built QEMU guest runs
+rootful Docker and kind; local tasks never connect to the host Docker daemon.
+The guest has its own Nix store image and no shared host directories. Dedicated
+SSH keys stay under `build/dev/vm/`; host keys are pinned before first connection,
+and neither an SSH agent nor your home directory is forwarded.
 
-`devenv tasks run proj:devUp` builds images, prepares kind, then runs
-`helmfile -e dev sync`. Task dependencies declare the build, kind, Compose,
-publication and rollout order. `deploy/values/dev.yaml` declares the explicit
-context. The registry-enabled cluster is `webshot-registry`; existing clusters
-and their data are left intact. Startup creates the selected cluster when absent,
-starts its stopped node containers, and waits up to two minutes for its API.
+`devenv tasks run proj:devUp` builds images and the guest, starts the VM, prepares
+kind inside it, then runs `helmfile -e dev sync`. Task dependencies declare the
+build, kind, Compose, publication and rollout order. `deploy/values/dev.yaml`
+declares the explicit
+`webshot-dev` context. The registry-enabled guest cluster is `webshot-registry`;
+existing host clusters and their data are left intact. Startup creates the
+selected cluster when absent, starts its stopped node containers, and waits up
+to two minutes for its API.
+After a guest reboot, existing Cilium and cert-manager webhook Pods must also
+be ready before Helm proceeds.
 Cluster startup runs on every `devUp`; an existing container alone does not prove
 the cluster is ready. Delete an older cluster explicitly when you no
 longer need its data.
 
-Development commands clear inherited `DOCKER_HOST` and `DOCKER_CONTEXT` overrides
-and use the ordinary default Docker context. That context must refer to the
-rootful daemon. No Docker context is changed, and no socket proxy is installed.
-`proj:devDocker` rejects a different active context or a rootless daemon.
+Docker and kind commands run over SSH inside the guest with inherited
+`DOCKER_HOST` and `DOCKER_CONTEXT` overrides cleared. No host Docker context is
+changed. SSH tunnels expose the guest API on `127.0.0.1:16443` and registry on
+`127.0.0.1:5001`; the guest SSH port is `127.0.0.1:22022`. The VM's context is
+added to `~/.kube/config`, preserving other contexts and the selected context.
+Unset an inherited `KUBECONFIG` before starting dev.
+
+`deploy/cluster/vm.json` declares the ports, four guest cores, 4 GiB RAM and a
+64 GiB virtual disk. The disk persists under `build/dev/vm/`. `proj:devVMStop`
+stops forwards and shuts down the guest while preserving data. `proj:devVMDelete`
+also deletes its disk and dedicated keys. A changed VM definition requires an
+explicit stop before the next start; it never deletes the disk automatically.
+There is no software-emulation or host-Docker fallback.
+
+Hosted CI uses the separate `proj:ciUp` stack and Helmfile `ci` environment.
+Its Docker/kind commands use the disposable runner's rootful daemon and require
+the ordinary default Docker context. The amd64/arm64 jobs do not require KVM.
+Their browser fixtures receive the declared CI context explicitly.
 
 Helmfile orders these releases:
 
-1. Cilium (dev only), then cert-manager when `certManager.install` is true.
+1. Cilium (dev and hosted CI), then cert-manager when `certManager.install` is true.
 2. Foundation: namespaces, policies, admission, RBAC, Services, configuration,
    Certificates, and dev PostgreSQL, SeaweedFS and nginx fixtures.
 3. Initialization: bounded database creation/migration and dev bucket/CORS Jobs.
@@ -59,6 +97,8 @@ Existing task names remain:
 
 - `proj:devBuild` / `proj:prodBuild`: build and root OCI archives with Nix.
 - `proj:devUp` / `proj:prodUp`: apply the selected stack.
+- `proj:devVMBuild` / `proj:devVM`: build and start the local guest.
+- `proj:devVMStop` / `proj:devVMDelete`: stop the guest or delete its data.
 - `proj:devDown`: delete the local cluster, including its development volumes.
 - `proj:devStatus` / `proj:prodStatus`, and corresponding `Logs`: inspect releases.
 - `proj:devDbMigrate` / `proj:prodDbMigrate`: sync initialization and prerequisites.
@@ -71,15 +111,18 @@ can also be rendered offline using Helm with common, dev/prod and image values.
 `go test ./deploy` checks both environments and rejects invalid configuration
 without contacting a cluster. Helm must be on PATH.
 
-Open the service with loopback port-forwards in separate terminals:
+`proj:devUp` starts managed port-forwards bound to `127.0.0.1`:
+public port `18080`, admin port `18081` and archive port `8333`.
+Visit `http://127.0.0.1:18080`. Replay fetches archives through port `8333`.
+The forwards reconnect after Pod rollouts, and repeated starts reuse the running
+forwards. Startup fails if any host port is occupied. `proj:devDown` stops them
+before deleting the cluster. Use `proj:devForward` to start them after a direct
+Helmfile sync and `proj:devForwardStop` to stop them without deleting the cluster.
+Forward logs live in `build/dev/webshotd-forward/`.
 
-```sh
-kubectl --context kind-webshot-registry -n webshot port-forward service/webshotd 8080:8080 8081:8081
-kubectl --context kind-webshot-registry -n webshot port-forward service/seaweedfs 8333:8333
-```
-
-Visit `http://127.0.0.1:8080`. Stop these forwards before browser tests: Go test
-fixtures own the public, admin and S3 forwards and reject occupied ports.
+The `proj:devTest` tasks stop these forwards and restore them when tests finish.
+For direct Go browser tests, run `proj:devForwardStop` first. Fixtures own public port
+`8080`, admin port `8081` and S3 port `8333`, and reject occupied ports.
 The fixtures generate temporary host configuration and credentials, and clean up
 on test failure. The replay test uses the chart's declared Pod with a unique name
 and per-test arguments; it preserves the declared isolation controls.
@@ -102,19 +145,21 @@ test cluster. Empty context/config flags explicitly select the declared context
 and generated configuration. URL flags select loopback HTTP ports. Object access
 retains the declared S3 port 8333. PostgreSQL tests own their host database process.
 `proj:devTest` and `proj:devTestFailFast` invoke Go directly; `proj:ci` first
-prepares the stack through task dependencies, then invokes Go.
+prepares its hosted stack through task dependencies, then invokes Go.
 
 OCI definitions and native `outputs.images` live in `devenv.nix`.
-`outputs.imageBundle` groups the archives and their source metadata. Build tasks
-realize its derivation with `nix-store --realise --add-root`; they do not nest a
-second devenv evaluation. `build/images/result` roots the latest successful
+`outputs.imageBundle` groups the archives and their source metadata. Image and VM
+build tasks invoke `nix-build deploy/build.nix`, using the inputs pinned by
+`devenv.lock`. These outputs are evaluated only when their build tasks run;
+entering a shell or running vet does not evaluate their derivations. Build tasks
+do not nest another devenv session. `build/images/result` roots the latest successful
 bundle, and `build/images/paths.json` links to its archive mapping. A failed build
 leaves the previous bundle rooted. There are no free-space checks.
 
 Builds produce native images for the host architecture, including a static
 compatibility-ABI test executable in the capture image. CI runs the complete native
 stack on amd64 and arm64 and exports production archives for each target. Mixed
-production clusters use OCI indexes assembled by `deploy/publish-images.sh` from
+production clusters use OCI indexes assembled by `go run ./cmd/proj publish-images` from
 matching native bundles; see the production guide for its arguments.
 
 `deploy/registry/compose.yaml` declares the pinned local registry, persistent

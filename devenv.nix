@@ -32,7 +32,7 @@
     cp ${inputs.htmxClientSideTemplatesSrc}/dist/client-side-templates.min.js $out/web_ui/vendor/
     cp ${inputs.htmxResponseTargetsSrc}/dist/response-targets.min.js $out/web_ui/vendor/
     cp ${inputs.nunjucksSrc}/browser/nunjucks.min.js $out/web_ui/vendor/
-    cp ${inputs.replaywebpageSrc}/{index.html,ui.js,sw.js} $out/web_ui/vendor/replaywebpage/
+    cp ${inputs.replaywebpageSrc}/{ui.js,sw.js} $out/web_ui/vendor/replaywebpage/
     cp ${inputs.rapidocSrc}/dist/rapidoc-min.js $out/rapidoc/
   '';
   webshot = pkgs.buildGo127Module {
@@ -54,12 +54,7 @@
     passthru = {inherit pgmigrate;};
     nativeBuildInputs = [pkgs.binutils];
     postInstall = ''
-      for bin in $out/bin/*; do
-        if readelf -l "$bin" | grep -q INTERP || readelf -d "$bin" | grep -q NEEDED; then
-          echo "dynamic dependency in $bin" >&2
-          exit 1
-        fi
-      done
+      go run ./cmd/proj static-binaries "$out/bin"
       mkdir -p $out/share/webshot
       ln -s ${assets} $out/share/webshot/assets
     '';
@@ -188,70 +183,21 @@
   );
   task = exec: {
     cwd = config.devenv.root;
-    exec = "set -euo pipefail\n" + exec;
+    inherit exec;
   };
-  dockerCommand = "env -u DOCKER_HOST -u DOCKER_CONTEXT docker --context default";
-  compose = dockerCommand + " compose -f deploy/registry/compose.yaml";
-  kindCommand = "env -u DOCKER_HOST -u DOCKER_CONTEXT kind";
-  skopeoCommand = "skopeo --registries-conf deploy/registry/registries.conf --policy ${pkgs.skopeo}/etc/containers/default-policy.json";
-  context = "$(yq -r .kubeContext deploy/values/dev.yaml)";
-  cluster = "$(yq -r .name deploy/cluster/kind.yaml)";
-  node = "$(yq -r .name deploy/cluster/kind.yaml)-control-plane";
-  kubectlCommand = "kubectl --context \"" + context + "\"";
-  buildTask = task ''
-    mkdir -p build/images build/dev
-    exec 9>build/dev/registry.lock
-    flock 9
-    nix-store --realise ${builtins.unsafeDiscardOutputDependency imageBundle.drvPath} --add-root build/images/result --indirect
-    ln -sfn result/paths.json build/images/paths.json
-  '';
-  publishTasks = lib.mapAttrs' (name: image:
-    lib.nameValuePair "proj:devPublish-${name}" ((task ''
-        mkdir -p build/dev/published
-        exec 9>build/dev/registry.lock
-        flock 9
-        archive=$(jq -er '."${name}".archive' build/images/result/sources.json)
-        tag=$(jq -er '."${name}".tag' build/images/result/sources.json)
-        reference="localhost:5001/webshot/${name}:$tag"
-        publication="build/dev/published/${name}-$tag.digest"
-        status=$(curl -sS -H 'Accept: application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json' -o /dev/null -w '%{http_code}' "http://localhost:5001/v2/webshot/${name}/manifests/$tag")
-        if [[ $status == 200 && -f $publication ]]; then
-          ${skopeoCommand} inspect --no-tags --tls-verify=false --format '{{.Digest}}' "docker://$reference" > build/dev/published/${name}.pending
-        elif [[ $status == 200 || $status == 404 ]]; then
-          ${skopeoCommand} copy --dest-tls-verify=false --dest-precompute-digests --digestfile build/dev/published/${name}.pending \
-            "docker-archive:$archive" "docker://$reference"
-        else
-          echo "Registry returned HTTP $status for $reference" >&2
-          exit 1
-        fi
-        jq -en --rawfile digest build/dev/published/${name}.pending '$digest | rtrimstr("\n") | test("^sha256:[a-f0-9]{64}$")' >/dev/null
-        if [[ -f $publication && $(cat "$publication") != $(cat build/dev/published/${name}.pending) ]]; then
-          echo "Immutable publication changed: $reference" >&2
-          exit 1
-        fi
-        cp build/dev/published/${name}.pending "$publication.pending"
-        mv "$publication.pending" "$publication"
-        mv build/dev/published/${name}.pending build/dev/published/${name}.digest
-      '')
-      // {
-        after = ["proj:devBuild" "proj:devRegistry"];
-        wantedBy = [];
-      }))
-  namedImages;
-  digestKey = name: lib.replaceStrings ["-"] ["_"] name;
-  digestArgs = lib.concatMapStringsSep " " (name: "--rawfile ${digestKey name} build/dev/published/${name}.digest") (builtins.attrNames namedImages);
-  imageValues =
-    "{images: {"
-    + lib.concatMapStringsSep ", " (
-      name:
-        builtins.toJSON name
-        + ": ("
-        + builtins.toJSON "localhost:5001/webshot/${name}@"
-        + " + ($"
-        + digestKey name
-        + " | rtrimstr(\"\\n\")))"
-    ) (builtins.attrNames namedImages)
-    + "}}";
+  proj = "go run ./cmd/proj";
+  devVM = (pkgs.nixos [./deploy/cluster/vm.nix]).vm;
+  compose = "${proj} vm exec docker --context default compose -f deploy/registry/compose.yaml";
+  policyArg = "--policy ${pkgs.skopeo}/etc/containers/default-policy.json";
+  buildTask = task "${proj} build";
+  publishTasks = mode:
+    lib.mapAttrs' (name: image:
+      lib.nameValuePair "proj:${mode}Publish-${name}" ((task "${proj} publish --image ${name} ${policyArg}")
+        // {
+          after = ["proj:${mode}Build" "proj:${mode}Registry"];
+          wantedBy = [];
+        }))
+    namedImages;
   modeTasks = mode: {
     "proj:${mode}Build" = buildTask;
     "proj:${mode}Status" =
@@ -261,75 +207,49 @@
         wantedBy = [];
       };
     "proj:${mode}Logs" =
-      (task ''
-        context=$(helmfile -e ${mode} build | yq -r .kubeContext)
-        kubectl --context "$context" -n webshot logs -l program=webshotd --tail=100
-        kubectl --context "$context" -n webshot logs -l program=egressd --tail=100
-      '')
+      (task "${proj} logs --mode ${mode}")
       // {
         showOutput = true;
         wantedBy = [];
       };
     "proj:${mode}DbMigrate" = (task "helmfile -e ${mode} -l name=initialization sync --include-needs") // {wantedBy = [];};
   };
-  cleanTask = apply:
-    task ''
-      mkdir -p build/dev/cleanup
-      exec 9>build/dev/registry.lock
-      flock 9
-      ${kubectlCommand} get pods -A -o json > build/dev/cleanup/pods.json
-      ${dockerCommand} exec "${node}" crictl ps -a -o json > build/dev/cleanup/containers.json
-      ${dockerCommand} exec "${node}" crictl images -o json > build/dev/cleanup/node-images.json
-      jq -s '.[2].containers as $containers | [.[0].images[],
-        (.[1].items[].spec | (.containers[], .initContainers[]?, .ephemeralContainers[]?).image),
-        $containers[].imageRef,
-        (.[3].images[] | select(. as $image | any($containers[];
-          .imageRef == $image.id or (.imageRef as $ref | ($image.repoDigests + $image.repoTags) | index($ref)))) |
-          (.repoTags[], .repoDigests[]))] | unique' \
-        build/dev/images.yaml build/dev/cleanup/pods.json build/dev/cleanup/containers.json \
-        build/dev/cleanup/node-images.json > build/dev/cleanup/protected.json
-      : > build/dev/cleanup/registry.jsonl
-      ${lib.concatMapStringsSep "\n" (name: ''
-        tags=$(curl -fsS http://localhost:5001/v2/webshot/${name}/tags/list | jq -er '.tags[]')
-        while IFS= read -r tag; do
-          digest=$(${skopeoCommand} inspect --no-tags --tls-verify=false --format '{{.Digest}}' "docker://localhost:5001/webshot/${name}:$tag")
-          jq -cn --arg ref "localhost:5001/webshot/${name}@$digest" --arg tag "$tag" '{ref:$ref, tag:$tag}' >> build/dev/cleanup/registry.jsonl
-        done <<< "$tags"
-      '') (builtins.attrNames namedImages)}
-      # Retain every digest with a current build tag, even if it also has older tags.
-      jq -s --slurpfile sources build/images/result/sources.json \
-        '.[0] + [.[1][] | select(.tag as $tag | [$sources[0][].tag] | index($tag)) | .ref] | unique' \
-        build/dev/cleanup/protected.json <(jq -s . build/dev/cleanup/registry.jsonl) > build/dev/cleanup/node-protected.json
-      jq -s --slurpfile protected build/dev/cleanup/node-protected.json \
-        'map(select(.ref as $ref | ($protected[0] | index($ref)) == null)) | unique_by(.ref)' \
-        build/dev/cleanup/registry.jsonl > build/dev/cleanup/obsolete.json
-      jq -r '.[].ref' build/dev/cleanup/obsolete.json
-      jq -r --slurpfile protected build/dev/cleanup/node-protected.json --slurpfile containers build/dev/cleanup/containers.json \
-        '.images[] | select(([.repoTags[], .repoDigests[]] | length > 0) and
-          all(.repoTags[], .repoDigests[]; startswith("localhost:5001/webshot/"))) |
-          select(.id as $id | all($containers[0].containers[]; .imageRef != $id)) |
-          select(all(.repoTags[], .repoDigests[]; . as $ref | ($protected[0] | index($ref)) == null)) | .id' \
-        build/dev/cleanup/node-images.json > build/dev/cleanup/node-obsolete.txt
-      cat build/dev/cleanup/node-obsolete.txt
-      ${
-        if apply
-        then ''
-          jq -r '.[].ref | "docker://" + .' build/dev/cleanup/obsolete.json | xargs -r -n 1 ${skopeoCommand} delete --tls-verify=false
-          xargs -r -n 1 ${dockerCommand} exec "${node}" crictl rmi < build/dev/cleanup/node-obsolete.txt
-          trap '${compose} up -d registry' EXIT
-          ${compose} stop registry
-          ${compose} run --rm gc
-          ${compose} up -d registry
-          trap - EXIT
-        ''
-        else ''
-          echo 'Preview only. Run proj:devCleanApply to remove the listed images.'
-        ''
-      }
-    '';
+  stackTasks = mode: {
+    "proj:${mode}Cluster" =
+      (task "${proj} cluster --mode ${mode}")
+      // {
+        after = [
+          "proj:${
+            if mode == "dev"
+            then "devVM"
+            else "ciDocker"
+          }"
+        ];
+        wantedBy = [];
+      };
+    "proj:${mode}Registry" =
+      (task "${proj} registry --mode ${mode}")
+      // {
+        after = ["proj:${mode}Cluster"];
+        wantedBy = [];
+      };
+    "proj:${mode}Publish" =
+      (task "${proj} image-values")
+      // {
+        after = builtins.attrNames (publishTasks mode);
+        wantedBy = [];
+      };
+    "proj:${mode}Up" =
+      (task "${proj} up --mode ${mode}")
+      // {
+        after = ["proj:${mode}Publish"];
+        wantedBy = [];
+      };
+  };
+  cleanTask = apply: task "${proj} clean ${policyArg}${lib.optionalString apply " --apply"}";
 in {
   outputs = {
-    inherit webshot images imageBundle;
+    inherit webshot images imageBundle devVM;
     packaging = {inherit pgmigrate assets;};
   };
   packages = with pkgs;
@@ -357,92 +277,57 @@ in {
       kubernetes-helm
       helmfile
       openssl
+      openssh
+      socat
       jq
       bash
       coreutils
     ]
     ++ [pgmigrate];
-  env.CGO_ENABLED = "0";
+  env = {
+    CGO_ENABLED = "0";
+    GOPATH = "${config.devenv.root}/build/.go";
+    GOBIN = "${config.devenv.root}/build/.go/bin";
+    GOMODCACHE = "${config.devenv.root}/build/.go/pkg/mod";
+    GOCACHE = "${config.devenv.root}/build/.go/cache";
+    GOTMPDIR = "${config.devenv.root}/build/.go/tmp";
+    GOENV = "${config.devenv.root}/build/.go/env";
+    # Go telemetry and gopls use the XDG directories, independently of GOPATH.
+    XDG_CACHE_HOME = "${config.devenv.root}/build/cache";
+    XDG_CONFIG_HOME = "${config.devenv.root}/build/config";
+  };
+  enterShell = ''
+    mkdir -p "$GOPATH" "$GOBIN" "$GOMODCACHE" "$GOCACHE" "$GOTMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
+    # Nix clears TMPDIR on shell entry; set it after that cleanup.
+    export TMPDIR="$GOTMPDIR"
+    export PATH="$GOBIN:$PATH"
+  '';
   tasks =
     modeTasks "dev"
+    // modeTasks "ci"
     // modeTasks "prod"
-    // publishTasks
+    // publishTasks "dev"
+    // publishTasks "ci"
+    // stackTasks "dev"
+    // stackTasks "ci"
     // {
-      "proj:devDocker" =
-        (task ''
-          test "$(env -u DOCKER_HOST -u DOCKER_CONTEXT docker context show)" = default
-          ${dockerCommand} info --format '{{json .SecurityOptions}}' | jq -e 'all(.[]; . != "name=rootless")' >/dev/null
-        '')
-        // {wantedBy = [];};
-      "proj:devCluster" =
-        (task ''
-          cluster="${cluster}"
-          clusters=$(${kindCommand} get clusters)
-          if ! rg -qx -- "$cluster" <<< "$clusters"; then
-            ${kindCommand} create cluster --config deploy/cluster/kind.yaml
-          fi
-
-          nodes=$(${kindCommand} get nodes --name "$cluster")
-          if [[ -z $nodes ]]; then
-            echo "No nodes found for kind cluster $cluster" >&2
-            exit 1
-          fi
-
-          while IFS= read -r node; do
-            state=$(${dockerCommand} inspect --format '{{.State.Status}}' "$node")
-            case "$state" in
-              running) ;;
-              created|exited)
-                echo "Starting kind node $node ($state)"
-                ${dockerCommand} start "$node"
-                ;;
-              *)
-                echo "Cannot start kind node $node in state $state" >&2
-                exit 1
-                ;;
-            esac
-          done <<< "$nodes"
-
-          echo "Waiting for the API of kind cluster $cluster"
-          deadline=$((SECONDS + 120))
-          until ${kubectlCommand} --request-timeout=5s get --raw=/readyz; do
-            if ((SECONDS >= deadline)); then
-              echo "Kind cluster $cluster API did not become ready within 120 seconds" >&2
-              exit 1
-            fi
-            sleep 2
-          done
-        '')
+      "proj:ciDocker" = (task "${proj} ci-docker") // {wantedBy = [];};
+      "proj:devVMBuild" = (task "${proj} vm-build") // {wantedBy = [];};
+      "proj:devVM" =
+        (task "${proj} vm start build/dev/vm/result/bin/run-webshot-dev-vm")
         // {
-          after = ["proj:devDocker"];
+          after = ["proj:devVMBuild"];
           wantedBy = [];
         };
-      "proj:devRegistry" =
-        (task "${compose} up -d registry\ncurl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://localhost:5001/v2/")
-        // {
-          after = ["proj:devCluster"];
-          wantedBy = [];
-        };
-      "proj:devPublish" =
-        (task ''
-          jq -n ${digestArgs} ${lib.escapeShellArg imageValues} > build/dev/images.pending
-          mv build/dev/images.pending build/dev/images.yaml
-        '')
-        // {
-          after = builtins.attrNames publishTasks;
-          wantedBy = [];
-        };
-      "proj:devUp" =
-        (task "helmfile -e dev sync")
-        // {
-          after = ["proj:devPublish"];
-          wantedBy = [];
-        };
+      "proj:devVMStop" = (task "${proj} vm stop") // {wantedBy = [];};
+      "proj:devVMDelete" = (task "${proj} vm delete") // {wantedBy = [];};
       "proj:prodUp" = (task "helmfile -e prod sync") // {wantedBy = [];};
+      "proj:devForward" = (task "${proj} forward start") // {wantedBy = [];};
+      "proj:devForwardStop" = (task "${proj} forward stop") // {wantedBy = [];};
       "proj:devDown" =
-        (task "${kindCommand} delete cluster --name \"${cluster}\"")
+        (task "${proj} down")
         // {
-          after = ["proj:devDocker"];
+          after = ["proj:devVM"];
           wantedBy = [];
         };
       "proj:prodDown" = task "echo 'Production teardown requires an explicit drained maintenance operation.' >&2\nexit 1";
@@ -460,19 +345,15 @@ in {
           wantedBy = [];
           showOutput = true;
         };
-      "proj:check" = task ''
-        test -z "$(gofmt -l cmd internal integration deploy/deployment_test.go sql/embed.go)"
-        go vet ./...
-        CGO_ENABLED=1 go test -race ./...
-      '';
+      "proj:check" = task "${proj} check";
       "proj:vet" = (task "go vet ./...") // {wantedBy = [];};
       "proj:generate" = task "go generate ./internal/api";
-      "proj:devTest" = (task "CGO_ENABLED=1 go test -count=1 -race -tags integration,browserintegration ./... -timeout 15m") // {wantedBy = [];};
-      "proj:devTestFailFast" = (task "CGO_ENABLED=1 go test -count=1 -race -tags integration,browserintegration ./... -timeout 15m -failfast") // {wantedBy = [];};
+      "proj:devTest" = (task "${proj} test") // {wantedBy = [];};
+      "proj:devTestFailFast" = (task "${proj} test --fail-fast") // {wantedBy = [];};
       "proj:ci" =
-        (task "CGO_ENABLED=1 go test -count=1 -race -tags integration,browserintegration ./... -timeout 15m")
+        (task "${proj} test --mode ci")
         // {
-          after = ["proj:devUp" "proj:vet"];
+          after = ["proj:ciUp" "proj:vet"];
           wantedBy = [];
         };
     };

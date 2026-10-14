@@ -2,6 +2,8 @@ kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: webshot-registry
 networking:
+  apiServerAddress: 127.0.0.1
+  apiServerPort: 6443
   disableDefaultCNI: true
   podSubnet: 10.244.0.0/16
 nodes:

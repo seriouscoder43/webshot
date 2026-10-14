@@ -1,5 +1,5 @@
 dev: true
-kubeContext: kind-webshot-registry
+kubeContext: webshot-dev
 credentials:
   daemon: dev-daemon
   egress: dev-egress

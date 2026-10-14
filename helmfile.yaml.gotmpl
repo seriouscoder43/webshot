@@ -4,6 +4,12 @@ environments:
       - deploy/values/common.yaml
       - deploy/values/dev.yaml
       - build/dev/images.yaml
+  ci:
+    values:
+      - deploy/values/common.yaml
+      - deploy/values/dev.yaml
+      - deploy/values/ci.yaml
+      - build/dev/images.yaml
   prod:
     values:
       - deploy/values/common.yaml

@@ -1,0 +1,8 @@
+{
+  "sshPort": 22022,
+  "apiPort": 16443,
+  "registryPort": 5001,
+  "memoryMiB": 4096,
+  "cores": 4,
+  "diskMiB": 65536
+}
