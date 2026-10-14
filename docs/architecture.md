@@ -31,6 +31,14 @@ A session advisory lock serializes execution/recovery of each attempt. Gateway
 generation binding prevents a restarted gateway from adopting an old capability.
 Byte accounting is persisted before forwarding data and survives reconnects.
 
+Failed jobs expose bounded capture reasons, including timeouts, RAM, archive and
+traffic limits, browser failures and policy blocks. Worker diagnostics remain
+untrusted: public messages use approved reasons, HTTP status codes and known
+Chromium network errors, excluding arbitrary URLs, paths and page content. Raw
+diagnostics stay in logs. The gateway persists a traffic-limit result while
+revoking access; Kubernetes reports RAM exhaustion through `OOMKilled`. Reporting
+a failure never substitutes for the termination evidence needed to release capacity.
+
 A deadline, cancellation or result revokes access. Kubernetes kills the pod;
 no health check is treated as compromise detection. A pod finalizer retains
 termination evidence until the controller observes stopped containers with a

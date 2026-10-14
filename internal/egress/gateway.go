@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"uuid"
 
 	whatwg "github.com/nlnwa/whatwg-url/url"
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
@@ -116,8 +118,20 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 	}
 
 	if tag.RowsAffected() != 1 {
-		_ = g.DB.Revoke(ctx, a.id)
-		return errors.New("capture traffic budget exhausted")
+		if err := g.alive(ctx, a); err != nil {
+			return err
+		}
+
+		failure := &capture.Failure{Code: "network_limit"}
+		code, message := capture.PublicFailure(failure)
+		result, err := json.Marshal(capture.Result{ErrorCode: code, Error: message})
+		if err != nil {
+			return err
+		}
+
+		// Persist the reason and revoke access together, before closing the stream.
+		_, err = g.DB.Shared.Exec(ctx, sql.Query("submit_capture_result"), a.id, result)
+		return errors.Join(failure, err)
 	}
 
 	return nil

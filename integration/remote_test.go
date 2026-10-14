@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,6 +69,39 @@ func TestPersistedCaptureResultRecovery(t *testing.T) {
 	if err != nil || len(got.WACZ) == 0 {
 		t.Fatalf("recovered result: %v", err)
 	}
+
+	for _, tc := range []struct {
+		code, detail, message string
+	}{
+		{"timeout", "private endpoint", "capture timed out"},
+		{"memory_limit", "private container ID", "capture exceeded RAM limit"},
+		{"size_limit", "private path", "capture exceeded archive size limit"},
+		{"browser_disconnected", "private websocket", "browser disconnected during capture"},
+		{"navigation_failed", "navigation: net::ERR_NAME_NOT_RESOLVED", "navigation: net::ERR_NAME_NOT_RESOLVED"},
+		{"navigation_failed", "navigation: seed returned HTTP 503", "navigation: seed returned HTTP 503"},
+		{"navigation_failed", "navigation: https://user:password@private.internal/?token=secret", "page navigation failed"},
+		{"crawler_failed", "private diagnostic", "capture failed"},
+	} {
+		b, err := json.Marshal(capture.Result{ErrorCode: tc.code, Error: tc.detail})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := db.Shared.Exec(
+			t.Context(),
+			"update capture_attempt set result=$2 where job_id=$1",
+			a.ID,
+			b,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = r.Capture(capture.WithJob(t.Context(), a.ID), l)
+		code, message := capture.PublicFailure(err)
+		if err == nil || code != tc.code || message != tc.message {
+			t.Fatalf("recovered failure %q: %q %q, %v", tc.code, code, message, err)
+		}
+	}
 }
 
 func TestReservationWaitsForTerminationEvidence(t *testing.T) {
@@ -106,6 +140,18 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 					[]byte(
 						`{"metadata":{"uid":"original"},"status":{"phase":"Succeeded","containerStatuses":[{"state":{"terminated":{"exitCode":0,"containerID":"containerd://original","finishedAt":"2026-01-01T00:00:00Z","reason":"Completed"}}}]}}`,
 					),
+				)
+			case 5, 6, 7, 8:
+				reasons := map[int32][2]string{
+					5: {"", "OOMKilled"},
+					6: {"DeadlineExceeded", "Error"},
+					7: {"Evicted", "Error"},
+					8: {"", "Error"},
+				}
+				reason := reasons[phase.Load()]
+				_, _ = fmt.Fprintf(w,
+					`{"metadata":{"uid":"original"},"status":{"phase":"Failed","reason":%q,"message":"private node details","containerStatuses":[{"state":{"terminated":{"exitCode":137,"containerID":"containerd://private","finishedAt":"2026-01-01T00:00:00Z","reason":%q,"message":"private runtime details"}}}]}}`,
+					reason[0], reason[1],
 				)
 			}
 
@@ -197,6 +243,28 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 			stopped,
 			err,
 		)
+	}
+
+	l, err := link.Parse(a.Link, c.URLBytesMax)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		phase   int32
+		message string
+	}{
+		{5, "capture exceeded RAM limit"},
+		{6, "capture timed out"},
+		{7, "capture worker was evicted"},
+		{8, "capture worker exited without a result"},
+	} {
+		phase.Store(tc.phase)
+		_, err := r.Capture(capture.WithJob(t.Context(), a.ID), l)
+		_, message := capture.PublicFailure(err)
+		if err == nil || message != tc.message {
+			t.Fatalf("terminated capture phase %d: %q, %v", tc.phase, message, err)
+		}
 	}
 
 	phase.Store(3)

@@ -19,7 +19,6 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/kube"
 	"github.com/seriouscoder43/webshot/internal/link"
-	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/store"
 	sql "github.com/seriouscoder43/webshot/sql"
 )
@@ -48,7 +47,11 @@ func (r *Runner) Capture(
 	}
 
 	if len(a.Result) == 0 && (a.Revoked || !time.Now().Before(a.Deadline)) {
-		return archive.Result{}, fmt.Errorf("capture expired")
+		if !time.Now().Before(a.Deadline) {
+			return archive.Result{}, context.DeadlineExceeded
+		}
+
+		return archive.Result{}, &capture.Failure{Code: "canceled"}
 	}
 
 	var p kube.Pod
@@ -130,10 +133,14 @@ func (r *Runner) Capture(
 
 			if result.Error != "" {
 				if result.ErrorCode == "size_limit" {
-					return archive.Result{}, service.ErrSizeLimit
+					return archive.Result{}, capture.ErrSizeLimit
 				}
 
-				return archive.Result{}, errors.New(result.Error)
+				return archive.Result{}, &capture.Failure{
+					Code:   result.ErrorCode,
+					Detail: result.Error,
+					Cause:  errors.New(result.Error),
+				}
 			}
 
 			if result.Exchange.SeedURL != l.URL(true) && (r.Config.HTTPSOnly || result.Exchange.SeedURL != l.URL(false)) {
@@ -154,15 +161,19 @@ func (r *Runner) Capture(
 				return out, err
 			}
 
-			if int64(len(out.WACZ)) > r.Config.SizeLimitBytes || a.Downloaded > int64(len(out.WACZ))*r.Config.NetworkRatio {
-				return archive.Result{}, service.ErrSizeLimit
+			if int64(len(out.WACZ)) > r.Config.SizeLimitBytes {
+				return archive.Result{}, capture.ErrSizeLimit
+			}
+
+			if a.Downloaded > int64(len(out.WACZ))*r.Config.NetworkRatio {
+				return archive.Result{}, &capture.Failure{Code: "network_limit"}
 			}
 
 			return out, nil
 		}
 
 		if a.Revoked {
-			return archive.Result{}, fmt.Errorf("capture revoked")
+			return archive.Result{}, &capture.Failure{Code: "canceled"}
 		}
 
 		p, err = r.Kube.Get(ctx, a)
@@ -170,8 +181,8 @@ func (r *Runner) Capture(
 			return archive.Result{}, err
 		}
 
-		if p.Terminated() {
-			return archive.Result{}, fmt.Errorf("capture pod exited without a result")
+		if p.Terminated() || p.Status.Reason == "Evicted" || p.Status.Reason == "DeadlineExceeded" {
+			return archive.Result{}, p.CaptureFailure()
 		}
 
 		select {

@@ -21,8 +21,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-var ErrSizeLimit = errors.New("capture exceeded archive size limit")
-
 var ErrStopping = errors.New("service is stopping")
 
 type Crawler interface {
@@ -214,6 +212,9 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 			result = nil
 			outcome = "failed"
 			message = runErr.Error()
+			if category == "crawler_failed" {
+				_, message = capture.PublicFailure(runErr)
+			}
 			s.Error(
 				ctx,
 				"crawler",
@@ -292,7 +293,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 	}
 
 	if reason != "" {
-		runErr = errors.New(reason)
+		runErr = capture.PolicyFailure(reason)
 
 		return
 	}
@@ -307,7 +308,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		return s.Crawler.Capture(crawlCtx, l)
 	}()
 	if runErr != nil {
-		if errors.Is(runErr, ErrSizeLimit) {
+		if errors.Is(runErr, capture.ErrSizeLimit) {
 			category = "size_limit"
 		}
 
@@ -315,7 +316,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 	}
 
 	if int64(len(a.WACZ)) > s.Config.SizeLimitBytes {
-		runErr = ErrSizeLimit
+		runErr = capture.ErrSizeLimit
 		category = "size_limit"
 
 		return
@@ -352,7 +353,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		s.Config.AllowlistOnly,
 	)
 	if runErr == nil && reason != "" {
-		runErr = errors.New(reason)
+		runErr = capture.PolicyFailure(reason)
 	}
 
 	if runErr == nil {

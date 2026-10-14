@@ -14,11 +14,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/seriouscoder43/webshot/internal/archive"
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/store"
@@ -399,17 +401,80 @@ func TestJobFailures(t *testing.T) {
 	}{
 		{
 			"crawler",
-			errors.New("browser crashed"),
+			errors.New("browser crashed: https://user:password@private.internal/?token=secret"),
 			false,
 			false,
 			"capture failed",
 		},
 		{
 			"size",
-			service.ErrSizeLimit,
+			fmt.Errorf("body: %w", capture.ErrSizeLimit),
 			false,
 			false,
 			"capture exceeded archive size limit",
+		},
+		{
+			"timeout",
+			fmt.Errorf("private endpoint: %w", context.DeadlineExceeded),
+			false,
+			false,
+			"capture timed out",
+		},
+		{
+			"canceled",
+			context.Canceled,
+			false,
+			false,
+			"capture was canceled",
+		},
+		{
+			"memory",
+			&capture.Failure{Code: "memory_limit", Cause: errors.New("private container ID")},
+			false,
+			false,
+			"capture exceeded RAM limit",
+		},
+		{
+			"scratch",
+			fmt.Errorf("write /private/work: %w", syscall.ENOSPC),
+			false,
+			false,
+			"capture exceeded temporary storage limit",
+		},
+		{
+			"navigation",
+			&capture.Failure{Code: "navigation_failed", Detail: "navigation: net::ERR_NAME_NOT_RESOLVED"},
+			false,
+			false,
+			"navigation: net::ERR_NAME_NOT_RESOLVED",
+		},
+		{
+			"http-status",
+			&capture.Failure{Code: "navigation_failed", Detail: "navigation: seed returned HTTP 404"},
+			false,
+			false,
+			"navigation: seed returned HTTP 404",
+		},
+		{
+			"unsafe-navigation",
+			&capture.Failure{Code: "navigation_failed", Detail: "navigation: https://user:password@private.internal/?token=secret"},
+			false,
+			false,
+			"page navigation failed",
+		},
+		{
+			"startup",
+			&capture.Failure{Code: "browser_start_failed", Cause: errors.New("exec /private/browser")},
+			false,
+			false,
+			"browser could not start",
+		},
+		{
+			"policy",
+			capture.PolicyFailure("link prefix in denylist"),
+			false,
+			false,
+			"link prefix in denylist",
 		},
 		{
 			"upload",
@@ -463,6 +528,21 @@ func TestJobFailures(t *testing.T) {
 				if j.Status != "failed" || j.Error == nil ||
 					j.Error.Error.Message != tc.message {
 					t.Fatalf("%+v", j)
+				}
+
+				var public store.Job
+				body := request(t, f.public.URL, "GET", "/v1/capture/jobs/"+j.ID.String(), nil, 200)
+				if err := json.Unmarshal(body, &public); err != nil {
+					t.Fatal(err)
+				}
+
+				if public.Error == nil || public.Error.Error.Message != tc.message {
+					t.Fatalf("public error: %s", body)
+				}
+
+				cached := create(t, f, "example.com")
+				if cached.ID != j.ID || cached.Error == nil || cached.Error.Error.Message != tc.message {
+					t.Fatalf("reused job: %+v", cached)
 				}
 
 				if f.objects.count() != 0 {

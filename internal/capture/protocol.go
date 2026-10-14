@@ -159,7 +159,7 @@ func Validate(r Result, c config.Config) error {
 	}
 
 	if r.Error != "" {
-		if r.ErrorCode != "crawler_failed" && r.ErrorCode != "size_limit" {
+		if _, ok := FailureMessage(r.ErrorCode, r.Error); !ok {
 			return fmt.Errorf("invalid worker error code")
 		}
 
@@ -172,11 +172,11 @@ func Validate(r Result, c config.Config) error {
 
 	e := r.Exchange
 	if len(e.Resources)+len(e.Redirects) > 4096 || len(e.Title) > 65536 {
-		return fmt.Errorf("capture metadata limit")
+		return &Failure{Code: "metadata_limit"}
 	}
 
 	if _, err := link.Parse(e.SeedURL, c.URLBytesMax); err != nil {
-		return err
+		return &Failure{Code: "invalid_url", Cause: err}
 	}
 
 	if _, err := uuid.Parse(e.PageID); err != nil {
@@ -189,18 +189,18 @@ func Validate(r Result, c config.Config) error {
 
 	for _, v := range responses {
 		if strings.ContainsAny(v.URL, "\r\n\x00") {
-			return fmt.Errorf("invalid response URL")
+			return &Failure{Code: "invalid_url"}
 		}
 
 		if _, err := link.Parse(v.URL, c.URLBytesMax); err != nil {
-			return err
+			return &Failure{Code: "invalid_url", Cause: err}
 		}
 
 		if strings.ContainsAny(
 			v.Method+v.StatusText+v.ResourceType,
 			"\r\n\x00",
 		) || len(v.Method) > 32 || len(v.StatusText) > 1024 || len(v.ResourceType) > 128 || v.Status < 0 || v.Status > 599 {
-			return fmt.Errorf("invalid response metadata")
+			return &Failure{Code: "invalid_metadata"}
 		}
 
 		var headers int
@@ -209,22 +209,22 @@ func Validate(r Result, c config.Config) error {
 			headers += len(k) + len(v)
 
 			if strings.ContainsAny(k+v, "\r\n\x00") {
-				return fmt.Errorf("invalid response headers")
+				return &Failure{Code: "invalid_metadata"}
 			}
 		}
 
 		if headers > 65536 {
-			return fmt.Errorf("response headers too large")
+			return &Failure{Code: "metadata_limit"}
 		}
 
 		size += int64(len(v.Body) + headers)
 		if size > c.SizeLimitBytes {
-			return fmt.Errorf("capture exceeded body limit")
+			return ErrSizeLimit
 		}
 	}
 
 	if c.AssertTextPage && !utf8.Valid(e.Main.Body) {
-		return fmt.Errorf("main document is not UTF-8")
+		return &Failure{Code: "invalid_utf8"}
 	}
 
 	return nil

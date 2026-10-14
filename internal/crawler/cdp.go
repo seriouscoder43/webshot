@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/seriouscoder43/webshot/internal/capture"
 )
 
 type message struct {
@@ -124,12 +125,23 @@ func (c *cdpClient) read() {
 			case c.events <- m:
 			default:
 				c.mu.Lock()
-				c.err = errors.New("CDP event queue exhausted")
+				c.err = &capture.Failure{Code: "browser_event_limit"}
 				c.mu.Unlock()
 				return
 			}
 		}
 	}
+}
+
+func (c *cdpClient) failure() error {
+	c.mu.Lock()
+	err := c.err
+	c.mu.Unlock()
+	if _, ok := errors.AsType[*capture.Failure](err); ok {
+		return err
+	}
+
+	return &capture.Failure{Code: "browser_disconnected", Cause: err}
 }
 
 func (s session) Execute(
@@ -170,21 +182,31 @@ func (s session) Execute(
 		websocket.MessageText,
 		b,
 	); err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		return &capture.Failure{Code: "browser_disconnected", Cause: err}
 	}
 
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf(
+		err := fmt.Errorf(
 			"%s: %w",
 			method,
 			ctx.Err(),
 		)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return &capture.Failure{Code: "browser_command_timeout", Cause: err}
+		}
+
+		return err
 	case <-c.done:
-		c.mu.Lock()
-		err := c.err
-		c.mu.Unlock()
-		return fmt.Errorf("CDP disconnected: %w", err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		return c.failure()
 	case m := <-ch:
 		if m.Error != nil {
 			return fmt.Errorf(

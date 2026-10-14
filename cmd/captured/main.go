@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -21,7 +20,6 @@ import (
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/crawler"
 	"github.com/seriouscoder43/webshot/internal/link"
-	"github.com/seriouscoder43/webshot/internal/service"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -224,16 +222,14 @@ func run() error {
 	}
 	result := capture.Result{}
 	result.Exchange, err = r.Collect(ctx, l)
-	if err != nil {
-		result.Error = err.Error()
-		result.ErrorCode = "crawler_failed"
-		if errors.Is(err, service.ErrSizeLimit) {
-			result.ErrorCode = "size_limit"
-		}
+	if err == nil {
+		err = capture.Validate(result, r.Config)
+	}
 
-		if len(result.Error) > 4096 {
-			result.Error = result.Error[:4096]
-		}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		result = capture.Result{}
+		result.ErrorCode, result.Error = capture.PublicFailure(err)
 	}
 
 	b, err := json.Marshal(result)

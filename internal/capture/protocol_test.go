@@ -2,6 +2,8 @@ package capture
 
 import (
 	"encoding/json/v2"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -59,8 +61,8 @@ func TestWorkerBodyByteLimit(t *testing.T) {
 
 	r.Exchange.Main.Body = []byte("abcd")
 
-	if err := Validate(r, c); err == nil {
-		t.Fatal("accepted body one byte over limit")
+	if err := Validate(r, c); !errors.Is(err, ErrSizeLimit) {
+		t.Fatalf("body over limit lost size reason: %v", err)
 	}
 }
 
@@ -103,6 +105,36 @@ func TestRejectWorkerArchiveInjection(t *testing.T) {
 
 		if err := Validate(r, c); err == nil {
 			t.Fatal("accepted malicious worker data")
+		}
+	}
+
+	for _, tc := range []struct {
+		code, detail, message string
+		valid                 bool
+	}{
+		{"timeout", "secret endpoint", "capture timed out", true},
+		{"memory_limit", "private container ID", "capture exceeded RAM limit", true},
+		{"size_limit", "private path", "capture exceeded archive size limit", true},
+		{"navigation_failed", "navigation: net::ERR_CONNECTION_REFUSED", "navigation: net::ERR_CONNECTION_REFUSED", true},
+		{"navigation_failed", "navigation: HTTP 502", "navigation: HTTP 502", true},
+		{"navigation_failed", "navigation: net::ERR_SECRET_TOKEN", "page navigation failed", true},
+		{"navigation_failed", "navigation: HTTP 404\npassword", "page navigation failed", true},
+		{"crawler_failed", "https://user:password@private.internal/?token=secret", "capture failed", true},
+		{"unknown", "error", "", false},
+		{"timeout", "", "", false},
+		{"", "error", "", false},
+		{"timeout", strings.Repeat("x", 4097), "", false},
+	} {
+		r := Result{ErrorCode: tc.code, Error: tc.detail}
+		if err := Validate(r, config.Defaults()); (err == nil) != tc.valid {
+			t.Fatalf("code %q validation: %v", tc.code, err)
+		}
+
+		if tc.valid {
+			message, _ := FailureMessage(tc.code, tc.detail)
+			if message != tc.message || !SafeFailureMessage(message) {
+				t.Fatalf("code %q public message: %q", tc.code, message)
+			}
 		}
 	}
 }

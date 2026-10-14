@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"github.com/seriouscoder43/webshot/internal/certificates"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
+	"github.com/seriouscoder43/webshot/internal/certificates"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/store"
 )
@@ -102,6 +102,24 @@ func (p Pod) Terminated() bool {
 	}
 
 	return true
+}
+
+// CaptureFailure uses bounded reasons, never Kubernetes messages or container IDs.
+func (p Pod) CaptureFailure() error {
+	for _, status := range p.Status.ContainerStatuses {
+		if terminal := status.State.Terminated; terminal != nil && terminal.Reason == "OOMKilled" {
+			return &capture.Failure{Code: "memory_limit"}
+		}
+	}
+
+	switch p.Status.Reason {
+	case "DeadlineExceeded":
+		return &capture.Failure{Code: "timeout"}
+	case "Evicted":
+		return &capture.Failure{Code: "worker_evicted"}
+	}
+
+	return &capture.Failure{Code: "worker_exited"}
 }
 
 func New(s capture.Config) (*Client, error) {

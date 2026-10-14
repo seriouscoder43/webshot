@@ -2,9 +2,9 @@ package crawler
 
 import (
 	"context"
-	"errors"
 	"strings"
 
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 )
@@ -30,12 +30,12 @@ func (p *proxy) allowed(ctx context.Context, raw string) error {
 	}
 
 	if p.config.HTTPSOnly && !strings.HasPrefix(normalized, "https://") {
-		return errors.New("non-HTTPS fetch blocked")
+		return &capture.Failure{Code: "https_required"}
 	}
 
 	l, err := link.Parse(normalized, p.config.URLBytesMax)
 	if err != nil {
-		return err
+		return &capture.Failure{Code: "invalid_url", Cause: err}
 	}
 
 	reason, err := p.policy.Policy(
@@ -48,7 +48,7 @@ func (p *proxy) allowed(ctx context.Context, raw string) error {
 	}
 
 	if reason != "" {
-		return errors.New(reason)
+		return capture.PolicyFailure(reason)
 	}
 
 	return nil

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 	sql "github.com/seriouscoder43/webshot/sql"
@@ -254,6 +255,9 @@ func scanJob(row pgx.Row) (*Job, error) {
 
 		if category != nil && *category == "crawler_failed" {
 			msg = "capture failed"
+			if message != nil && capture.SafeFailureMessage(*message) {
+				msg = *message
+			}
 		}
 
 		if category != nil && *category == "size_limit" {

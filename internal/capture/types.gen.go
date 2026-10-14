@@ -55,7 +55,7 @@ type Response = archive.Response
 type Result struct {
 	Error string `json:"error,omitempty"`
 
-	// ErrorCode crawler_failed or size_limit when error is nonempty.
+	// ErrorCode Failure reason when error is nonempty. Accepted codes are crawler_failed, timeout, canceled, memory_limit, scratch_limit, size_limit, network_limit, browser_start_failed, browser_start_timeout, browser_disconnected, browser_command_timeout, browser_event_limit, worker_exited, worker_evicted, url_limit, invalid_url, body_missing, invalid_utf8, metadata_limit, invalid_metadata, https_required, denylist, allowlist, and navigation_failed.
 	ErrorCode string   `json:"error_code,omitempty"`
 	Exchange  Exchange `json:"exchange"`
 }

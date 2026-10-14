@@ -18,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/egress"
 	"github.com/seriouscoder43/webshot/internal/link"
+	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/store"
 )
 
@@ -236,6 +238,18 @@ func TestGatewayBudgetAndGeneration(t *testing.T) {
 
 	if a.Downloaded > 1<<20 || !a.Revoked {
 		t.Fatalf("invalid terminal budget: %+v", a)
+	}
+
+	l, err := link.Parse(a.Link, c.URLBytesMax)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := remote.Runner{Config: c, DB: db}
+	_, err = runner.Capture(capture.WithJob(t.Context(), a.ID), l)
+	code, message := capture.PublicFailure(err)
+	if err == nil || code != "network_limit" || message != "capture exceeded network traffic limit" {
+		t.Fatalf("traffic failure lost its reason: %q, %q, %v", code, message, err)
 	}
 
 	// A process restart cannot reset the accounting of a previously bound attempt.

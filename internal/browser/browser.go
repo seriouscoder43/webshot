@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 )
 
@@ -156,6 +157,10 @@ func Start(
 			return nil, fmt.Errorf("browser exited before readiness: %v", err)
 		case <-ready.Done():
 			b.Close()
+			if ctx.Err() == nil {
+				return nil, &capture.Failure{Code: "browser_start_timeout", Cause: ready.Err()}
+			}
+
 			return nil, ready.Err()
 		case <-ticker.C:
 		}

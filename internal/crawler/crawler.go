@@ -21,9 +21,9 @@ import (
 	"github.com/chromedp/cdproto/target"
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/browser"
+	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
-	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -42,6 +42,10 @@ type navigationError struct {
 
 func (e *navigationError) Error() string {
 	return "navigation: " + e.detail
+}
+
+func (e *navigationError) Unwrap() error {
+	return &capture.Failure{Code: "navigation_failed", Detail: e.Error()}
 }
 
 // Collect runs only in the disposable capture container. Policy and resource
@@ -76,6 +80,14 @@ func (r *Runner) attempt(
 
 	b, err := browser.Start(ctx, c, dir, r.ProxyURL, r.CAFile)
 	if err != nil {
+		if ctx.Err() != nil {
+			return archive.Exchange{}, ctx.Err()
+		}
+
+		if code, _ := capture.PublicFailure(err); code == "crawler_failed" {
+			err = &capture.Failure{Code: "browser_start_failed", Cause: err}
+		}
+
 		return archive.Exchange{}, err
 	}
 
@@ -88,7 +100,11 @@ func (r *Runner) attempt(
 		c.CDPHandshake,
 	)
 	if err != nil {
-		return archive.Exchange{}, err
+		if code, _ := capture.PublicFailure(err); code != "crawler_failed" {
+			return archive.Exchange{}, err
+		}
+
+		return archive.Exchange{}, &capture.Failure{Code: "browser_disconnected", Cause: err}
 	}
 
 	defer client.Close()
@@ -275,7 +291,11 @@ func (r *Runner) collect(
 		case <-ctx.Done():
 			return out, ctx.Err()
 		case <-client.done:
-			return out, errors.New("CDP connection closed during capture")
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+
+			return out, client.failure()
 		case err := <-navigate:
 			if err != nil {
 				return out, err
@@ -344,7 +364,7 @@ func (r *Runner) collect(
 						return err
 					}
 					if len(e.Request.URL) > r.Config.URLBytesMax {
-						return errors.New("url too long")
+						return &capture.Failure{Code: "url_limit"}
 					}
 					if e.ResponseStatusCode != 0 {
 						q := requests[m.Session+":"+string(e.NetworkID)]
@@ -360,7 +380,7 @@ func (r *Runner) collect(
 
 								totalBody += int64(len(body))
 								if totalBody > r.Config.SizeLimitBytes {
-									return service.ErrSizeLimit
+									return capture.ErrSizeLimit
 								}
 							}
 
@@ -452,7 +472,7 @@ func (r *Runner) collect(
 						return nil
 					}
 					if len(e.Request.URL) > r.Config.URLBytesMax {
-						return errors.New("url too long")
+						return &capture.Failure{Code: "url_limit"}
 					}
 					if prev := requests[key]; prev != nil && e.RedirectResponse != nil {
 						r.applyResponse(prev, e.RedirectResponse)
@@ -500,10 +520,13 @@ func (r *Runner) collect(
 						return nil
 					}
 					if e.EncodedDataLength > float64(r.Config.SizeLimitBytes) {
-						return service.ErrSizeLimit
+						return capture.ErrSizeLimit
 					}
 					if !q.bodyReady {
-						return fmt.Errorf("response body not captured: %s", q.response.URL)
+						return &capture.Failure{
+							Code:  "body_missing",
+							Cause: fmt.Errorf("response body not captured: %s", q.response.URL),
+						}
 					}
 					if q.main {
 						out.Main = q.response
