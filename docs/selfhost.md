@@ -3,7 +3,8 @@
 `deploy/values/prod.yaml` describes the production Webshot instance. Adapt it and
 copy `deploy/values/instance.example.yaml` to the ignored `instance.yaml`. Supply
 an explicit Kubernetes context, published immutable image digests, Secret names,
-and the database/storage endpoints the isolation verifier must prove unreachable.
+the database/storage endpoints the isolation verifier must prove unreachable, and
+the OTLP/HTTP endpoint of your telemetry backend (see [observability](observability.md)).
 Install Helm and Helmfile. Deploy with **`helmfile -e prod sync`**; no Nix,
 locally generated certificates or generated `build/prod` directory is required.
 Use `helmfile -e prod template` to review the manifests first.

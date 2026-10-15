@@ -47,7 +47,8 @@ spans rather than block requests. Collector failures are reported through the
 structured logger; tracing is best-effort and does not stop captures. Shutdown
 waits for service work and then allows up to five seconds to flush tracing.
 
-In Kubernetes, point the endpoint at a collector Service. The collector can route
-traces to the chosen backend; no Kubernetes API client is needed in `webshotd`.
+In Kubernetes, the Helm values enable export to the deployed collector Service,
+which routes traces to the configured backend; no Kubernetes API client is needed
+in `webshotd`. See [observability](observability.md).
 The NixOS module exposes the same settings through `services.webshot.tracing`:
 `enable`, `endpoint`, and `sampleRatio`.

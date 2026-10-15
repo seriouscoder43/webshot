@@ -47,8 +47,10 @@ changed. SSH tunnels expose the guest API on `127.0.0.1:16443` and registry on
 added to `~/.kube/config`, preserving other contexts and the selected context.
 Unset an inherited `KUBECONFIG` before starting dev.
 
-`deploy/cluster/vm.json` declares the ports, four guest cores, 4 GiB RAM and a
-64 GiB virtual disk. The disk persists under `build/dev/vm/`. `proj:devVMStop`
+`deploy/cluster/vm.json` declares the ports, four guest cores, 6 GiB RAM and a
+64 GiB virtual disk. The guest returns freed memory through a free-page-reporting
+balloon, and the disk bypasses the host page cache, so blocks are not cached on
+both sides. The disk persists under `build/dev/vm/`. `proj:devVMStop`
 stops forwards and shuts down the guest while preserving data. `proj:devVMDelete`
 also deletes its disk and dedicated keys. A changed VM definition requires an
 explicit stop before the next start; it never deletes the disk automatically.
@@ -63,9 +65,11 @@ Helmfile orders these releases:
 
 1. Cilium (dev and hosted CI), then cert-manager when `certManager.install` is true.
 2. Foundation: namespaces, policies, admission, RBAC, Services, configuration,
-   Certificates, and dev PostgreSQL, SeaweedFS and nginx fixtures.
+   Certificates, and dev PostgreSQL, SeaweedFS, nginx fixtures and Grafana LGTM.
 3. Initialization: bounded database creation/migration and dev bucket/CORS Jobs.
 4. Daemon: daemons, production route and mandatory isolation verification.
+5. OpenTelemetry Collector in `webshot-observability`, after Foundation. See
+   [observability](observability.md).
 
 Each release waits for readiness and Jobs. An error stops the apply. Initialization
 Jobs are named by their inputs and remain completed across repeated applies.
@@ -112,7 +116,7 @@ can also be rendered offline using Helm with common, dev/prod and image values.
 without contacting a cluster. Helm must be on PATH.
 
 `proj:devUp` starts managed port-forwards bound to `127.0.0.1`:
-public port `18080`, admin port `18081` and archive port `8333`.
+public port `18080`, admin port `18081`, archive port `8333` and Grafana port `13000`.
 Visit `http://127.0.0.1:18080`. Replay fetches archives through port `8333`.
 The forwards reconnect after Pod rollouts, and repeated starts reuse the running
 forwards. Startup fails if any host port is occupied. `proj:devDown` stops them

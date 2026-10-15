@@ -1,0 +1,153 @@
+# OpenTelemetry Collector: one agent per node. It receives webshotd traces,
+# scrapes webshotd metrics on its own node, tails Webshot pod logs, and forwards
+# all three signals over OTLP/HTTP to observability.otlpEndpoint.
+fullnameOverride: otel-collector
+mode: daemonset
+image:
+  repository: docker.io/otel/opentelemetry-collector-contrib
+  digest: sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1 # 0.161.0
+command:
+  name: otelcol-contrib
+presets:
+  logsCollection:
+    enabled: true
+  kubernetesAttributes:
+    enabled: true
+service:
+  enabled: true
+ports:
+  otlp:
+    enabled: false
+  otlp-http:
+    enabled: true
+    hostPort: 0
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+# Pod log files are root-owned and mode 0640. Root without capabilities can read
+# them through the read-only hostPath mounts and nothing more.
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  runAsUser: 0
+  runAsGroup: 0
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: '1'
+    memory: 384Mi
+# Collector startup is CPU-heavy and slow on a busy node; give it up to two
+# minutes before liveness checks may restart it.
+startupProbe:
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 24
+  httpGet:
+    port: 13133
+    path: /
+livenessProbe:
+  timeoutSeconds: 3
+  failureThreshold: 3
+  httpGet:
+    port: 13133
+    path: /
+readinessProbe:
+  timeoutSeconds: 3
+  failureThreshold: 3
+  httpGet:
+    port: 13133
+    path: /
+config:
+  receivers:
+    jaeger: null
+    zipkin: null
+    otlp:
+      protocols:
+        grpc: null
+        http:
+          endpoint: ${env:MY_POD_IP}:4318
+    filelog:
+      include:
+        - /var/log/pods/webshot_*/*/*.log
+        - /var/log/pods/webshot-capture_*/*/*.log
+      operators:
+        - type: container
+          id: container-parser
+        # webshotd writes slog JSON; promote its level, time and trace context.
+        - type: json_parser
+          if: body matches "^\\{"
+          parse_from: body
+          parse_to: attributes
+          timestamp:
+            parse_from: attributes.time
+            layout_type: gotime
+            layout: "2006-01-02T15:04:05.999999999Z07:00"
+          severity:
+            parse_from: attributes.level
+          trace:
+            trace_id:
+              parse_from: attributes.trace_id
+            span_id:
+              parse_from: attributes.span_id
+        - type: move
+          if: attributes.msg != nil
+          from: attributes.msg
+          to: body
+    prometheus:
+      config:
+        scrape_configs:
+          - job_name: webshotd
+            scrape_interval: 15s
+            metrics_path: /service/monitor
+            kubernetes_sd_configs:
+              - role: pod
+                namespaces:
+                  names: [webshot]
+                selectors:
+                  - role: pod
+                    field: spec.nodeName=${env:K8S_NODE_NAME}
+            relabel_configs:
+              - source_labels: [__meta_kubernetes_pod_label_program]
+                regex: webshotd
+                action: keep
+              - source_labels: [__meta_kubernetes_pod_container_port_name]
+                regex: admin
+                action: keep
+              - source_labels: [__meta_kubernetes_pod_name]
+                target_label: pod
+  processors:
+    memory_limiter:
+      check_interval: 5s
+      limit_percentage: 80
+      spike_limit_percentage: 25
+    batch: {}
+  exporters:
+    debug: null
+    otlphttp:
+      endpoint: {{ .Values.observability.otlpEndpoint | quote }}
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, k8sattributes, batch]
+        exporters: [otlphttp]
+      metrics:
+        receivers: [otlp, prometheus]
+        processors: [memory_limiter, k8sattributes, batch]
+        exporters: [otlphttp]
+      logs:
+        receivers: [otlp, filelog]
+        processors: [memory_limiter, k8sattributes, batch]
+        exporters: [otlphttp]

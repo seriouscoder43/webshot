@@ -16,6 +16,34 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+type devForward struct {
+	namespace string
+	service   string
+	ports     []string
+	log       string
+}
+
+var devForwards = []devForward{
+	{
+		namespace: "webshot",
+		service:   "webshotd",
+		ports:     []string{"18080:8080", "18081:8081"},
+		log:       "forward.log",
+	},
+	{
+		namespace: "webshot",
+		service:   "seaweedfs",
+		ports:     []string{"8333:8333"},
+		log:       "storage.log",
+	},
+	{
+		namespace: "webshot-observability",
+		service:   "lgtm",
+		ports:     []string{"13000:3000"},
+		log:       "grafana.log",
+	},
+}
+
 type forwardPID struct {
 	PID       int    `json:"pid"`
 	StartTime string `json:"startTime"`
@@ -109,8 +137,11 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 			return fmt.Errorf("the dev port-forwards are running for a different context; stop them first")
 		}
 	} else {
-		for _, name := range []string{"ready", "forward.log", "storage.log"} {
-			if err := removeFile(filepath.Join(state, name)); err != nil {
+		if err := removeFile(filepath.Join(state, "ready")); err != nil {
+			return err
+		}
+		for _, forward := range devForwards {
+			if err := removeFile(filepath.Join(state, forward.log)); err != nil {
 				return err
 			}
 		}
@@ -160,6 +191,7 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 			if _, err := os.Stat(filepath.Join(state, "ready")); err == nil {
 				fmt.Println("webshotd: http://127.0.0.1:18080 (public), http://127.0.0.1:18081 (admin)")
 				fmt.Println("Archives: http://127.0.0.1:8333/webshot")
+				fmt.Println("Grafana: http://127.0.0.1:13000")
 				return nil
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -230,21 +262,14 @@ func forwardCycle(ctx context.Context, root, state, kubeContext string) (bool, e
 		cancel()
 		workers.Wait()
 	}()
-	exited := make(chan error, 2)
-	for _, forward := range []struct {
-		service string
-		ports   []string
-		log     string
-	}{
-		{service: "webshotd", ports: []string{"18080:8080", "18081:8081"}, log: "forward.log"},
-		{service: "seaweedfs", ports: []string{"8333:8333"}, log: "storage.log"},
-	} {
+	exited := make(chan error, len(devForwards))
+	for _, forward := range devForwards {
 		log, err := os.OpenFile(filepath.Join(state, forward.log), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 		if err != nil {
 			return false, err
 		}
 		cmd := command(ctx, root, append([]string{
-			"kubectl", "--context", kubeContext, "-n", "webshot", "port-forward", "--address", "127.0.0.1", "service/" + forward.service,
+			"kubectl", "--context", kubeContext, "-n", forward.namespace, "port-forward", "--address", "127.0.0.1", "service/" + forward.service,
 		}, forward.ports...)...)
 		cmd.Stdin = nil
 		cmd.Stdout = log
@@ -267,8 +292,8 @@ func forwardCycle(ctx context.Context, root, state, kubeContext string) (bool, e
 		case <-ctx.Done():
 			return ready, ctx.Err()
 		case err := <-exited:
-			for _, name := range []string{"forward.log", "storage.log"} {
-				if data, readErr := os.ReadFile(filepath.Join(state, name)); readErr == nil {
+			for _, forward := range devForwards {
+				if data, readErr := os.ReadFile(filepath.Join(state, forward.log)); readErr == nil {
 					fmt.Print(string(data))
 				}
 			}
@@ -288,15 +313,14 @@ func forwardCycle(ctx context.Context, root, state, kubeContext string) (bool, e
 }
 
 func forwardLogsReady(state string) bool {
-	for name, lines := range map[string][]string{
-		"forward.log": {"Forwarding from 127.0.0.1:18080 -> 8080", "Forwarding from 127.0.0.1:18081 -> 8081"},
-		"storage.log": {"Forwarding from 127.0.0.1:8333 -> 8333"},
-	} {
-		data, err := os.ReadFile(filepath.Join(state, name))
+	for _, forward := range devForwards {
+		data, err := os.ReadFile(filepath.Join(state, forward.log))
 		if err != nil {
 			return false
 		}
-		for _, line := range lines {
+		for _, ports := range forward.ports {
+			local, remote, _ := strings.Cut(ports, ":")
+			line := "Forwarding from 127.0.0.1:" + local + " -> " + remote
 			if !strings.Contains("\n"+string(data), "\n"+line+"\n") {
 				return false
 			}

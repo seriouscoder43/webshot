@@ -27,6 +27,11 @@ daemon:
   s3_endpoint: ''
   s3_bucket: webshot
   public_base_url: ''
+  tracing_enabled: true
+  tracing_endpoint: http://otel-collector.webshot-observability.svc:4318/v1/traces
+  tracing_sample_ratio: 1.0
+observability:
+  otlpEndpoint: ''
 route:
   enabled: false
   gateway: public

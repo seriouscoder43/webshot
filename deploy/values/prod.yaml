@@ -19,6 +19,7 @@ daemon:
   s3_use_sts: true
   s3_credentials_endpoint: https://sts.yandexcloud.net/
   crawler_devtools_startup_timeout_sec: 15
+  tracing_sample_ratio: 0.1
 verification:
   blocked: []
 route:

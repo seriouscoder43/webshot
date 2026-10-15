@@ -29,3 +29,12 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: privileged
     pod-security.kubernetes.io/enforce-version: latest
+---
+# The telemetry collector reads pod logs through a read-only hostPath mount.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: webshot-observability
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest

@@ -1,0 +1,78 @@
+{{- if .Values.dev }}
+# Development telemetry viewer: Grafana with Prometheus, Loki and Tempo behind
+# one OTLP receiver. Data is disposable and lives only as long as the Pod.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lgtm
+  namespace: webshot-observability
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      program: lgtm
+  template:
+    metadata:
+      labels:
+        program: lgtm
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: lgtm
+          image: {{ .Values.images.lgtm | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+          env:
+            # Every bundled component is a Go program. Without a budget each one
+            # delays garbage collection until it fills the Pod, squeezing out
+            # cached binaries. The budget applies per process; Grafana and Tempo
+            # reach it, the other four stay far below.
+            - name: GOMEMLIMIT
+              value: 300MiB
+          readinessProbe:
+            exec:
+              command: [cat, /tmp/ready]
+            periodSeconds: 5
+          ports:
+            - name: grafana
+              containerPort: 3000
+            - name: otlp-http
+              containerPort: 4318
+          resources:
+            requests:
+              cpu: 200m
+              memory: 768Mi
+            limits:
+              cpu: '2'
+              # About 0.85 GiB of process memory under GOMEMLIMIT; the rest
+              # keeps the six components' binaries and Grafana plugins cached
+              # instead of re-reading them from disk.
+              memory: 1536Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lgtm
+  namespace: webshot-observability
+spec:
+  selector:
+    program: lgtm
+  ports:
+    - name: grafana
+      port: 3000
+    - name: otlp-http
+      port: 4318
+{{- end }}

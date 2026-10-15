@@ -51,6 +51,7 @@ func values(t *testing.T, mode string) object {
 		"seaweedfs",
 		"fixtures",
 		"replayprobe",
+		"lgtm",
 	} {
 		images[name] = "example/" + name + "@sha256:" + strings.Repeat("a", 64)
 	}
@@ -60,6 +61,10 @@ func values(t *testing.T, mode string) object {
 	result["verification"].(object)["blocked"] = []string{
 		"database.example:5432",
 		"objects.example:443",
+	}
+
+	if mode == "prod" {
+		result["observability"].(object)["otlpEndpoint"] = "https://telemetry.example"
 	}
 
 	return result
@@ -206,6 +211,41 @@ func TestDeploymentBoundaries(t *testing.T) {
 					}
 				}
 
+				if configs["webshot.toml"]["tracing_endpoint"] != "http://otel-collector.webshot-observability.svc:4318/v1/traces" {
+					t.Fatal("webshotd does not export traces to the telemetry collector")
+				}
+
+				adminSources := 0
+
+				for _, rule := range named(t, foundation, "NetworkPolicy", "webshotd")["spec"].(object)["ingress"].([]any) {
+					rule := rule.(object)
+					ports := rule["ports"].([]any)
+
+					if !slices.ContainsFunc(
+						ports,
+						func(port any) bool {
+							return port.(object)["port"] == 8081
+						},
+					) {
+						continue
+					}
+
+					from := rule["from"].([]any)
+					peer := from[0].(object)
+					namespace := peer["namespaceSelector"].(object)["matchLabels"].(object)["kubernetes.io/metadata.name"]
+					pod := peer["podSelector"].(object)["matchLabels"].(object)["app.kubernetes.io/name"]
+
+					if len(ports) != 1 || len(from) != 1 || namespace != "webshot-observability" || pod != "opentelemetry-collector" {
+						t.Fatalf("admin port is reachable beyond the telemetry collector: %v", rule)
+					}
+
+					adminSources++
+				}
+
+				if adminSources != 1 {
+					t.Fatal("telemetry collector cannot scrape webshotd metrics")
+				}
+
 				generation := configs["capture.toml"]["generation"].(string)
 				profileBytes, err := os.ReadFile("security/captured.json")
 				if err != nil {
@@ -338,6 +378,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 							"postgres",
 							"seaweedfs",
 							"fixtures",
+							"lgtm",
 						},
 						metadata["name"],
 					) {
@@ -382,6 +423,15 @@ func TestDeploymentRejectsUnsafeValues(t *testing.T) {
 		},
 		"obsolete credential key": func(v object) {
 			v["credentials"].(object)["application"] = "old-secret"
+		},
+		"missing telemetry endpoint": func(v object) {
+			v["observability"].(object)["otlpEndpoint"] = ""
+		},
+		"placeholder telemetry endpoint": func(v object) {
+			v["observability"].(object)["otlpEndpoint"] = "https://REPLACE_TELEMETRY_BACKEND"
+		},
+		"telemetry endpoint with credentials": func(v object) {
+			v["observability"].(object)["otlpEndpoint"] = "https://user:secret@telemetry.example"
 		},
 		"obsolete setting": func(v object) {
 			v["daemon"].(object)["https_only"] = false

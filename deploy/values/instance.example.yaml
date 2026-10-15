@@ -9,6 +9,8 @@ images:
   migrate: registry.example/migrate@sha256:REPLACE
   prepare-node: registry.example/prepare-node@sha256:REPLACE
   verify-isolation: registry.example/verify-isolation@sha256:REPLACE
+observability:
+  otlpEndpoint: https://REPLACE_TELEMETRY_BACKEND # OTLP/HTTP base URL; the collector appends /v1/traces, /v1/metrics and /v1/logs.
 verification:
   blocked:
     - REPLACE_DATABASE_HOST:5432

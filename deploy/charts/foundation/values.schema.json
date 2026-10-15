@@ -10,7 +10,8 @@
     "capture",
     "verification",
     "daemon",
-    "route"
+    "route",
+    "observability"
   ],
   "properties": {
     "dev": {
@@ -297,6 +298,22 @@
       },
       "additionalProperties": false
     },
+    "observability": {
+      "type": "object",
+      "required": [
+        "otlpEndpoint"
+      ],
+      "properties": {
+        "otlpEndpoint": {
+          "type": "string",
+          "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+          "not": {
+            "pattern": "REPLACE|CHANGE_ME"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "route": {
       "type": "object",
       "required": [
@@ -343,7 +360,8 @@
               "postgres",
               "seaweedfs",
               "fixtures",
-              "replayprobe"
+              "replayprobe",
+              "lgtm"
             ]
           }
         }

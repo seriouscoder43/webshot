@@ -46,7 +46,31 @@ in {
       forceAccel = true;
       enableSharedMemory = false;
       consoles = ["ttyS0"];
-      options = ["-display none"];
+      options = [
+        "-display none"
+        # Return pages the guest frees to the host instead of keeping the
+        # VM's peak memory resident.
+        "-device virtio-balloon-pci,free-page-reporting=on"
+      ];
+      # The qemu-vm.nix drives, except that the root disk bypasses the host page
+      # cache. Otherwise the same blocks stay cached both in the guest and on the
+      # host.
+      drives = lib.mkForce [
+        {
+          name = "root";
+          file = ''"$NIX_DISK_IMAGE"'';
+          driveExtraOpts.cache = "none";
+          driveExtraOpts.werror = "report";
+          deviceExtraOpts.bootindex = "1";
+          deviceExtraOpts.serial = "root";
+        }
+        {
+          name = "nix-store";
+          file = ''"$TMPDIR"/store.img'';
+          deviceExtraOpts.bootindex = "2";
+          driveExtraOpts.format = "raw";
+        }
+      ];
     };
     docker.enable = true;
   };

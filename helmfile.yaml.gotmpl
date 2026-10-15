@@ -28,6 +28,8 @@ repositories:
     url: https://charts.jetstack.io
   - name: cilium
     url: https://helm.cilium.io
+  - name: open-telemetry
+    url: https://open-telemetry.github.io/opentelemetry-helm-charts
 releases:
 {{- if .Values.dev }}
   - name: cilium
@@ -72,3 +74,9 @@ releases:
     needs: [webshot-infra/initialization]
     values:
       - {{ .Values | toJson }}
+  - name: otel-collector
+    namespace: webshot-observability
+    chart: open-telemetry/opentelemetry-collector
+    version: 0.175.0
+    needs: [webshot-infra/foundation]
+    values: [deploy/observability/collector-values.yaml.gotmpl]
