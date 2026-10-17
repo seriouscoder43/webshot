@@ -202,36 +202,6 @@ func TestIndexRejectsWrongNativeManifests(t *testing.T) {
 	}
 }
 
-func TestRuntimeCleanupRejectsUnrelatedPaths(t *testing.T) {
-	root := t.TempDir()
-	vm := &devVM{state: root}
-	unrelated := filepath.Join(root, "valuable")
-	if err := os.Mkdir(unrelated, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{unrelated, "/", "nix-vm.relative"} {
-		if err := atomicWrite(filepath.Join(root, "runtime"), []byte(path+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := vm.cleanRuntime(); err == nil {
-			t.Fatalf("accepted unrelated runtime path %s", path)
-		}
-	}
-	link := filepath.Join(root, "nix-vm.symlink")
-	if err := os.Symlink(unrelated, link); err != nil {
-		t.Fatal(err)
-	}
-	if err := atomicWrite(filepath.Join(root, "runtime"), []byte(link+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := vm.cleanRuntime(); err == nil {
-		t.Fatal("accepted a symlink as the runtime directory")
-	}
-	if _, err := os.Stat(unrelated); err != nil {
-		t.Fatal("unrelated data was removed", err)
-	}
-}
-
 func TestInvalidForwardArguments(t *testing.T) {
 	for _, args := range [][]string{nil, {"run"}, {"start", "extra"}, {"unknown"}} {
 		if err := forwardCommand(t.Context(), t.TempDir(), args); err == nil {

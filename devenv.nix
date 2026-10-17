@@ -5,6 +5,14 @@
   ...
 }: let
   lib = pkgs.lib;
+  # Images and the dev guest are Linux on every host. On a Mac, Nix builds them
+  # through an aarch64-linux builder.
+  linuxPkgs =
+    if pkgs.stdenv.hostPlatform.isLinux
+    then pkgs
+    else if pkgs.stdenv.hostPlatform.isDarwin && pkgs.stdenv.hostPlatform.isAarch64
+    then import pkgs.path {system = "aarch64-linux";}
+    else throw "dev hosts are Linux amd64/arm64 or macOS arm64";
   # Go settings shared by the shell, its tasks and every Go build in the sandbox.
   # Cache and module directories stay per context: build/.go in the shell and the
   # build's own temporary directory in the sandbox.
@@ -12,7 +20,8 @@
     CGO_ENABLED = "0";
     GOTOOLCHAIN = "local";
   };
-  pgmigrate = let
+  # The shell runs pgmigrate on the host; the migrate image runs the Linux build.
+  pgmigrateFor = pkgs: let
     pyPkgs = pkgs.python3Packages;
   in
     pyPkgs.buildPythonApplication {
@@ -28,8 +37,10 @@
       # Tests expect a running PostgreSQL instance; disable in build.
       doCheck = false;
     };
-  fontconfig = pkgs.makeFontsConf {fontDirectories = [pkgs.dejavu_fonts pkgs.liberation_ttf];};
-  assets = pkgs.runCommand "webshot-assets" {} ''
+  pgmigrate = pgmigrateFor pkgs;
+  linuxPgmigrate = pgmigrateFor linuxPkgs;
+  fontconfig = linuxPkgs.makeFontsConf {fontDirectories = [linuxPkgs.dejavu_fonts linuxPkgs.liberation_ttf];};
+  assets = linuxPkgs.runCommand "webshot-assets" {} ''
     mkdir -p $out/web_ui/vendor/replaywebpage $out/rapidoc $out/sql
     cp -r ${./web_ui}/. $out/web_ui/
     cp -r ${./schema} $out/schema
@@ -42,7 +53,7 @@
     cp ${inputs.replaywebpageSrc}/{ui.js,sw.js} $out/web_ui/vendor/replaywebpage/
     cp ${inputs.rapidocSrc}/dist/rapidoc-min.js $out/rapidoc/
   '';
-  webshot = pkgs.buildGo127Module {
+  webshot = linuxPkgs.buildGo127Module {
     pname = "webshot";
     version = "0.1.0";
     src = lib.cleanSourceWith {
@@ -58,8 +69,8 @@
     env = goSettings;
     tags = ["netgo" "osusergo"];
     ldflags = ["-s" "-w"];
-    passthru = {inherit pgmigrate;};
-    nativeBuildInputs = [pkgs.binutils];
+    passthru = {pgmigrate = linuxPgmigrate;};
+    nativeBuildInputs = [linuxPkgs.binutils];
     postInstall = ''
       go run ./cmd/proj static-binaries "$out/bin"
       mkdir -p $out/share/webshot
@@ -74,15 +85,15 @@
     # The native Go toolchain targets the 32-bit compatibility ABI directly; a
     # cross toolchain for that target is not cached and is built from source.
     compatTarget =
-      if pkgs.stdenv.hostPlatform.isx86_64
+      if linuxPkgs.stdenv.hostPlatform.isx86_64
       then {GOARCH = "386";}
       else {
         GOARCH = "arm";
         GOARM = "7";
       };
     compatProbe =
-      pkgs.runCommand "capture-abi-probe" {
-        nativeBuildInputs = [pkgs.go_1_27];
+      linuxPkgs.runCommand "capture-abi-probe" {
+        nativeBuildInputs = [linuxPkgs.go_1_27];
         env = goSettings // compatTarget // {GOOS = "linux";};
       } ''
         export GOCACHE="$TMPDIR/cache"
@@ -90,21 +101,21 @@
         cd ${./cmd/capture-abi-probe}
         go build -trimpath -ldflags="-s -w" -o $out/bin/capture-abi-probe .
       '';
-    x32Probe = pkgs.runCommand "capture-x32-probe" {nativeBuildInputs = [pkgs.binutils];} ''
+    x32Probe = linuxPkgs.runCommand "capture-x32-probe" {nativeBuildInputs = [linuxPkgs.binutils];} ''
       mkdir -p $out/bin
       as ${./deploy/security/probe-x32-amd64.S} -o probe.o
       ld -o $out/bin/capture-x32-probe probe.o
     '';
     binary = name:
-      pkgs.runCommand "${name}-root" {} ''
+      linuxPkgs.runCommand "${name}-root" {} ''
         mkdir -p $out/bin
         cp ${webshot}/bin/${name} $out/bin/${name}
       '';
     image = name: extra:
-      pkgs.dockerTools.buildLayeredImage {
+      linuxPkgs.dockerTools.buildLayeredImage {
         name = "webshot/${name}";
         tag = "local";
-        contents = [(binary name) pkgs.cacert] ++ extra;
+        contents = [(binary name) linuxPkgs.cacert] ++ extra;
         config = {
           Entrypoint = ["/bin/${name}"];
           User = "1000:1000";
@@ -112,54 +123,54 @@
           Env = ["PATH=/bin" "HOME=/work" "FONTCONFIG_FILE=${fontconfig}"];
         };
       };
-    chromium = pkgs.buildEnv {
+    chromium = linuxPkgs.buildEnv {
       name = "capture-browser-root";
-      paths = [pkgs.ungoogled-chromium pkgs.nss.tools];
+      paths = [linuxPkgs.ungoogled-chromium linuxPkgs.nss.tools];
       pathsToLink = ["/bin"];
     };
-    fonts = pkgs.runCommand "capture-fonts" {} ''
+    fonts = linuxPkgs.runCommand "capture-fonts" {} ''
       mkdir -p $out/etc/fonts
       ln -s ${fontconfig} $out/etc/fonts/fonts.conf
     '';
-    imageAssets = pkgs.runCommand "webshot-assets-root" {} ''
+    imageAssets = linuxPkgs.runCommand "webshot-assets-root" {} ''
       mkdir -p $out/share
       ln -s ${assets} $out/share/webshot
     '';
-    passwd = pkgs.runCommand "webshot-passwd" {} ''
+    passwd = linuxPkgs.runCommand "webshot-passwd" {} ''
       mkdir -p $out/etc
       echo 'webshot:x:1000:1000:Webshot:/work:/bin/false' > $out/etc/passwd
       echo 'webshot:x:1000:' > $out/etc/group
     '';
     infra = name: contents: entrypoint:
-      pkgs.dockerTools.buildLayeredImage {
+      linuxPkgs.dockerTools.buildLayeredImage {
         name = "webshot/${name}";
         tag = "local";
-        contents = contents ++ [passwd pkgs.cacert pkgs.dockerTools.binSh];
+        contents = contents ++ [passwd linuxPkgs.cacert linuxPkgs.dockerTools.binSh];
         config = {
           Entrypoint = entrypoint;
           User = "1000:1000";
-          Env = ["PATH=${pkgs.lib.makeBinPath (contents ++ [pkgs.coreutils])}" "HOME=/work"];
+          Env = ["PATH=${linuxPkgs.lib.makeBinPath (contents ++ [linuxPkgs.coreutils])}" "HOME=/work"];
         };
       };
-    postgresStart = pkgs.writeShellScript "postgres-start" ''
+    postgresStart = linuxPkgs.writeShellScript "postgres-start" ''
       set -euo pipefail
       if [ ! -f /data/pg/PG_VERSION ]; then
-        ${pkgs.postgresql_18}/bin/initdb -D /data/pg --username=postgres --auth=trust --encoding=UTF8 --locale=C
+        ${linuxPkgs.postgresql_18}/bin/initdb -D /data/pg --username=postgres --auth=trust --encoding=UTF8 --locale=C
         printf 'host all all all trust\n' >> /data/pg/pg_hba.conf
       fi
-      exec ${pkgs.postgresql_18}/bin/postgres -D /data/pg -h 0.0.0.0 -k /tmp
+      exec ${linuxPkgs.postgresql_18}/bin/postgres -D /data/pg -h 0.0.0.0 -k /tmp
     '';
   in {
     prepareImage = image "prepare-node" [];
     verifyImage = image "verify-isolation" [];
     webshotdImage = image "webshotd" [imageAssets];
-    capturedImage = image "captured" ([chromium fonts compatProbe] ++ lib.optionals pkgs.stdenv.hostPlatform.isx86_64 [x32Probe]);
+    capturedImage = image "captured" ([chromium fonts compatProbe] ++ lib.optionals linuxPkgs.stdenv.hostPlatform.isx86_64 [x32Probe]);
     replayprobeImage = image "replayprobe" [chromium fonts];
     egressdImage = image "egressd" [];
-    postgresImage = infra "postgres" [pkgs.postgresql_18] [postgresStart];
-    seaweedfsImage = infra "seaweedfs" [pkgs.seaweedfs] ["${pkgs.seaweedfs}/bin/weed"];
-    fixturesImage = infra "fixtures" [pkgs.nginx imageAssets] ["${pkgs.nginx}/bin/nginx" "-c" "/fixtures/nginx.conf" "-g" "daemon off; pid /tmp/nginx.pid;"];
-    migrateImage = infra "migrate" [pgmigrate pkgs.postgresql_18 pkgs.python3 imageAssets] ["${pkgs.python3}/bin/python3" "/initialization/migrate.py"];
+    postgresImage = infra "postgres" [linuxPkgs.postgresql_18] [postgresStart];
+    seaweedfsImage = infra "seaweedfs" [linuxPkgs.seaweedfs] ["${linuxPkgs.seaweedfs}/bin/weed"];
+    fixturesImage = infra "fixtures" [linuxPkgs.nginx imageAssets] ["${linuxPkgs.nginx}/bin/nginx" "-c" "/fixtures/nginx.conf" "-g" "daemon off; pid /tmp/nginx.pid;"];
+    migrateImage = infra "migrate" [linuxPgmigrate linuxPkgs.postgresql_18 linuxPkgs.python3 imageAssets] ["${linuxPkgs.python3}/bin/python3" "/initialization/migrate.py"];
   };
   namedImages = {
     webshotd = images.webshotdImage;
@@ -173,7 +184,7 @@
     fixtures = images.fixturesImage;
     migrate = images.migrateImage;
   };
-  imageBundle = pkgs.linkFarm "webshot-images" (
+  imageBundle = linuxPkgs.linkFarm "webshot-images" (
     lib.mapAttrsToList (name: path: {
       name = name + ".tar.gz";
       inherit path;
@@ -182,13 +193,13 @@
     ++ [
       {
         name = "paths.json";
-        path = pkgs.writeText "image-paths.json" (builtins.toJSON (lib.mapAttrs' (name: path: lib.nameValuePair ("outputs.images." + name) (toString path)) images));
+        path = linuxPkgs.writeText "image-paths.json" (builtins.toJSON (lib.mapAttrs' (name: path: lib.nameValuePair ("outputs.images." + name) (toString path)) images));
       }
     ]
     ++ [
       {
         name = "sources.json";
-        path = pkgs.writeText "image-sources.json" (builtins.toJSON (lib.mapAttrs (name: image: {
+        path = linuxPkgs.writeText "image-sources.json" (builtins.toJSON (lib.mapAttrs (name: image: {
             archive = toString image;
             tag = builtins.substring 11 32 (toString image);
           })
@@ -201,7 +212,8 @@
     inherit exec;
   };
   proj = "go run ./cmd/proj";
-  devVM = (pkgs.nixos [./deploy/cluster/vm.nix]).vm;
+  # The guest is Linux; its QEMU runner is built for the host.
+  devVM = (linuxPkgs.nixos [./deploy/cluster/vm.nix {virtualisation.host.pkgs = pkgs;}]).vm;
   policyArg = "--policy ${pkgs.skopeo}/etc/containers/default-policy.json";
   buildTask = task "${proj} build";
   publishTasks = mode:
@@ -284,7 +296,6 @@ in {
       postgresql_18
       seaweedfs
       nginx
-      ungoogled-chromium
       nss.tools
       kubectl
       kind

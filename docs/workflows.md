@@ -21,8 +21,11 @@ The longer workflows live in `cmd/proj/`, invoked with `go run ./cmd/proj` by
 devenv tasks. Nix retains task dependencies and short build steps. The Go utility
 owns VM lifecycle, SSH, kubeconfig, forwarding, cluster preparation, publication,
 image cleanup and test orchestration. It invokes the pinned tools directly.
-Linux amd64 or arm64 and read/write access to `/dev/kvm` are required for local
-development. Run devenv as your ordinary user. A Nix-built QEMU guest runs a
+Local development requires Linux amd64 or arm64 with read/write access to
+`/dev/kvm`, or macOS arm64, where QEMU uses Hypervisor.framework. Images and the
+guest are Linux on every host, so a Mac also needs an aarch64-linux Nix builder,
+such as nix-darwin's `nix.linux-builder`. The devenv shell has no browser; Chromium
+exists only in the images. Run devenv as your ordinary user. A Nix-built QEMU guest runs a
 single-node k3s cluster and the image registry as guest services, without Docker;
 local tasks never connect to a host Docker daemon. Cilium needs privileges in the
 kernel's initial user namespace, so rootless container nodes cannot run it.
@@ -51,8 +54,10 @@ Unset an inherited `KUBECONFIG` before starting dev.
 
 `deploy/cluster/vm.json` declares the ports, four guest cores, 6 GiB RAM and a
 64 GiB virtual disk. The guest returns freed memory through a free-page-reporting
-balloon, and the disk bypasses the host page cache, so blocks are not cached on
-both sides. The disk persists under `build/dev/vm/`. `proj:devVMStop`
+balloon. On Linux hosts the disk bypasses the host page cache, so blocks are not
+cached on both sides; macOS cannot bypass it. The disk persists under
+`build/dev/vm/`. Each start recreates `build/dev/vm/runtime/` for the runner's
+temporary data, including the guest's Nix store image, and a stop removes it. `proj:devVMStop`
 stops forwards and shuts down the guest while preserving data. `proj:devVMDelete`
 also deletes its disk and dedicated keys. A changed VM definition requires an
 explicit stop before the next start; it never deletes the disk automatically.

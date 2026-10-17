@@ -54,22 +54,32 @@ in {
     qemu = {
       forceAccel = true;
       enableSharedMemory = false;
-      consoles = ["ttyS0"];
+      # The serial device of the virt machine on aarch64 is a PL011 UART.
+      consoles = [
+        (
+          if pkgs.stdenv.hostPlatform.isAarch64
+          then "ttyAMA0"
+          else "ttyS0"
+        )
+      ];
       options = [
         "-display none"
         # Return pages the guest frees to the host instead of keeping the
         # VM's peak memory resident.
         "-device virtio-balloon-pci,free-page-reporting=on"
       ];
-      # The qemu-vm.nix drives, except that the root disk bypasses the host page
-      # cache. Otherwise the same blocks stay cached both in the guest and on the
-      # host.
+      # The qemu-vm.nix drives, except that on a Linux host the root disk
+      # bypasses the host page cache. Otherwise the same blocks stay cached both
+      # in the guest and on the host. macOS has no O_DIRECT; there QEMU opens the
+      # disk with O_DSYNC instead, which keeps the host cache and makes every
+      # write synchronous.
       drives = lib.mkForce [
         {
           name = "root";
           file = ''"$NIX_DISK_IMAGE"'';
-          driveExtraOpts.cache = "none";
-          driveExtraOpts.werror = "report";
+          driveExtraOpts =
+            lib.optionalAttrs config.virtualisation.host.pkgs.stdenv.hostPlatform.isLinux {cache = "none";}
+            // {werror = "report";};
           deviceExtraOpts.bootindex = "1";
           deviceExtraOpts.serial = "root";
         }

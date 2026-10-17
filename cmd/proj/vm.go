@@ -143,8 +143,7 @@ func (vm *devVM) running() bool {
 	if err != nil || pid <= 0 {
 		return false
 	}
-	process := filepath.Join("/proc", strconv.Itoa(pid))
-	exe, err := os.Readlink(filepath.Join(process, "exe"))
+	exe, args, err := processCommand(pid)
 	if err != nil {
 		return false
 	}
@@ -152,55 +151,17 @@ func (vm *devVM) running() bool {
 	if !strings.HasPrefix(name, "qemu-") && !strings.HasPrefix(name, ".qemu-") {
 		return false
 	}
-	data, err = os.ReadFile(filepath.Join(process, "cmdline"))
-	return err == nil && slices.Contains(
-		strings.Split(string(data), "\x00"),
-		filepath.Join(vm.state, "qemu.pid"),
-	)
+	return slices.Contains(args, filepath.Join(vm.state, "qemu.pid"))
 }
 
-func (vm *devVM) recordRuntime() error {
-	data, err := os.ReadFile(filepath.Join(vm.state, "qemu.pid"))
-	if err != nil {
-		return err
-	}
-	pid := strings.TrimSpace(string(data))
-	data, err = os.ReadFile(filepath.Join("/proc", pid, "cmdline"))
-	if err != nil {
-		return err
-	}
-	for arg := range strings.SplitSeq(string(data), "\x00") {
-		if image, ok := strings.CutPrefix(arg, "file="); ok {
-			path, _, found := strings.Cut(image, ",format=raw,")
-			if found && filepath.Base(path) == "store.img" {
-				return atomicWrite(filepath.Join(vm.state, "runtime"), []byte(filepath.Dir(path)+"\n"), 0600)
-			}
-		}
-	}
-	return fmt.Errorf("QEMU has no declared guest store image")
+// runtime holds the runner's temporary data, including the guest store image
+// it creates on every start.
+func (vm *devVM) runtime() string {
+	return filepath.Join(vm.state, "runtime")
 }
 
 func (vm *devVM) cleanRuntime() error {
-	data, err := os.ReadFile(filepath.Join(vm.state, "runtime"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	path := strings.TrimSpace(string(data))
-	if !filepath.IsAbs(path) || !strings.HasPrefix(filepath.Base(path), "nix-vm.") {
-		return fmt.Errorf("unexpected VM runtime directory; refusing to remove it")
-	}
-	if info, err := os.Lstat(path); err == nil && !info.IsDir() {
-		return fmt.Errorf("VM runtime path is not a directory")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.RemoveAll(path); err != nil {
-		return err
-	}
-	return removeFile(filepath.Join(vm.state, "runtime"))
+	return os.RemoveAll(vm.runtime())
 }
 
 func (vm *devVM) stop(ctx context.Context) error {
@@ -258,8 +219,8 @@ func (vm *devVM) start(ctx context.Context, path string) error {
 	if os.Geteuid() == 0 {
 		return fmt.Errorf("run the dev VM as your ordinary host user")
 	}
-	if err := unix.Access("/dev/kvm", unix.R_OK|unix.W_OK); err != nil {
-		return fmt.Errorf("the dev VM requires read/write access to /dev/kvm: %w", err)
+	if err := checkAccelerator(); err != nil {
+		return err
 	}
 	if vm.running() {
 		data, err := os.ReadFile(filepath.Join(vm.state, "generation"))
@@ -271,6 +232,9 @@ func (vm *devVM) start(ctx context.Context, path string) error {
 		}
 	} else {
 		if err := vm.cleanRuntime(); err != nil {
+			return err
+		}
+		if err := os.Mkdir(vm.runtime(), 0700); err != nil {
 			return err
 		}
 		for _, key := range []string{"id_ed25519", "ssh_host_ed25519_key"} {
@@ -316,16 +280,16 @@ func (vm *devVM) start(ctx context.Context, path string) error {
 			"QEMU_NET_OPTS",
 			"QEMU_KERNEL_PARAMS",
 			"NIXPKGS_QEMU_KERNEL_webshot_dev",
+			"TMPDIR",
 			"USE_TMPDIR",
 		)
+		// Without USE_TMPDIR the runner creates its own directory under TMPDIR.
+		cmd.Env = append(cmd.Env, "TMPDIR="+vm.runtime(), "USE_TMPDIR=1")
 		if err := cmd.Run(); err != nil {
 			return err
 		}
 		if !vm.running() {
 			return fmt.Errorf("QEMU exited before VM startup completed")
-		}
-		if err := vm.recordRuntime(); err != nil {
-			return err
 		}
 	}
 	fmt.Println("Waiting for the dev VM")

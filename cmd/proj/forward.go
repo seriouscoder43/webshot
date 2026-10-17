@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -50,23 +49,6 @@ type forwardPID struct {
 	Context   string `json:"context"`
 }
 
-func processStartTime(pid int) (string, error) {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return "", err
-	}
-	// The executable name in parentheses may itself contain spaces or parentheses.
-	end := strings.LastIndexByte(string(data), ')')
-	if end < 0 {
-		return "", fmt.Errorf("invalid process stat for %d", pid)
-	}
-	fields := strings.Fields(string(data[end+1:]))
-	if len(fields) < 20 || fields[0] == "Z" {
-		return "", fmt.Errorf("process %d has exited", pid)
-	}
-	return fields[19], nil
-}
-
 func forwardRunning(state string) (forwardPID, bool) {
 	var record forwardPID
 	if err := readJSON(filepath.Join(state, "pid.json"), &record); err != nil || record.PID <= 0 {
@@ -76,7 +58,7 @@ func forwardRunning(state string) (forwardPID, bool) {
 	if err != nil || start != record.StartTime {
 		return record, false
 	}
-	exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(record.PID), "exe"))
+	exe, _, err := processCommand(record.PID)
 	return record, err == nil && exe == filepath.Join(state, "runner")
 }
 
@@ -85,18 +67,11 @@ func stopForward(ctx context.Context, state string) error {
 	if !running {
 		return nil
 	}
-	fd, err := unix.PidfdOpen(record.PID, 0)
-	if errors.Is(err, unix.ESRCH) {
-		return nil
+	same := func() bool {
+		current, running := forwardRunning(state)
+		return running && current == record
 	}
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	if current, running := forwardRunning(state); !running || current != record {
-		return nil
-	}
-	if err := unix.PidfdSendSignal(fd, unix.SIGTERM, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+	if err := signalChecked(record.PID, same, unix.SIGTERM); err != nil {
 		return err
 	}
 	return retry(ctx, 10*time.Second, 100*time.Millisecond, func(context.Context) error {
