@@ -6,9 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestTOML(t *testing.T) {
+func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 
 	for _, name := range []string{"capture", "shared"} {
@@ -21,11 +22,14 @@ func TestTOML(t *testing.T) {
 		}
 	}
 
-	valid := `pg_capture_meta_db_dsn_file = "` + filepath.Join(dir, "capture") + `"
-pg_shared_state_db_dsn_file = "` + filepath.Join(dir, "shared") + `"
-allowlist_only = true
-crawler_size_limit_mib = 8
-crawler_memory_gib = 2
+	// The crawler block comes last, so appended indented keys extend it.
+	valid := `allowlist_only: true
+pg:
+  capture_meta_db_dsn_file: "` + filepath.Join(dir, "capture") + `"
+  shared_state_db_dsn_file: "` + filepath.Join(dir, "shared") + `"
+crawler:
+  size_limit_mib: 8
+  settle_sec: 2
 `
 
 	for _, tc := range []struct {
@@ -39,57 +43,55 @@ crawler_memory_gib = 2
 		},
 		{
 			"plaintext rejected",
-			valid + "pg_capture_meta_db_dsn = \"secret\"\n",
+			strings.Replace(
+				valid,
+				"pg:\n",
+				"pg:\n  capture_meta_db_dsn: secret\n",
+				1,
+			),
 			false,
 		},
 		{
 			"unknown",
-			valid + "misspelled_setting = 1\n",
+			"misspelled_setting: 1\n" + valid,
 			false,
 		},
 		{
-			"yaml",
-			"allowlist_only: true\n",
+			"unknown table",
+			valid + "misspelled:\n  setting: 1\n",
 			false,
 		},
 		{
-			"zero limit",
-			valid + "crawler_cpu_cores = 0\n",
+			"flat crawler key",
+			"crawler_size_limit_mib: 8\n" + valid,
 			false,
 		},
 		{
-			"overflow",
-			strings.ReplaceAll(
-				valid,
-				"crawler_memory_gib = 2",
-				"crawler_memory_gib = 9223372036854775807",
-			),
+			"duplicate key",
+			valid + "allowlist_only: false\n",
 			false,
 		},
 		{
-			"zero memory",
-			strings.ReplaceAll(
-				valid,
-				"crawler_memory_gib = 2",
-				"crawler_memory_gib = 0",
-			),
+			"second document",
+			valid + "---\nallowlist_only: false\n",
 			false,
 		},
 		{
-			"negative memory",
-			strings.ReplaceAll(
-				valid,
-				"crawler_memory_gib = 2",
-				"crawler_memory_gib = -1",
-			),
+			"empty",
+			"",
+			false,
+		},
+		{
+			"zero concurrency",
+			valid + "  concurrency: 0\n",
 			false,
 		},
 		{
 			"zero size",
 			strings.ReplaceAll(
 				valid,
-				"crawler_size_limit_mib = 8",
-				"crawler_size_limit_mib = 0",
+				"size_limit_mib: 8",
+				"size_limit_mib: 0",
 			),
 			false,
 		},
@@ -97,8 +99,8 @@ crawler_memory_gib = 2
 			"negative size",
 			strings.ReplaceAll(
 				valid,
-				"crawler_size_limit_mib = 8",
-				"crawler_size_limit_mib = -1",
+				"size_limit_mib: 8",
+				"size_limit_mib: -1",
 			),
 			false,
 		},
@@ -106,8 +108,8 @@ crawler_memory_gib = 2
 			"size conversion overflow",
 			strings.ReplaceAll(
 				valid,
-				"crawler_size_limit_mib = 8",
-				"crawler_size_limit_mib = 8796093022208",
+				"size_limit_mib: 8",
+				"size_limit_mib: 8796093022208",
 			),
 			false,
 		},
@@ -115,50 +117,54 @@ crawler_memory_gib = 2
 			"result reader overflow",
 			strings.ReplaceAll(
 				valid,
-				"crawler_size_limit_mib = 8",
-				"crawler_size_limit_mib = 4398046511103",
+				"size_limit_mib: 8",
+				"size_limit_mib: 4398046511103",
 			) +
-				"crawler_network_down_bytes_ratio_max = 1\n",
+				"  network_down_bytes_ratio_max: 1\n",
 			false,
 		},
 		{
 			"network limit overflow",
-			valid + "crawler_network_down_bytes_ratio_max = 9223372036854775807\n",
+			valid + "  network_down_bytes_ratio_max: 9223372036854775807\n",
 			false,
 		},
 		{
-			"negative wait",
-			valid + "crawler_net_idle_wait_sec = -1\n",
+			"negative settle",
+			strings.ReplaceAll(
+				valid,
+				"settle_sec: 2",
+				"settle_sec: -1",
+			),
 			false,
 		},
 		{
 			"tracing",
-			valid + "tracing_enabled = true\ntracing_endpoint = \"https://collector:4318/v1/traces\"\ntracing_sample_ratio = 0.5\n",
+			valid + "tracing:\n  enabled: true\n  endpoint: https://collector:4318/v1/traces\n  sample_ratio: 0.5\n",
 			true,
 		},
 		{
 			"tracing URL",
-			valid + "tracing_endpoint = \"collector:4318\"\n",
+			valid + "tracing:\n  endpoint: collector:4318\n",
 			false,
 		},
 		{
 			"tracing path",
-			valid + "tracing_endpoint = \"https://collector:4318\"\n",
+			valid + "tracing:\n  endpoint: https://collector:4318\n",
 			false,
 		},
 		{
 			"tracing credentials",
-			valid + "tracing_endpoint = \"https://user:secret@collector/v1/traces\"\n",
+			valid + "tracing:\n  endpoint: https://user:secret@collector/v1/traces\n",
 			false,
 		},
 		{
 			"tracing ratio",
-			valid + "tracing_sample_ratio = 1.1\n",
+			valid + "tracing:\n  sample_ratio: 1.1\n",
 			false,
 		},
 		{
 			"tracing NaN",
-			valid + "tracing_sample_ratio = nan\n",
+			valid + "tracing:\n  sample_ratio: .nan\n",
 			false,
 		},
 	} {
@@ -166,7 +172,7 @@ crawler_memory_gib = 2
 			tc.name,
 			func(t *testing.T) {
 				t.Parallel()
-				path := filepath.Join(t.TempDir(), "config.toml")
+				path := filepath.Join(t.TempDir(), "config.yaml")
 
 				if err := os.WriteFile(
 					path,
@@ -181,7 +187,7 @@ crawler_memory_gib = 2
 					t.Fatalf("load: %v", err)
 				}
 
-				if tc.ok && (!c.AllowlistOnly || c.SizeLimitBytes != 8<<20 || c.CrawlMemoryBytes != 2<<30) {
+				if tc.ok && (!c.AllowlistOnly || c.Crawler.SizeLimitBytes != 8<<20 || c.Crawler.Settle != 2*time.Second) {
 					t.Fatal(c)
 				}
 			},
@@ -243,111 +249,13 @@ func TestValidateByteLimits(t *testing.T) {
 			tc.name,
 			func(t *testing.T) {
 				c := Defaults()
-				c.CaptureDSN = "postgresql://localhost/capture"
-				c.SharedDSN = "postgresql://localhost/shared"
-				c.CrawlMemoryBytes = 1
-				c.SizeLimitBytes = tc.size
-				c.NetworkRatio = tc.ratio
+				c.PG.CaptureDSN = "postgresql://localhost/capture"
+				c.PG.SharedDSN = "postgresql://localhost/shared"
+				c.Crawler.SizeLimitBytes = tc.size
+				c.Crawler.NetworkRatio = tc.ratio
 
 				if err := c.Validate(); (err == nil) != tc.wantOK {
 					t.Fatalf("validate: %v", err)
-				}
-			},
-		)
-	}
-}
-
-func TestWriteRoundTrip(t *testing.T) {
-	c := Defaults()
-	c.CrawlMemoryBytes = 3 << 30
-	c.SizeLimitBytes = 7 << 20
-	c.CaptureDSN = "postgresql://localhost/capture"
-	c.SharedDSN = "postgresql://localhost/shared"
-	dir := t.TempDir()
-	c.CaptureDSNFile = filepath.Join(dir, "capture")
-	c.SharedDSNFile = filepath.Join(dir, "shared")
-
-	for path, value := range map[string]string{
-		c.CaptureDSNFile: c.CaptureDSN,
-		c.SharedDSNFile:  c.SharedDSN,
-	} {
-		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	path := filepath.Join(dir, "config.toml")
-
-	if err := Write(path, c); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if got != c {
-		t.Fatal("configuration changed on round trip")
-	}
-
-	b, _ := os.ReadFile(path)
-	if strings.Contains(string(b), "components_manager") {
-		t.Fatal("userver configuration leaked")
-	}
-
-	for _, setting := range []string{
-		"crawler_memory_gib = 3",
-		"crawler_size_limit_mib = 7",
-	} {
-		if !strings.Contains(string(b), setting) {
-			t.Fatalf("missing human-readable setting %q", setting)
-		}
-	}
-}
-
-func TestWriteRejectsInexactUnits(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func(*Config)
-	}{
-		{
-			"memory",
-			func(c *Config) {
-				c.CrawlMemoryBytes++
-			},
-		},
-		{
-			"size",
-			func(c *Config) {
-				c.SizeLimitBytes++
-			},
-		},
-	} {
-		t.Run(
-			tc.name,
-			func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "config.toml")
-				const original = "existing configuration"
-
-				if err := os.WriteFile(path, []byte(original), 0600); err != nil {
-					t.Fatal(err)
-				}
-
-				c := Defaults()
-				tc.mutate(&c)
-
-				if err := Write(path, c); err == nil {
-					t.Fatal("accepted a size that cannot be written exactly")
-				}
-
-				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				if string(data) != original {
-					t.Fatal("invalid write modified the existing file")
 				}
 			},
 		)

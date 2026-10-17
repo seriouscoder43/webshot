@@ -7,8 +7,9 @@ credentials:
   egress: dev-egress
   migration: dev-migration
 daemon:
-  s3_endpoint: http://seaweedfs:8333
-  public_base_url: http://127.0.0.1:8333/webshot
   link_ratelimit_sec: 0
+  s3:
+    endpoint: http://seaweedfs:8333
+    public_base_url: http://127.0.0.1:8333/webshot
 observability:
   otlpEndpoint: http://lgtm.webshot-observability.svc:4318

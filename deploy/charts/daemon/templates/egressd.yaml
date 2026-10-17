@@ -31,7 +31,7 @@ spec:
         image: {{ index .Values.images "egressd" | quote }}
         args:
         - --config
-        - /config/egress.toml
+        - /config/egress.yaml
         ports:
         - name: proxy
           containerPort: 8080

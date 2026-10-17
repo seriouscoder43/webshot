@@ -34,7 +34,7 @@ func Start(
 		return nil, fmt.Errorf("capture proxy and trust certificate are required")
 	}
 
-	ready, stop := context.WithTimeout(ctx, c.DevtoolsStartup)
+	ready, stop := context.WithTimeout(ctx, c.Crawler.DevtoolsStartup)
 	defer stop()
 
 	if err := waitForNetwork(ready, "/proc/net/if_inet6"); err != nil {
@@ -74,7 +74,7 @@ func Start(
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(
 		ctx,
-		c.BrowserBinary,
+		"chromium",
 		"--headless=new",
 		"--ozone-platform=headless",
 		"--disable-gpu",

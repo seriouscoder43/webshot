@@ -101,7 +101,7 @@ an existing cluster to make this migration pass.
 
 Configuration lives in `deploy/values/common.yaml`, `dev.yaml` and `prod.yaml`.
 Capture limits and policy are defined once and used for daemon settings, quotas
-and probes. Helm renders the TOML ConfigMap. Credentials are mounted Secret files;
+and probes. Helm renders the daemon YAML ConfigMap from `daemon` and `capture` values. Credentials are mounted Secret files;
 production values contain Secret names, never passwords. cert-manager owns
 internal certificate creation and renewal. See [self-hosting](selfhost.md) for
 production prerequisites and maintenance procedures.

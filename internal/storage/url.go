@@ -15,5 +15,5 @@ func DownloadURL(
 	_ *http.Request,
 	id uuid.UUID,
 ) (string, error) {
-	return strings.TrimRight(c.PublicBaseURL, "/") + "/" + id.String() + ".wacz", nil
+	return strings.TrimRight(c.S3.PublicBaseURL, "/") + "/" + id.String() + ".wacz", nil
 }

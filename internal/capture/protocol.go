@@ -34,16 +34,13 @@ func Job(ctx context.Context) (uuid.UUID, bool) {
 // Options deliberately excludes all service credentials and infrastructure settings.
 func OptionsFrom(c config.Config) Options {
 	return Options{
-		HTTPSOnly:       c.HTTPSOnly,
-		URLBytesMax:     c.URLBytesMax,
-		SizeLimitBytes:  c.SizeLimitBytes,
-		RunSeconds:      int64(c.CrawlTimeout / time.Second),
-		StartupSeconds:  int64(c.DevtoolsStartup / time.Second),
-		PostLoadSeconds: int64(c.PostLoadDelay / time.Second),
-		IdleSeconds:     int64(c.NetIdleWait / time.Second),
-		ExtraSeconds:    int64(c.PageExtraDelay / time.Second),
-		BehaviorSeconds: int64(c.BehaviorTimeout / time.Second),
-		AssertText:      c.AssertTextPage,
+		HTTPSOnly:      c.HTTPSOnly,
+		URLBytesMax:    c.URLBytesMax,
+		SizeLimitBytes: c.Crawler.SizeLimitBytes,
+		RunSeconds:     int64(c.Crawler.RunTimeout / time.Second),
+		StartupSeconds: int64(c.Crawler.DevtoolsStartup / time.Second),
+		SettleSeconds:  int64(c.Crawler.Settle / time.Second),
+		AssertText:     c.Crawler.AssertTextPage,
 	}
 }
 
@@ -51,14 +48,11 @@ func (o Options) Config() config.Config {
 	c := config.Defaults()
 	c.HTTPSOnly = o.HTTPSOnly
 	c.URLBytesMax = o.URLBytesMax
-	c.SizeLimitBytes = o.SizeLimitBytes
-	c.CrawlTimeout = time.Duration(o.RunSeconds) * time.Second
-	c.DevtoolsStartup = time.Duration(o.StartupSeconds) * time.Second
-	c.PostLoadDelay = time.Duration(o.PostLoadSeconds) * time.Second
-	c.NetIdleWait = time.Duration(o.IdleSeconds) * time.Second
-	c.PageExtraDelay = time.Duration(o.ExtraSeconds) * time.Second
-	c.BehaviorTimeout = time.Duration(o.BehaviorSeconds) * time.Second
-	c.AssertTextPage = o.AssertText
+	c.Crawler.SizeLimitBytes = o.SizeLimitBytes
+	c.Crawler.RunTimeout = time.Duration(o.RunSeconds) * time.Second
+	c.Crawler.DevtoolsStartup = time.Duration(o.StartupSeconds) * time.Second
+	c.Crawler.Settle = time.Duration(o.SettleSeconds) * time.Second
+	c.Crawler.AssertTextPage = o.AssertText
 	c.StateDir = "/work"
 
 	return c
@@ -218,12 +212,12 @@ func Validate(r Result, c config.Config) error {
 		}
 
 		size += int64(len(v.Body) + headers)
-		if size > c.SizeLimitBytes {
+		if size > c.Crawler.SizeLimitBytes {
 			return ErrSizeLimit
 		}
 	}
 
-	if c.AssertTextPage && !utf8.Valid(e.Main.Body) {
+	if c.Crawler.AssertTextPage && !utf8.Valid(e.Main.Body) {
 		return &Failure{Code: "invalid_utf8"}
 	}
 

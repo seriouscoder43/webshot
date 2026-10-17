@@ -27,7 +27,7 @@ spec:
         image: {{ .Values.images.webshotd | quote }}
         args:
         - --config
-        - /config/webshot.toml
+        - /config/webshot.yaml
         - --init-storage
         securityContext:
           allowPrivilegeEscalation: false

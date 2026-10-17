@@ -58,7 +58,7 @@ failed attempts are never reused for subsequent jobs.
 Development and production use the same capture isolation. Production uses
 external PostgreSQL and S3, with an operator-owned gateway for TLS and public rate
 limits. No component proxies S3 downloads. API/admin/protocol listeners remain
-separate. Config is TOML and mounted files; no daemon environment settings
+separate. Config is YAML rendered by Helm and mounted files; no daemon environment settings
 are introduced.
 
 The private metrics listener exports `capture_queue_pending`,

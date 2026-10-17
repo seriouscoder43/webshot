@@ -63,9 +63,9 @@ func Run(ctx context.Context, c config.Config) error {
 	slog.Info(
 		"tracing configured",
 		"enabled",
-		c.TracingEnabled,
+		c.Tracing.Enabled,
 		"sample_ratio",
-		c.TracingSampleRatio,
+		c.Tracing.SampleRatio,
 	)
 	db, err := store.Open(ctx, c, tracer)
 	if err != nil {

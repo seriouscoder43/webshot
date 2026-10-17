@@ -21,8 +21,8 @@ import (
 func main() {
 	path := flag.String(
 		"config",
-		"config/dev.toml",
-		"TOML configuration file",
+		"",
+		"YAML configuration file",
 	)
 	initStorage := flag.Bool(
 		"init-storage",
@@ -34,6 +34,11 @@ func main() {
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
 		slog.Error("tracing error", "error", err)
 	}))
+	if *path == "" {
+		fmt.Fprintln(os.Stderr, "-config is required")
+		os.Exit(2)
+	}
+
 	c, err := config.Load(*path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

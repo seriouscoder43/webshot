@@ -20,7 +20,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -191,23 +190,20 @@ func setupBrowser(ctx context.Context, dir string) (func(), error) {
 	}
 
 	if *browserConfig == "" {
-		var settings map[string]any
-
-		if _, err := toml.DecodeFile("../config/dev.toml", &settings); err != nil {
-			return fail(err)
-		}
-
 		credentials, err := filepath.Abs("../secret/test_secdist.json")
 		if err != nil {
 			return fail(err)
 		}
 
-		settings["s3_endpoint"] = "http://127.0.0.1:8333"
-		settings["secdist_path"] = credentials
+		pg := map[string]any{}
+		settings := map[string]any{
+			"secdist_path": credentials,
+			"pg":           pg,
+		}
 
 		for _, field := range []string{
-			"pg_capture_meta_db_dsn_file",
-			"pg_shared_state_db_dsn_file",
+			"capture_meta_db_dsn_file",
+			"shared_state_db_dsn_file",
 		} {
 			path := filepath.Join(dir, field)
 
@@ -215,18 +211,17 @@ func setupBrowser(ctx context.Context, dir string) (func(), error) {
 				return fail(err)
 			}
 
-			settings[field] = path
+			pg[field] = path
 		}
 
-		var data bytes.Buffer
-
-		if err := toml.NewEncoder(&data).Encode(settings); err != nil {
+		data, err := yaml.Marshal(settings)
+		if err != nil {
 			return fail(err)
 		}
 
-		*browserConfig = filepath.Join(dir, "browser.toml")
+		*browserConfig = filepath.Join(dir, "browser.yaml")
 
-		if err := os.WriteFile(*browserConfig, data.Bytes(), 0600); err != nil {
+		if err := os.WriteFile(*browserConfig, data, 0600); err != nil {
 			return fail(err)
 		}
 	}

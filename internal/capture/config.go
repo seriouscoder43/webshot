@@ -6,37 +6,32 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/BurntSushi/toml"
+	"github.com/seriouscoder43/webshot/internal/config"
 )
 
 type Config struct {
-	ProtocolIP     string `toml:"-"`
-	ProtocolCA     string `toml:"protocol_ca"`
-	EgressCA       string `toml:"egress_ca"`
-	Generation     string `toml:"generation"`
-	Namespace      string `toml:"namespace"`
-	Image          string `toml:"image"`
-	API            string `toml:"kubernetes_api"`
-	TokenFile      string `toml:"kubernetes_token_file"`
-	CAFile         string `toml:"kubernetes_ca_file"`
-	ProtocolURL    string `toml:"protocol_url"`
-	ProtocolListen string `toml:"protocol_listen"`
-	TLSCert        string `toml:"tls_cert"`
-	TLSKey         string `toml:"tls_key"`
-	ProxyURL       string `toml:"proxy_url"`
-	SeccompProfile string `toml:"seccomp_profile"`
-	ScratchMiB     int64  `toml:"scratch_mib"`
+	ProtocolIP     string `yaml:"-"`
+	ProtocolCA     string `yaml:"protocol_ca"`
+	EgressCA       string `yaml:"egress_ca"`
+	Generation     string `yaml:"generation"`
+	Namespace      string `yaml:"namespace"`
+	Image          string `yaml:"image"`
+	API            string `yaml:"kubernetes_api"`
+	TokenFile      string `yaml:"kubernetes_token_file"`
+	CAFile         string `yaml:"kubernetes_ca_file"`
+	ProtocolURL    string `yaml:"protocol_url"`
+	ProtocolListen string `yaml:"protocol_listen"`
+	TLSCert        string `yaml:"tls_cert"`
+	TLSKey         string `yaml:"tls_key"`
+	ProxyURL       string `yaml:"proxy_url"`
+	SeccompProfile string `yaml:"seccomp_profile"`
+	ScratchMiB     int64  `yaml:"scratch_mib"`
 }
 
 func LoadConfig(path string) (Config, error) {
 	var s Config
-	md, err := toml.DecodeFile(path, &s)
-	if err != nil {
+	if err := config.DecodeFile(path, &s); err != nil {
 		return s, err
-	}
-
-	if len(md.Undecoded()) != 0 {
-		return s, fmt.Errorf("unknown capture configuration: %v", md.Undecoded())
 	}
 
 	if slices.Contains(

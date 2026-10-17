@@ -15,7 +15,7 @@ spec:
   containers:
     - name: verify
       image: {{ index .root.Values.images "verify-isolation" | quote }}
-      args: [--config, /verification/settings.json, --mode, {{ .mode | quote }}]
+      args: [--config, /verification/settings.yaml, --mode, {{ .mode | quote }}]
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true

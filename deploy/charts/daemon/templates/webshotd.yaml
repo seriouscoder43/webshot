@@ -31,7 +31,7 @@ spec:
         image: {{ index .Values.images "webshotd" | quote }}
         args:
         - --config
-        - /config/webshot.toml
+        - /config/webshot.yaml
         ports:
         - name: public
           containerPort: 8080

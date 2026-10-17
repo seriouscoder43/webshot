@@ -24,13 +24,12 @@ type Exchange = archive.Exchange
 
 // Options defines model for Options.
 type Options struct {
-	AssertText      bool  `json:"assert_text"`
-	BehaviorSeconds int64 `json:"behavior_seconds"`
-	ExtraSeconds    int64 `json:"extra_seconds"`
-	HTTPSOnly       bool  `json:"https_only"`
-	IdleSeconds     int64 `json:"idle_seconds"`
-	PostLoadSeconds int64 `json:"post_load_seconds"`
-	RunSeconds      int64 `json:"run_seconds"`
+	AssertText bool  `json:"assert_text"`
+	HTTPSOnly  bool  `json:"https_only"`
+	RunSeconds int64 `json:"run_seconds"`
+
+	// SettleSeconds Time to wait after page load before collecting the capture.
+	SettleSeconds int64 `json:"settle_seconds"`
 
 	// SizeLimitBytes Capture body limit in bytes.
 	SizeLimitBytes int64 `json:"size_limit_bytes"`

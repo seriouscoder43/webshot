@@ -47,4 +47,4 @@ observability:
 The collector appends `/v1/traces`, `/v1/metrics` and `/v1/logs`. The endpoint is
 required; deployment fails while it is empty or a placeholder. Credentials in the
 URL are rejected, and authentication headers are not currently exposed.
-Production samples 10% of new root traces (`daemon.tracing_sample_ratio`).
+Production samples 10% of new root traces (`daemon.tracing.sample_ratio`).

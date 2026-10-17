@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -159,11 +158,11 @@ func named(t *testing.T, objects []object, kind, name string) object {
 	return nil
 }
 
-func tomlConfig(t *testing.T, config object, name string) object {
+func yamlConfig(t *testing.T, config object, name string) object {
 	t.Helper()
 	var result object
 
-	if _, err := toml.Decode(config["data"].(object)[name].(string), &result); err != nil {
+	if err := yaml.Unmarshal([]byte(config["data"].(object)[name].(string)), &result); err != nil {
 		t.Fatal(err)
 	}
 
@@ -183,11 +182,11 @@ func TestDeploymentBoundaries(t *testing.T) {
 				configs := map[string]object{}
 
 				for name := range config["data"].(object) {
-					configs[name] = tomlConfig(t, config, name)
+					configs[name] = yamlConfig(t, config, name)
 				}
 
-				if _, exists := configs["webshot.toml"]["pg_capture_meta_db_dsn"]; exists {
-					t.Fatal("plaintext database credential in TOML")
+				if _, exists := configs["webshot.yaml"]["pg_capture_meta_db_dsn"]; exists {
+					t.Fatal("plaintext database credential in configuration")
 				}
 
 				schemaData, err := os.ReadFile("charts/foundation/values.schema.json")
@@ -201,17 +200,30 @@ func TestDeploymentBoundaries(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				properties := schema["properties"].(object)["daemon"].(object)["properties"].(object)
+				var checkIntegers func(properties, settings object)
+				checkIntegers = func(properties, settings object) {
+					for key, property := range properties {
+						value, exists := settings[key]
+						if !exists {
+							continue
+						}
 
-				for key, property := range properties {
-					if value, exists := configs["webshot.toml"][key]; exists && property.(object)["type"] == "integer" {
-						if _, ok := value.(int64); !ok {
-							t.Fatalf("TOML integer became %T: %s", value, key)
+						switch property.(object)["type"] {
+						case "integer":
+							if _, ok := value.(int); !ok {
+								t.Fatalf("YAML integer became %T: %s", value, key)
+							}
+						case "object":
+							checkIntegers(property.(object)["properties"].(object), value.(object))
 						}
 					}
 				}
+				checkIntegers(
+					schema["properties"].(object)["daemon"].(object)["properties"].(object),
+					configs["webshot.yaml"],
+				)
 
-				if configs["webshot.toml"]["tracing_endpoint"] != "http://otel-collector.webshot-observability.svc:4318/v1/traces" {
+				if configs["webshot.yaml"]["tracing"].(object)["endpoint"] != "http://otel-collector.webshot-observability.svc:4318/v1/traces" {
 					t.Fatal("webshotd does not export traces to the telemetry collector")
 				}
 
@@ -246,14 +258,14 @@ func TestDeploymentBoundaries(t *testing.T) {
 					t.Fatal("telemetry collector cannot scrape webshotd metrics")
 				}
 
-				generation := configs["capture.toml"]["generation"].(string)
+				generation := configs["capture.yaml"]["generation"].(string)
 				profileBytes, err := os.ReadFile("security/captured.json")
 				if err != nil {
 					t.Fatal(err)
 				}
 				profileHash := fmt.Sprintf("%x", sha256.Sum256(profileBytes))
 				profilePath := "webshot/captured-" + profileHash + ".json"
-				if configs["capture.toml"]["seccomp_profile"] != profilePath {
+				if configs["capture.yaml"]["seccomp_profile"] != profilePath {
 					t.Fatal("capture profile path does not identify its exact contents")
 				}
 				profile := named(t, foundation, "ConfigMap", "webshot-profile-"+profileHash)
@@ -279,11 +291,30 @@ func TestDeploymentBoundaries(t *testing.T) {
 				}
 				verification := named(t, daemons, "ConfigMap", "webshot-verification-"+generation)
 				var verificationSettings object
-				if err := json.Unmarshal([]byte(verification["data"].(object)["settings.json"].(string)), &verificationSettings); err != nil {
+				if err := yaml.Unmarshal([]byte(verification["data"].(object)["settings.yaml"].(string)), &verificationSettings); err != nil {
 					t.Fatal(err)
 				}
-				if verificationSettings["seccompProfile"] != profilePath || verificationSettings["prepareImage"] != settings["images"].(object)["prepare-node"] {
+				if verificationSettings["seccomp_profile"] != profilePath || verificationSettings["prepare_image"] != settings["images"].(object)["prepare-node"] {
 					t.Fatal("verifier and installer disagree on the expected profile or image")
+				}
+				for _, namespace := range []string{"webshot-capture", "webshot-probe"} {
+					var limits object
+					for _, item := range foundation {
+						metadata := item["metadata"].(object)
+						if item["kind"] == "LimitRange" && metadata["name"] == "capture-resources" && metadata["namespace"] == namespace {
+							limits = item["spec"].(object)["limits"].([]any)[0].(object)
+						}
+					}
+					if limits == nil {
+						t.Fatalf("%s has no capture resource defaults", namespace)
+					}
+					capture := settings["capture"].(object)
+					for _, name := range []string{"default", "defaultRequest"} {
+						resources := limits[name].(object)
+						if resources["cpu"] != fmt.Sprint(capture["cpu"]) || resources["memory"] != fmt.Sprintf("%vGi", capture["memoryGiB"]) {
+							t.Fatalf("%s %s resources differ from capture values: %v", namespace, name, resources)
+						}
+					}
 				}
 				probeQuota := named(t, foundation, "ResourceQuota", "probe-budget")
 				if probeQuota["metadata"].(object)["namespace"] != "webshot-probe" || probeQuota["spec"].(object)["hard"].(object)["pods"] != "1" {
@@ -393,7 +424,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 					"ConfigMap",
 					"webshot-config",
 				)
-				if tomlConfig(t, changed, "capture.toml")["generation"] == generation {
+				if yamlConfig(t, changed, "capture.yaml")["generation"] == generation {
 					t.Fatal("capture image change did not invalidate verification")
 				}
 			},

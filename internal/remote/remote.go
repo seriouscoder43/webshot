@@ -73,7 +73,7 @@ func (r *Runner) Capture(
 				return archive.Result{}, err
 			}
 
-			p, err = r.Kube.Create(ctx, a, r.Config)
+			p, err = r.Kube.Create(ctx, a)
 			if kube.CreationRejected(err) {
 				if _, resetErr := r.DB.Shared.Exec(
 					ctx,
@@ -161,11 +161,11 @@ func (r *Runner) Capture(
 				return out, err
 			}
 
-			if int64(len(out.WACZ)) > r.Config.SizeLimitBytes {
+			if int64(len(out.WACZ)) > r.Config.Crawler.SizeLimitBytes {
 				return archive.Result{}, capture.ErrSizeLimit
 			}
 
-			if a.Downloaded > int64(len(out.WACZ))*r.Config.NetworkRatio {
+			if a.Downloaded > int64(len(out.WACZ))*r.Config.Crawler.NetworkRatio {
 				return archive.Result{}, &capture.Failure{Code: "network_limit"}
 			}
 
@@ -263,7 +263,7 @@ func (r *Runner) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/assignment", r.assignment)
 	mux.HandleFunc("POST /v1/policy", r.policy)
 	mux.HandleFunc("PUT /v1/result", r.result)
-	slots := make(chan struct{}, r.Config.CrawlConcurrency*4)
+	slots := make(chan struct{}, r.Config.Crawler.Concurrency*4)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		select {
@@ -278,7 +278,7 @@ func (r *Runner) Handler() http.Handler {
 
 		ctx, cancel := context.WithTimeout(
 			req.Context(),
-			r.Config.CrawlTimeout+r.Config.CrawlOverhead,
+			r.Config.Crawler.RunTimeout+r.Config.Crawler.Overhead,
 		)
 		defer cancel()
 
@@ -414,7 +414,7 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 	}()
 
 	var result capture.Result
-	limit := r.Config.SizeLimitBytes*2 + 2<<20
+	limit := r.Config.Crawler.SizeLimitBytes*2 + 2<<20
 
 	if err := json.UnmarshalRead(
 		http.MaxBytesReader(w, req.Body, limit),

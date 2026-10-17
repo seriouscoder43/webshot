@@ -172,128 +172,146 @@
     "daemon": {
       "type": "object",
       "required": [
-        "s3_endpoint",
-        "s3_bucket",
-        "public_base_url"
+        "s3"
       ],
       "properties": {
-        "tracing_enabled": {
-          "type": "boolean"
-        },
-        "tracing_endpoint": {
-          "type": "string",
-          "not": {
-            "pattern": "REPLACE|CHANGE_ME"
-          }
-        },
-        "tracing_sample_ratio": {
-          "type": "number"
-        },
-        "pg_max_connections": {
-          "type": "integer"
-        },
-        "s3_bucket": {
-          "type": "string",
-          "not": {
-            "pattern": "REPLACE|CHANGE_ME"
-          }
-        },
-        "s3_endpoint": {
-          "type": "string",
-          "pattern": "^https?://[^ ]+$",
-          "minLength": 8,
-          "not": {
-            "pattern": "REPLACE|CHANGE_ME"
-          }
-        },
-        "s3_region": {
-          "type": "string",
-          "not": {
-            "pattern": "REPLACE|CHANGE_ME"
-          }
-        },
-        "public_base_url": {
-          "type": "string",
-          "pattern": "^https?://[^ ]+$",
-          "minLength": 8,
-          "not": {
-            "pattern": "REPLACE|CHANGE_ME"
-          }
-        },
-        "s3_timeout_ms": {
-          "type": "integer"
-        },
-        "s3_use_sts": {
-          "type": "boolean"
-        },
-        "s3_credentials_endpoint": {
-          "type": "string",
-          "not": {
-            "pattern": "REPLACE|CHANGE_ME"
-          }
-        },
-        "s3_credentials_duration_sec": {
-          "type": "integer"
-        },
-        "s3_credentials_refresh_margin_sec": {
-          "type": "integer"
-        },
-        "s3_credentials_refresh_retry_sec": {
-          "type": "integer"
-        },
         "url_bytes_max": {
-          "type": "integer"
-        },
-        "captures_page_max": {
-          "type": "integer"
-        },
-        "captures_per_link_max": {
-          "type": "integer"
-        },
-        "captures_links_per_page_max": {
-          "type": "integer"
-        },
-        "link_ratelimit_sec": {
-          "type": "integer"
-        },
-        "crawl_job_retention_sec": {
-          "type": "integer"
-        },
-        "crawl_job_cleanup_interval_sec": {
-          "type": "integer"
-        },
-        "purge_job_timeout_sec": {
-          "type": "integer"
-        },
-        "purge_delete_batch_size": {
           "type": "integer"
         },
         "max_requests": {
           "type": "integer"
         },
-        "crawler_post_load_delay_sec": {
+        "link_ratelimit_sec": {
           "type": "integer"
         },
-        "crawler_net_idle_wait_sec": {
-          "type": "integer"
+        "tracing": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "endpoint": {
+              "type": "string",
+              "not": {
+                "pattern": "REPLACE|CHANGE_ME"
+              }
+            },
+            "sample_ratio": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
         },
-        "crawler_page_extra_delay_sec": {
-          "type": "integer"
+        "pg": {
+          "type": "object",
+          "properties": {
+            "max_connections": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
         },
-        "crawler_behavior_timeout_sec": {
-          "type": "integer"
+        "s3": {
+          "type": "object",
+          "required": [
+            "endpoint",
+            "bucket",
+            "public_base_url"
+          ],
+          "properties": {
+            "bucket": {
+              "type": "string",
+              "not": {
+                "pattern": "REPLACE|CHANGE_ME"
+              }
+            },
+            "endpoint": {
+              "type": "string",
+              "pattern": "^https?://[^ ]+$",
+              "minLength": 8,
+              "not": {
+                "pattern": "REPLACE|CHANGE_ME"
+              }
+            },
+            "region": {
+              "type": "string",
+              "not": {
+                "pattern": "REPLACE|CHANGE_ME"
+              }
+            },
+            "public_base_url": {
+              "type": "string",
+              "pattern": "^https?://[^ ]+$",
+              "minLength": 8,
+              "not": {
+                "pattern": "REPLACE|CHANGE_ME"
+              }
+            },
+            "use_sts": {
+              "type": "boolean"
+            },
+            "credentials_endpoint": {
+              "type": "string",
+              "not": {
+                "pattern": "REPLACE|CHANGE_ME"
+              }
+            }
+          },
+          "additionalProperties": false
         },
-        "crawler_devtools_startup_timeout_sec": {
-          "type": "integer"
+        "captures": {
+          "type": "object",
+          "properties": {
+            "page_max": {
+              "type": "integer"
+            },
+            "per_link_max": {
+              "type": "integer"
+            },
+            "links_per_page_max": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
         },
-        "crawler_cdp_handshake_timeout_sec": {
-          "type": "integer"
+        "crawl_job": {
+          "type": "object",
+          "properties": {
+            "retention_sec": {
+              "type": "integer"
+            },
+            "cleanup_interval_sec": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
         },
-        "crawler_cdp_command_timeout_sec": {
-          "type": "integer"
+        "purge": {
+          "type": "object",
+          "properties": {
+            "job_timeout_sec": {
+              "type": "integer"
+            },
+            "delete_batch_size": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
         },
-        "crawler_assert_url_is_text_page": {
-          "type": "boolean"
+        "crawler": {
+          "type": "object",
+          "properties": {
+            "settle_sec": {
+              "type": "integer"
+            },
+            "devtools_startup_timeout_sec": {
+              "type": "integer"
+            },
+            "assert_url_is_text_page": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

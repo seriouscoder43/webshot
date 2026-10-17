@@ -54,14 +54,19 @@ func (p *credentialProvider) set(v aws.Credentials) {
 	p.mu.Unlock()
 }
 
+const (
+	requestTimeout      = 3 * time.Second
+	credentialsDuration = time.Hour
+	refreshMargin       = 5 * time.Minute
+	refreshRetry        = time.Minute
+)
+
 type Client struct {
 	tracer   trace.Tracer
 	api      *s3.Client
 	bucket   string
-	timeout  time.Duration
 	provider *credentialProvider
 	sts      *sts.Client
-	config   config.Config
 }
 
 func New(
@@ -85,13 +90,13 @@ func New(
 	}
 
 	cfg := aws.Config{
-		Region: c.S3Region,
+		Region: c.S3.Region,
 		Credentials: credentials.NewStaticCredentialsProvider(
 			secrets.S3.AccessKey,
 			secrets.S3.SecretKey,
 			secrets.S3.SessionToken,
 		),
-		HTTPClient: &http.Client{Timeout: c.S3Timeout},
+		HTTPClient: &http.Client{Timeout: requestTimeout},
 		Retryer: func() aws.Retryer {
 			return aws.NopRetryer{}
 		},
@@ -99,13 +104,11 @@ func New(
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 	}
 	client := &Client{
-		tracer:  tracer,
-		bucket:  c.S3Bucket,
-		timeout: c.S3Timeout,
-		config:  c,
+		tracer: tracer,
+		bucket: c.S3.Bucket,
 	}
 
-	if c.S3UseSTS {
+	if c.S3.UseSTS {
 		// The signing source is explicitly the configured static key, never the ambient SDK chain.
 		stsCfg := cfg
 		stsCfg.Credentials = credentials.NewStaticCredentialsProvider(
@@ -116,7 +119,7 @@ func New(
 		client.sts = sts.NewFromConfig(
 			stsCfg,
 			func(o *sts.Options) {
-				o.BaseEndpoint = aws.String(c.STSEndpoint)
+				o.BaseEndpoint = aws.String(c.S3.CredentialsEndpoint)
 			},
 		)
 		client.provider = &credentialProvider{}
@@ -131,7 +134,7 @@ func New(
 	client.api = s3.NewFromConfig(
 		cfg,
 		func(o *s3.Options) {
-			o.BaseEndpoint = aws.String(c.S3Endpoint)
+			o.BaseEndpoint = aws.String(c.S3.Endpoint)
 			o.UsePathStyle = true
 		},
 	)
@@ -166,7 +169,7 @@ func (c *Client) refresh(ctx context.Context) (err error) {
 			RoleArn:         aws.String("ephemeral_s3_credentials"),
 			RoleSessionName: aws.String(uuid.New().String()),
 			Policy:          &policy,
-			DurationSeconds: aws.Int32(int32(c.config.STSDuration / time.Second)),
+			DurationSeconds: aws.Int32(int32(credentialsDuration / time.Second)),
 		},
 	)
 	if err != nil {
@@ -206,7 +209,7 @@ func (c *Client) RefreshLoop(ctx context.Context) {
 		c.provider.mu.RUnlock()
 		delay := max(
 			time.Second,
-			time.Until(expiry)-c.config.STSRefreshMargin,
+			time.Until(expiry)-refreshMargin,
 		)
 		timer := time.NewTimer(delay)
 
@@ -222,7 +225,7 @@ func (c *Client) RefreshLoop(ctx context.Context) {
 				break
 			}
 
-			retry := time.NewTimer(c.config.STSRefreshRetry)
+			retry := time.NewTimer(refreshRetry)
 
 			select {
 			case <-ctx.Done():
@@ -249,7 +252,7 @@ func (c *Client) Put(
 		telemetry.End(span, err)
 	}()
 
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
 	_, err = c.api.PutObject(
@@ -276,7 +279,7 @@ func (c *Client) Delete(ctx context.Context, id uuid.UUID) (err error) {
 		telemetry.End(span, err)
 	}()
 
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
 	_, err = c.api.DeleteObject(

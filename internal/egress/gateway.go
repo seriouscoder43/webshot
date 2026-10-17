@@ -111,7 +111,7 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 		a.id,
 		g.Instance,
 		n,
-		g.Config.SizeLimitBytes*g.Config.NetworkRatio,
+		g.Config.Crawler.SizeLimitBytes*g.Config.Crawler.NetworkRatio,
 	)
 	if err != nil {
 		return err

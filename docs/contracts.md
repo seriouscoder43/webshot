@@ -14,7 +14,7 @@ Source-of-truth schemas live under `schema/`:
 Public DTOs are generated into `internal/api/` by `go generate ./internal/api`.
 The generator uses oapi-codegen with the standard `uuid.UUID` type. The service
 uses standard JSON v2 and rejects unknown request fields. OpenAPI remains YAML
-because that is its native source format; service and runtime settings are TOML.
+because that is its native source format; service and runtime settings are YAML.
 
 When a schema changes, keep these aligned in the same change:
 

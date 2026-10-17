@@ -21,7 +21,7 @@ import (
 var browserConfig = flag.String(
 	"browser-config",
 	"",
-	"host TOML for S3 tests; empty generates suite-local configuration",
+	"host YAML for S3 tests; empty generates suite-local configuration",
 )
 
 var browserURL = flag.String(

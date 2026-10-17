@@ -56,8 +56,8 @@ func TestExportAndShutdown(t *testing.T) {
 	defer server.Close()
 
 	c := config.Defaults()
-	c.TracingEnabled = true
-	c.TracingEndpoint = server.URL + "/custom/v1/traces"
+	c.Tracing.Enabled = true
+	c.Tracing.Endpoint = server.URL + "/custom/v1/traces"
 	provider, err := New(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)

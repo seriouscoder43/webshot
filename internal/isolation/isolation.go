@@ -17,20 +17,17 @@ import (
 	"time"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
-	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/kube"
 	"github.com/seriouscoder43/webshot/internal/store"
 )
 
 type Config struct {
-	Image          string   `json:"image"`
-	Generation     string   `json:"generation"`
-	CPU            int64    `json:"cpu"`
-	MemoryGiB      int64    `json:"memoryGiB"`
-	ScratchMiB     int64    `json:"scratchMiB"`
-	Blocked        []string `json:"blocked"`
-	SeccompProfile string   `json:"seccompProfile"`
-	PrepareImage   string   `json:"prepareImage"`
+	Image          string   `yaml:"image"`
+	Generation     string   `yaml:"generation"`
+	ScratchMiB     int64    `yaml:"scratch_mib"`
+	Blocked        []string `yaml:"blocked"`
+	SeccompProfile string   `yaml:"seccomp_profile"`
+	PrepareImage   string   `yaml:"prepare_image"`
 }
 
 type client struct {
@@ -125,9 +122,6 @@ func (c client) probe(
 	a := store.Attempt{
 		Deadline: time.Now().Add(60 * time.Second),
 	}
-	cfg := config.Defaults()
-	cfg.CrawlCPUCores = s.CPU
-	cfg.CrawlMemoryBytes = s.MemoryGiB << 30
 	pod := kube.Manifest(
 		capture.Config{
 			Image:          s.Image,
@@ -136,7 +130,6 @@ func (c client) probe(
 			ScratchMiB:     s.ScratchMiB,
 		},
 		a,
-		cfg,
 	)
 	meta := pod["metadata"].(map[string]any)
 	stage := "restrictions"

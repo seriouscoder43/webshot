@@ -216,9 +216,9 @@ func database(t *testing.T) (*store.Store, config.Config) {
 		)
 
 		if i == 0 {
-			c.CaptureDSN = dsn
+			c.PG.CaptureDSN = dsn
 		} else {
-			c.SharedDSN = dsn
+			c.PG.SharedDSN = dsn
 		}
 	}
 

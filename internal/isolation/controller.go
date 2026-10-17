@@ -2,13 +2,10 @@ package isolation
 
 import (
 	"context"
-	"encoding/json/v2"
 	"fmt"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +13,7 @@ import (
 	"time"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
+	"github.com/seriouscoder43/webshot/internal/config"
 )
 
 const eligibility = "webshot.io/capture-isolation"
@@ -135,14 +133,10 @@ func (c client) prepared(ctx context.Context, s Config) (map[string]bool, error)
 
 func load(path string) (Config, client, error) {
 	var s Config
-	data, err := os.ReadFile(path)
-	if err != nil {
+	if err := config.DecodeFile(path, &s); err != nil {
 		return s, client{}, err
 	}
-	if err = json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
-		return s, client{}, err
-	}
-	if s.MemoryGiB <= 0 || s.MemoryGiB > math.MaxInt64>>30 || s.CPU <= 0 || s.ScratchMiB <= 0 ||
+	if s.ScratchMiB <= 0 ||
 		!regexp.MustCompile(`^webshot/captured-[a-f0-9]{64}\.json$`).MatchString(s.SeccompProfile) ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(s.Generation) || s.Image == "" || s.PrepareImage == "" {
 		return s, client{}, fmt.Errorf("invalid verification configuration")

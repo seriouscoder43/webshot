@@ -66,7 +66,7 @@ func Open(
 		}
 
 		cfg.ConnConfig.Tracer = newQueryTracer(tracer, database)
-		cfg.MaxConns = c.PGMaxConnections
+		cfg.MaxConns = c.PG.MaxConnections
 		cfg.MinConns = 1
 		cfg.ConnConfig.ConnectTimeout = 5 * time.Second
 		// Refuse a read-only endpoint; topology and failover belong to infrastructure.
@@ -101,12 +101,12 @@ func Open(
 
 		return pool, nil
 	}
-	a, err := open(c.CaptureDSN, "capture_meta_db")
+	a, err := open(c.PG.CaptureDSN, "capture_meta_db")
 	if err != nil {
 		return nil, fmt.Errorf("capture database: %w", err)
 	}
 
-	b, err := open(c.SharedDSN, "shared_state_db")
+	b, err := open(c.PG.SharedDSN, "shared_state_db")
 	if err != nil {
 		a.Close()
 

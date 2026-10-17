@@ -58,7 +58,7 @@ manually owned stack resources require a deliberate migration, not Helm adoption
 | `credentials.egress` | `shared-dsn` | egressd |
 | `credentials.migration` | `capture-dsn`, `shared-dsn` | migration Job |
 
-The DSN file keys replace plaintext TOML DSNs; old keys are rejected. S3 uses the
+The DSN file keys replace plaintext DSN settings; old keys are rejected. S3 uses the
 existing secdist JSON format. Both databases must exist and be writable primaries.
 The separate migration role owns DDL; daemons check the schema contract and never
 migrate. Give the egress role only the grants in

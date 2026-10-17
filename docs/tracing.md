@@ -1,19 +1,21 @@
 # Tracing
 
 `webshotd` exports OpenTelemetry spans using OTLP/HTTP with protobuf encoding.
-Configure the collector's full traces URL in TOML:
+Configure the collector's full traces URL under `daemon` in `deploy/values/`:
 
-```toml
-tracing_enabled = true
-tracing_endpoint = "http://otel-collector:4318/v1/traces"
-tracing_sample_ratio = 1.0
+```yaml
+daemon:
+  tracing:
+    enabled: true
+    endpoint: http://otel-collector:4318/v1/traces
+    sample_ratio: 1.0
 ```
 
 Tracing export is disabled by default. To receive spans, provide a reachable
 collector; there is no alternate exporter. The endpoint includes the path and accepts HTTP
 or HTTPS using the system trust store. URL credentials, query strings and
 fragments are rejected. Authentication headers and custom trust configuration
-are not currently exposed. Configuration uses TOML, not new environment variables.
+are not currently exposed. Configuration uses YAML, not new environment variables.
 
 The service name is `webshotd`. Sampling is parent-based: the ratio applies to
 new root traces, while valid incoming W3C `traceparent`/`tracestate` sampling

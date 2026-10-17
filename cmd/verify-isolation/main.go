@@ -15,7 +15,7 @@ import (
 func main() {
 	path := flag.String(
 		"config",
-		"/verification/settings.json",
+		"/verification/settings.yaml",
 		"verification configuration",
 	)
 	mode := flag.String("mode", "controller", "controller or wait")

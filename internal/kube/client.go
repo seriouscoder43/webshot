@@ -18,7 +18,6 @@ import (
 
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/certificates"
-	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/store"
 )
 
@@ -211,7 +210,6 @@ func (c *Client) Get(ctx context.Context, a store.Attempt) (Pod, error) {
 func (c *Client) Create(
 	ctx context.Context,
 	a store.Attempt,
-	limits config.Config,
 ) (Pod, error) {
 	cfg := c.Config
 	protocol, err := url.Parse(cfg.ProtocolURL)
@@ -267,7 +265,7 @@ func (c *Client) Create(
 	}
 
 	var p Pod
-	err = c.request(ctx, "POST", "pods", Manifest(cfg, a, limits), &p)
+	err = c.request(ctx, "POST", "pods", Manifest(cfg, a), &p)
 
 	return p, err
 }
@@ -313,12 +311,10 @@ func (c *Client) DeleteSecret(ctx context.Context, a store.Attempt) error {
 func Manifest(
 	s capture.Config,
 	a store.Attempt,
-	c config.Config,
 ) map[string]any {
 	seconds := max(int64(time.Until(a.Deadline).Seconds()), 1)
+	// CPU and memory come from the namespace LimitRange.
 	resources := map[string]string{
-		"cpu":               fmt.Sprint(c.CrawlCPUCores),
-		"memory":            fmt.Sprint(c.CrawlMemoryBytes),
 		"ephemeral-storage": fmt.Sprintf("%dMi", s.ScratchMiB),
 	}
 

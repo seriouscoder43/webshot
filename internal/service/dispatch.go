@@ -59,8 +59,8 @@ func (s *Service) dispatch() {
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 		_, err := s.DB.Claim(
 			ctx,
-			s.Config.CrawlConcurrency,
-			s.Config.CrawlTimeout+s.Config.CrawlOverhead,
+			s.Config.Crawler.Concurrency,
+			s.Config.Crawler.RunTimeout+s.Config.Crawler.Overhead,
 		)
 		if err != nil {
 			s.Error(ctx, "capture", "claim", err)

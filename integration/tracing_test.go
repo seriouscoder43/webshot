@@ -54,7 +54,7 @@ func TestAsyncJobTracing(t *testing.T) {
 				}))
 				defer endpoint.Close()
 
-				c.S3Endpoint = endpoint.URL
+				c.S3.Endpoint = endpoint.URL
 				c.SecdistPath = filepath.Join(t.TempDir(), "secdist.json")
 
 				if err := os.WriteFile(

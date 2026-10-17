@@ -535,7 +535,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		r.Context(),
 		l.Key,
 		r.URL.Query().Get("page_token"),
-		s.Config.CapturesPageMax,
+		s.Config.Captures.PageMax,
 	)
 	if err != nil {
 		s.pageError(r.Context(), w, err)
@@ -580,8 +580,8 @@ func (s *Service) listPrefix(w http.ResponseWriter, r *http.Request) {
 		r.Context(),
 		l.Key,
 		r.URL.Query().Get("page_token"),
-		s.Config.CapturesLinksPerPageMax,
-		s.Config.CapturesPerLinkMax,
+		s.Config.Captures.LinksPerPageMax,
+		s.Config.Captures.PerLinkMax,
 	)
 	if err != nil {
 		s.pageError(r.Context(), w, err)

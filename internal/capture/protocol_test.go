@@ -14,7 +14,7 @@ import (
 
 func TestOptionsPreserveByteLimit(t *testing.T) {
 	c := config.Defaults()
-	c.SizeLimitBytes = 12345
+	c.Crawler.SizeLimitBytes = 12345
 	data, err := json.Marshal(OptionsFrom(c))
 	if err != nil {
 		t.Fatal(err)
@@ -26,8 +26,8 @@ func TestOptionsPreserveByteLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := options.Config().SizeLimitBytes; got != c.SizeLimitBytes {
-		t.Fatalf("worker limit = %d, want %d bytes", got, c.SizeLimitBytes)
+	if got := options.Config().Crawler.SizeLimitBytes; got != c.Crawler.SizeLimitBytes {
+		t.Fatalf("worker limit = %d, want %d bytes", got, c.Crawler.SizeLimitBytes)
 	}
 
 	var fields map[string]any
@@ -43,7 +43,7 @@ func TestOptionsPreserveByteLimit(t *testing.T) {
 
 func TestWorkerBodyByteLimit(t *testing.T) {
 	c := config.Defaults()
-	c.SizeLimitBytes = 3
+	c.Crawler.SizeLimitBytes = 3
 	r := Result{
 		Exchange: archive.Exchange{
 			SeedURL: "https://example.org",
@@ -85,7 +85,7 @@ func TestRejectWorkerArchiveInjection(t *testing.T) {
 		},
 	} {
 		c := config.Defaults()
-		c.SizeLimitBytes = 1 << 20
+		c.Crawler.SizeLimitBytes = 1 << 20
 		r := Result{
 			Exchange: archive.Exchange{
 				SeedURL: "https://example.org",

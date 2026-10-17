@@ -6,30 +6,27 @@ import (
 	"time"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
-	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/store"
 )
 
-func TestManifestMemoryBytes(t *testing.T) {
-	c := config.Defaults()
-	c.CrawlMemoryBytes = 123456789
+func TestManifestResources(t *testing.T) {
 	pod := Manifest(
-		capture.Config{},
+		capture.Config{ScratchMiB: 64},
 		store.Attempt{Deadline: time.Now().Add(time.Minute)},
-		c,
 	)
 	container := pod["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
 	resources := container["resources"].(map[string]any)
 
 	for _, name := range []string{"requests", "limits"} {
-		if got := resources[name].(map[string]string)["memory"]; got != "123456789" {
-			t.Fatalf("%s memory = %q, want byte quantity", name, got)
+		got := resources[name].(map[string]string)
+		if len(got) != 1 || got["ephemeral-storage"] != "64Mi" {
+			t.Fatalf("%s = %v, want only scratch storage; CPU and memory come from the LimitRange", name, got)
 		}
 	}
 }
 
 func TestManifestSupportedNodes(t *testing.T) {
-	pod := Manifest(capture.Config{Generation: "generation"}, store.Attempt{}, config.Defaults())
+	pod := Manifest(capture.Config{Generation: "generation"}, store.Attempt{})
 	spec := pod["spec"].(map[string]any)
 	selector := spec["nodeSelector"].(map[string]string)
 	if selector["kubernetes.io/os"] != "linux" || selector["webshot.io/capture-node"] != "true" || selector["webshot.io/capture-isolation"] != "generation" {
@@ -53,7 +50,7 @@ func TestPreparationFailureIsDefinitive(t *testing.T) {
 		ProtocolURL: "https://127.0.0.1:8443",
 		ProtocolCA:  filepath.Join(t.TempDir(), "missing-ca"),
 	}}
-	_, err := client.Create(t.Context(), store.Attempt{}, config.Defaults())
+	_, err := client.Create(t.Context(), store.Attempt{})
 	if err == nil || !CreationRejected(err) {
 		t.Fatalf(
 			"preparation failure retained ambiguous creation: %v",

@@ -3,12 +3,12 @@
 Use Go 1.27 from devenv (`pkgs.go_1_27`). Use ordinary Go integers, strings,
 errors, goroutines and contexts. Validate external configuration and protocol
 boundaries; do not reproduce the previous checked-arithmetic/type framework.
-Keep runtime memory and capture size limits in bytes; convert TOML GiB/MiB inputs
+Keep runtime memory and capture size limits in bytes; convert YAML GiB/MiB inputs
 once when loading configuration. Keep runtime time settings as `time.Duration`;
-convert TOML seconds/milliseconds and protocol seconds at their boundaries.
+convert YAML seconds/milliseconds and protocol seconds at their boundaries.
 
 Use the standard `uuid` and `encoding/json/v2` packages. Dependencies remain
-appropriate for PostgreSQL, S3, TOML, WHATWG URLs and browser protocols. Keep
+appropriate for PostgreSQL, S3, YAML, WHATWG URLs and browser protocols. Keep
 composition explicit in `internal/daemon`; avoid service locators and frameworks.
 
 All shipped Go binaries must build with `CGO_ENABLED=0`. Race tests enable cgo only for test instrumentation. Chromium and the trusted

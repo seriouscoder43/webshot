@@ -28,6 +28,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+const (
+	cdpHandshakeTimeout = 10 * time.Second
+	cdpCommandTimeout   = 10 * time.Second
+)
+
 type Runner struct {
 	ProxyURL, Token, CAFile string
 	Tracer                  trace.Tracer
@@ -68,7 +73,7 @@ func (r *Runner) attempt(
 	seed string,
 ) (archive.Exchange, error) {
 	c := r.Config
-	ctx, cancel := context.WithTimeout(parent, c.CrawlTimeout)
+	ctx, cancel := context.WithTimeout(parent, c.Crawler.RunTimeout)
 	defer cancel()
 
 	dir, err := os.MkdirTemp(c.StateDir, "browser-")
@@ -96,8 +101,8 @@ func (r *Runner) attempt(
 	client, err := dialCDPTCP(
 		ctx,
 		b.Websocket,
-		c.SizeLimitBytes*2+65536,
-		c.CDPHandshake,
+		c.Crawler.SizeLimitBytes*2+65536,
+		cdpHandshakeTimeout,
 	)
 	if err != nil {
 		if code, _ := capture.PublicFailure(err); code != "crawler_failed" {
@@ -189,7 +194,7 @@ func (r *Runner) collect(
 	command := func(sid string) (context.Context, context.CancelFunc) {
 		timeout, cancel := context.WithTimeout(
 			ctx,
-			r.Config.CDPCommand,
+			cdpCommandTimeout,
 		)
 
 		return cdp.WithExecutor(
@@ -205,10 +210,10 @@ func (r *Runner) collect(
 		defer cancel()
 
 		if err := network.Enable().WithMaxTotalBufferSize(
-			r.Config.SizeLimitBytes * 2,
+			r.Config.Crawler.SizeLimitBytes * 2,
 		).
 			WithMaxResourceBufferSize(
-				r.Config.SizeLimitBytes,
+				r.Config.Crawler.SizeLimitBytes,
 			).
 			Do(
 				c,
@@ -281,7 +286,6 @@ func (r *Runner) collect(
 	blocked := map[string]bool{}
 	mainReady := false
 	var loadedAt time.Time
-	var lastNetwork = time.Now()
 	var totalBody int64
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
@@ -302,8 +306,7 @@ func (r *Runner) collect(
 			}
 		case <-ticker.C:
 			if mainReady && !loadedAt.IsZero() &&
-				time.Since(loadedAt) >= r.Config.PostLoadDelay+r.Config.PageExtraDelay+r.Config.BehaviorTimeout &&
-				time.Since(lastNetwork) >= r.Config.NetIdleWait {
+				time.Since(loadedAt) >= r.Config.Crawler.Settle {
 				title, _, e := runtime.Evaluate("document.title").WithReturnByValue(true).Do(mainCtx)
 				if e == nil && title != nil {
 					_ = json.Unmarshal(title.Value, &out.Title)
@@ -379,7 +382,7 @@ func (r *Runner) collect(
 								}
 
 								totalBody += int64(len(body))
-								if totalBody > r.Config.SizeLimitBytes {
+								if totalBody > r.Config.Crawler.SizeLimitBytes {
 									return capture.ErrSizeLimit
 								}
 							}
@@ -457,7 +460,6 @@ func (r *Runner) collect(
 							)
 					}
 				case "Network.requestWillBeSent":
-					lastNetwork = time.Now()
 					var e network.EventRequestWillBeSent
 					if err := json.Unmarshal(m.Params, &e); err != nil {
 						return err
@@ -499,7 +501,6 @@ func (r *Runner) collect(
 						},
 					}
 				case "Network.responseReceived":
-					lastNetwork = time.Now()
 					var e network.EventResponseReceived
 					if err := json.Unmarshal(m.Params, &e); err != nil {
 						return err
@@ -508,7 +509,6 @@ func (r *Runner) collect(
 						r.applyResponse(q, e.Response)
 					}
 				case "Network.loadingFinished":
-					lastNetwork = time.Now()
 					var e network.EventLoadingFinished
 					if err := json.Unmarshal(m.Params, &e); err != nil {
 						return err
@@ -519,7 +519,7 @@ func (r *Runner) collect(
 					if q == nil || !q.received {
 						return nil
 					}
-					if e.EncodedDataLength > float64(r.Config.SizeLimitBytes) {
+					if e.EncodedDataLength > float64(r.Config.Crawler.SizeLimitBytes) {
 						return capture.ErrSizeLimit
 					}
 					if !q.bodyReady {

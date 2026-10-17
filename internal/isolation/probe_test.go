@@ -34,7 +34,7 @@ func TestProbeRetainsUnconfirmedTermination(t *testing.T) {
 	c := client{http: server.Client(), api: server.URL, tokenFile: token}
 	for range 2 {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		err := c.probe(ctx, Config{MemoryGiB: 1}, captureNode("node", "arm64"), []string{"--probe"}, false)
+		err := c.probe(ctx, Config{}, captureNode("node", "arm64"), []string{"--probe"}, false)
 		cancel()
 		if err == nil {
 			t.Fatal("unconfirmed probe counted as successful")

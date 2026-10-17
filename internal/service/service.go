@@ -72,7 +72,7 @@ func New(
 		Crawler:  crawler,
 		ctx:      ctx,
 		cancel:   cancel,
-		slots:    make(chan struct{}, c.CrawlConcurrency),
+		slots:    make(chan struct{}, c.Crawler.Concurrency),
 		Registry: prometheus.NewRegistry(),
 	}
 	s.jobs = prometheus.NewCounter(
@@ -253,7 +253,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 
 	ctx, cancel := context.WithTimeout(
 		ctx,
-		s.Config.CrawlTimeout+s.Config.CrawlOverhead,
+		s.Config.Crawler.RunTimeout+s.Config.Crawler.Overhead,
 	)
 	defer cancel()
 
@@ -315,7 +315,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		return
 	}
 
-	if int64(len(a.WACZ)) > s.Config.SizeLimitBytes {
+	if int64(len(a.WACZ)) > s.Config.Crawler.SizeLimitBytes {
 		runErr = capture.ErrSizeLimit
 		category = "size_limit"
 
@@ -411,7 +411,7 @@ func (s *Service) Deny(ctx context.Context, prefix string) error {
 
 			ctx, cancel := context.WithTimeout(
 				ctx,
-				s.Config.PurgeTimeout,
+				s.Config.Purge.Timeout,
 			)
 			defer cancel()
 
@@ -435,7 +435,7 @@ func (s *Service) purge(ctx context.Context, prefix string) error {
 		ids, err := s.DB.PurgeIDs(
 			ctx,
 			prefix,
-			s.Config.PurgeBatchSize,
+			s.Config.Purge.DeleteBatchSize,
 		)
 		if err != nil {
 			return err
@@ -459,7 +459,7 @@ func (s *Service) purge(ctx context.Context, prefix string) error {
 
 func (s *Service) cleanup() {
 	t := time.NewTicker(
-		s.Config.JobCleanupInterval,
+		s.Config.CrawlJob.CleanupInterval,
 	)
 	defer t.Stop()
 
@@ -472,7 +472,7 @@ func (s *Service) cleanup() {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := s.DB.CleanupJobs(
 				ctx,
-				time.Now().Add(-s.Config.JobRetention),
+				time.Now().Add(-s.Config.CrawlJob.Retention),
 			)
 			cancel()
 			telemetry.End(span, err)

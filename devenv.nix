@@ -64,7 +64,7 @@
       in
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"];
     };
-    vendorHash = "sha256-Z6XtztyhqfXmvgmqnWxIu62Yv3kQ0RakWlnT2G8vraI=";
+    vendorHash = "sha256-PFGlI5gZRR2IZi3jZEQbVmJoxkgnFGXb7GCcP8mgXfQ=";
     subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/replayprobe" "cmd/verify-isolation" "cmd/prepare-node"];
     env = goSettings;
     tags = ["netgo" "osusergo"];

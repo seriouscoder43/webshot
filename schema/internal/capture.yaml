@@ -76,10 +76,7 @@ components:
         - size_limit_bytes
         - run_seconds
         - startup_seconds
-        - post_load_seconds
-        - idle_seconds
-        - extra_seconds
-        - behavior_seconds
+        - settle_seconds
         - assert_text
       properties:
         https_only:
@@ -101,21 +98,10 @@ components:
           type: integer
           x-go-name: StartupSeconds
           format: int64
-        post_load_seconds:
+        settle_seconds:
           type: integer
-          x-go-name: PostLoadSeconds
-          format: int64
-        idle_seconds:
-          type: integer
-          x-go-name: IdleSeconds
-          format: int64
-        extra_seconds:
-          type: integer
-          x-go-name: ExtraSeconds
-          format: int64
-        behavior_seconds:
-          type: integer
-          x-go-name: BehaviorSeconds
+          description: Time to wait after page load before collecting the capture.
+          x-go-name: SettleSeconds
           format: int64
         assert_text:
           type: boolean

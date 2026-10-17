@@ -13,7 +13,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/BurntSushi/toml"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/seriouscoder43/webshot/internal/certificates"
 	"github.com/seriouscoder43/webshot/internal/config"
@@ -22,33 +21,28 @@ import (
 )
 
 type Config struct {
-	Listen        string            `toml:"listen"`
-	DSNFile       string            `toml:"shared_state_dsn_file"`
-	CACert        string            `toml:"ca_cert"`
-	CAKey         string            `toml:"ca_key"`
-	UpstreamCA    string            `toml:"upstream_ca"`
-	AllowlistOnly bool              `toml:"allowlist_only"`
-	HTTPSOnly     bool              `toml:"https_only"`
-	SizeMiB       int64             `toml:"size_limit_mib"`
-	NetworkRatio  int64             `toml:"network_ratio"`
-	Fixtures      map[string]string `toml:"fixtures"`
+	Listen        string            `yaml:"listen"`
+	DSNFile       string            `yaml:"shared_state_dsn_file"`
+	CACert        string            `yaml:"ca_cert"`
+	CAKey         string            `yaml:"ca_key"`
+	UpstreamCA    string            `yaml:"upstream_ca"`
+	AllowlistOnly bool              `yaml:"allowlist_only"`
+	HTTPSOnly     bool              `yaml:"https_only"`
+	SizeMiB       int64             `yaml:"size_limit_mib"`
+	NetworkRatio  int64             `yaml:"network_ratio"`
+	Fixtures      map[string]string `yaml:"fixtures"`
 }
 
 func run() error {
 	path := flag.String(
 		"config",
-		"/config/egress.toml",
-		"gateway TOML configuration",
+		"/config/egress.yaml",
+		"gateway YAML configuration",
 	)
 	flag.Parse()
 	var s Config
-	md, err := toml.DecodeFile(*path, &s)
-	if err != nil {
+	if err := config.DecodeFile(*path, &s); err != nil {
 		return err
-	}
-
-	if len(md.Undecoded()) > 0 {
-		return fmt.Errorf("unknown egress configuration: %v", md.Undecoded())
 	}
 
 	if s.Listen == "" || s.DSNFile == "" || s.SizeMiB <= 0 || s.SizeMiB > 1024 || s.NetworkRatio <= 0 || s.NetworkRatio > 1000 {
@@ -130,8 +124,8 @@ func run() error {
 	c := config.Defaults()
 	c.HTTPSOnly = s.HTTPSOnly
 	c.AllowlistOnly = s.AllowlistOnly
-	c.SizeLimitBytes = s.SizeMiB << 20
-	c.NetworkRatio = s.NetworkRatio
+	c.Crawler.SizeLimitBytes = s.SizeMiB << 20
+	c.Crawler.NetworkRatio = s.NetworkRatio
 	g := &egress.Gateway{
 		Config: c,
 		DB:     &store.Store{Shared: db},

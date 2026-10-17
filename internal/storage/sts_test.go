@@ -67,8 +67,8 @@ func TestSTSCredentialsAndFailedRefresh(t *testing.T) {
 	defer endpoint.Close()
 
 	c := config.Defaults()
-	c.S3UseSTS = true
-	c.STSEndpoint = endpoint.URL
+	c.S3.UseSTS = true
+	c.S3.CredentialsEndpoint = endpoint.URL
 	c.SecdistPath = filepath.Join(t.TempDir(), "secdist.json")
 
 	if err := os.WriteFile(

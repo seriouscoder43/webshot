@@ -21,7 +21,7 @@ func New(
 	ctx context.Context,
 	c config.Config,
 ) (*sdktrace.TracerProvider, error) {
-	if err := c.ValidateTracing(); err != nil {
+	if err := c.Tracing.Validate(); err != nil {
 		return nil, err
 	}
 
@@ -37,14 +37,14 @@ func New(
 		}),
 	}
 
-	if !c.TracingEnabled {
+	if !c.Tracing.Enabled {
 		opts = append(opts, sdktrace.WithSampler(sdktrace.NeverSample()))
 		return sdktrace.NewTracerProvider(opts...), nil
 	}
 
 	exporter, err := otlptracehttp.New(
 		ctx,
-		otlptracehttp.WithEndpointURL(c.TracingEndpoint),
+		otlptracehttp.WithEndpointURL(c.Tracing.Endpoint),
 		otlptracehttp.WithHeaders(map[string]string{}),
 		otlptracehttp.WithCompression(otlptracehttp.NoCompression),
 		otlptracehttp.WithEncoding(otlptracehttp.EncodingProtobuf),
@@ -56,7 +56,7 @@ func New(
 
 	opts = append(
 		opts,
-		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(c.TracingSampleRatio))),
+		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(c.Tracing.SampleRatio))),
 		sdktrace.WithBatcher(
 			exporter,
 			sdktrace.WithMaxQueueSize(2048),

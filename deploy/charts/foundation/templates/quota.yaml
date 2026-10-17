@@ -26,3 +26,18 @@ spec:
     requests.ephemeral-storage: {{ .Values.capture.scratchMiB }}Mi
     limits.ephemeral-storage: {{ .Values.capture.scratchMiB }}Mi
     count/secrets: '0'
+{{- range $namespace := list "webshot-capture" "webshot-probe" }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: capture-resources, namespace: {{ $namespace }}}
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: {{ $.Values.capture.cpu | quote }}
+        memory: {{ $.Values.capture.memoryGiB }}Gi
+      defaultRequest:
+        cpu: {{ $.Values.capture.cpu | quote }}
+        memory: {{ $.Values.capture.memoryGiB }}Gi
+{{- end }}

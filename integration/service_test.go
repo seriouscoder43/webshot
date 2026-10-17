@@ -687,7 +687,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 	// One link per prefix page exercises continuation within a link and across links.
-	f.svc.Config.CapturesLinksPerPageMax = 1
+	f.svc.Config.Captures.LinksPerPageMax = 1
 
 	for _, path := range []string{
 		"a",
@@ -815,7 +815,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 func TestDatabaseFaultRecovery(t *testing.T) {
 	t.Parallel()
 	db, c := database(t)
-	upstream, _ := url.Parse(c.CaptureDSN)
+	upstream, _ := url.Parse(c.PG.CaptureDSN)
 	gate, e := testsupport.NewGate(t.Context(), upstream.Host)
 	if e != nil {
 		t.Fatal(e)
@@ -824,7 +824,7 @@ func TestDatabaseFaultRecovery(t *testing.T) {
 	defer gate.Close()
 
 	upstream.Host = gate.Address()
-	c.CaptureDSN = upstream.String()
+	c.PG.CaptureDSN = upstream.String()
 	faulted, e := store.Open(
 		t.Context(),
 		c,
