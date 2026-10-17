@@ -12,6 +12,8 @@ spec:
   template:
     metadata:
       labels: {program: fixtures}
+      annotations:
+        checksum/nginx: {{ .Files.Get "files/nginx.conf" | sha256sum }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
