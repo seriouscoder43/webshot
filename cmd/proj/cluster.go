@@ -42,8 +42,10 @@ func stackExecute(ctx context.Context, root, mode string, stdout, stderr io.Writ
 	return cmd.Run()
 }
 
-func compose(ctx context.Context, root, mode string, args ...string) error {
-	return stackExecute(ctx, root, mode, os.Stdout, os.Stderr,
+// compose manages the CI registry on the runner's Docker daemon. The dev guest
+// runs its registry as a service instead.
+func compose(ctx context.Context, root string, args ...string) error {
+	return stackExecute(ctx, root, "ci", os.Stdout, os.Stderr,
 		append(
 			[]string{"docker", "--context", "default", "compose", "-f", "deploy/registry/compose.yaml"},
 			args...,
@@ -90,11 +92,14 @@ func checkCIDocker(ctx context.Context, root string) error {
 }
 
 func prepareCluster(ctx context.Context, root, mode string) error {
-	name, err := clusterName(root)
+	kubeContext, err := modeContext(root, mode)
 	if err != nil {
 		return err
 	}
-	kubeContext, err := modeContext(root, mode)
+	if mode == "dev" {
+		return prepareDevCluster(ctx, root, kubeContext)
+	}
+	name, err := clusterName(root)
 	if err != nil {
 		return err
 	}
@@ -165,13 +170,31 @@ func prepareCluster(ctx context.Context, root, mode string) error {
 			return fmt.Errorf("cannot start kind node %s in state %s", node, state)
 		}
 	}
-	if mode == "dev" {
-		if err := installKubeconfig(ctx, root); err != nil {
-			return err
-		}
-	}
 	fmt.Printf("Waiting for the API of kind cluster %s\n", name)
-	if err := retry(ctx, 120*time.Second, 2*time.Second, func(ctx context.Context) error {
+	return waitAPI(ctx, root, kubeContext)
+}
+
+// prepareDevCluster starts k3s in the guest. Its first start creates the cluster.
+func prepareDevCluster(ctx context.Context, root, kubeContext string) error {
+	vm, err := newVM(root)
+	if err != nil {
+		return err
+	}
+	if err := vm.guest(ctx, os.Stdout, os.Stderr, "systemctl", "start", "k3s.service"); err != nil {
+		return err
+	}
+	if err := installKubeconfig(ctx, root); err != nil {
+		return err
+	}
+	fmt.Println("Waiting for the API of the k3s cluster")
+	if err := waitAPI(ctx, root, kubeContext); err != nil {
+		return err
+	}
+	return waitAddons(ctx, root, kubeContext)
+}
+
+func waitAPI(ctx context.Context, root, kubeContext string) error {
+	return retry(ctx, 120*time.Second, 2*time.Second, func(ctx context.Context) error {
 		return execute(
 			ctx,
 			root,
@@ -182,13 +205,7 @@ func prepareCluster(ctx context.Context, root, mode string) error {
 			"get",
 			"--raw=/readyz",
 		)
-	}); err != nil {
-		return err
-	}
-	if mode == "dev" {
-		return waitAddons(ctx, root, kubeContext)
-	}
-	return nil
+	})
 }
 
 func waitAddons(ctx context.Context, root, kubeContext string) error {
@@ -297,7 +314,15 @@ func waitAddons(ctx context.Context, root, kubeContext string) error {
 }
 
 func startRegistry(ctx context.Context, root, mode string) error {
-	if err := compose(ctx, root, mode, "up", "-d", "registry"); err != nil {
+	if mode == "dev" {
+		vm, err := newVM(root)
+		if err != nil {
+			return err
+		}
+		if err := vm.guest(ctx, os.Stdout, os.Stderr, "systemctl", "start", "docker-registry.service"); err != nil {
+			return err
+		}
+	} else if err := compose(ctx, root, "up", "-d", "registry"); err != nil {
 		return err
 	}
 	return registryReady(ctx)
@@ -316,7 +341,7 @@ func registryReady(ctx context.Context) error {
 	})
 }
 
-type kindKubeconfig struct {
+type clusterKubeconfig struct {
 	Clusters []struct {
 		Cluster struct {
 			CA string `yaml:"certificate-authority-data"`
@@ -338,24 +363,20 @@ func installKubeconfig(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	name, err := clusterName(root)
-	if err != nil {
-		return err
-	}
 	kubeContext, err := modeContext(root, "dev")
 	if err != nil {
 		return err
 	}
 	var stdout, stderr bytes.Buffer
-	if err := vm.guest(ctx, &stdout, &stderr, "kind", "get", "kubeconfig", "--name", name); err != nil {
-		return fmt.Errorf("kind kubeconfig: %w\n%s", err, &stderr)
+	if err := vm.guest(ctx, &stdout, &stderr, "cat", "/etc/rancher/k3s/k3s.yaml"); err != nil {
+		return fmt.Errorf("k3s kubeconfig: %w\n%s", err, &stderr)
 	}
-	var config kindKubeconfig
+	var config clusterKubeconfig
 	if err := yaml.Unmarshal(stdout.Bytes(), &config); err != nil {
 		return err
 	}
 	if len(config.Clusters) != 1 || len(config.Users) != 1 {
-		return fmt.Errorf("kind kubeconfig must contain one cluster and one user")
+		return fmt.Errorf("k3s kubeconfig must contain one cluster and one user")
 	}
 	work, err := os.MkdirTemp(vm.state, "kubeconfig.")
 	if err != nil {
@@ -368,7 +389,7 @@ func installKubeconfig(ctx context.Context, root string) error {
 		"key":  config.Users[0].User.Key,
 	} {
 		if encoded == "" {
-			return fmt.Errorf("kind kubeconfig has no %s", name)
+			return fmt.Errorf("k3s kubeconfig has no %s", name)
 		}
 		data, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {

@@ -23,6 +23,10 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+        # Postgres rejects a data directory with group write access. Apply the
+        # group only while the volume root does not match, before initdb runs,
+        # not again on every mount.
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:

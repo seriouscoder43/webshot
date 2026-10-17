@@ -31,7 +31,7 @@ type imageValues struct {
 
 func imageSources(root string) (map[string]imageSource, error) {
 	var sources map[string]imageSource
-	if err := readJSON(filepath.Join(root, "build/images/result/sources.json"), &sources); err != nil {
+	if err := readJSON(filepath.Join(root, "build/images/bundle/sources.json"), &sources); err != nil {
 		return nil, err
 	}
 	if len(sources) == 0 {

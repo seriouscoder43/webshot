@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -21,39 +22,100 @@ func buildImages(ctx context.Context, root string) error {
 	if err := os.MkdirAll(filepath.Join(root, "build/images"), 0700); err != nil {
 		return err
 	}
-	if err := execute(
-		ctx,
-		root,
-		"nix-build",
-		"deploy/build.nix",
-		"-A",
-		"imageBundle",
-		"--out-link",
-		"build/images/result",
-	); err != nil {
+	if err := nixBuild(ctx, root, "imageBundle", "build/images/bundle"); err != nil {
 		return err
 	}
 	link := filepath.Join(root, "build/images/paths.json")
 	if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Symlink("result/paths.json", link)
+	return os.Symlink("bundle/paths.json", link)
 }
 
 func buildVM(ctx context.Context, root string) error {
 	if err := os.MkdirAll(filepath.Join(root, "build/dev/vm"), 0700); err != nil {
 		return err
 	}
-	return execute(
+	return nixBuild(ctx, root, "devVM", "build/dev/vm/runner")
+}
+
+// Collectors such as nh clean remove GC roots of links named result, so the
+// links use other names.
+func nixBuild(ctx context.Context, root, attribute, link string) error {
+	if err := execute(
 		ctx,
 		root,
 		"nix-build",
 		"deploy/build.nix",
 		"-A",
-		"devVM",
+		attribute,
 		"--out-link",
-		"build/dev/vm/result",
+		link,
+	); err != nil {
+		return err
+	}
+	return rootBuildInputs(ctx, root, link)
+}
+
+// rootBuildInputs roots every build input of the link's output that is already
+// in the store, as one store file that references them. An out-link alone roots
+// only the runtime closure, so a collection would otherwise remove the
+// toolchains needed by the next changed build.
+func rootBuildInputs(ctx context.Context, root, link string) error {
+	target, err := filepath.EvalSymlinks(filepath.Join(root, link))
+	if err != nil {
+		return err
+	}
+	data, err := output(ctx, root, "nix-store", "--query", "--deriver", target)
+	if err != nil {
+		return err
+	}
+	deriver := strings.TrimSpace(string(data))
+	if !strings.HasSuffix(deriver, ".drv") {
+		return fmt.Errorf("%s has no known derivation", target)
+	}
+	data, err = output(ctx, root, "nix-store", "--query", "--requisites", "--include-outputs", deriver)
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for path := range strings.Lines(string(data)) {
+		path = strings.TrimSpace(path)
+		if path != "" && !strings.HasSuffix(path, ".drv") {
+			paths = append(paths, path)
+		}
+	}
+	work, err := os.MkdirTemp(filepath.Dir(filepath.Join(root, link)), ".build-inputs.")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	list := filepath.Join(work, "paths")
+	if err := os.WriteFile(list, []byte(strings.Join(paths, "\n")), 0600); err != nil {
+		return err
+	}
+	data, err = output(
+		ctx,
+		root,
+		"nix-instantiate",
+		"--read-write-mode",
+		"--eval",
+		"--json",
+		"--argstr",
+		"list",
+		list,
+		"--expr",
+		`{list}: builtins.toFile "webshot-build-inputs" (builtins.concatStringsSep "\n" (map (path: toString (builtins.storePath path)) (builtins.filter builtins.isString (builtins.split "\n" (builtins.readFile list)))))`,
 	)
+	if err != nil {
+		return err
+	}
+	var inputs string
+	if err := json.Unmarshal(data, &inputs); err != nil {
+		return err
+	}
+	_, err = output(ctx, root, "nix-store", "--realise", "--add-root", link+"-inputs", inputs)
+	return err
 }
 
 func modeContext(root, mode string) (string, error) {
@@ -130,15 +192,11 @@ func devDown(ctx context.Context, root string) error {
 	if err := forwardCommand(ctx, root, []string{"stop"}); err != nil {
 		return err
 	}
-	name, err := clusterName(root)
-	if err != nil {
-		return err
-	}
 	vm, err := newVM(root)
 	if err != nil {
 		return err
 	}
-	return vm.guest(ctx, os.Stdout, os.Stderr, "kind", "delete", "cluster", "--name", name)
+	return vm.guest(ctx, os.Stdout, os.Stderr, "webshot-cluster-delete")
 }
 
 func goRace(ctx context.Context, root string, args ...string) error {

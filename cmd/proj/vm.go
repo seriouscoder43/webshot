@@ -130,7 +130,7 @@ func (vm *devVM) guest(ctx context.Context, stdout, stderr io.Writer, args ...st
 	if !vm.running() {
 		return fmt.Errorf("the dev VM is stopped; run proj:devVM first")
 	}
-	text := "cd /var/lib/webshot-dev && exec env -u DOCKER_HOST -u DOCKER_CONTEXT " + shellQuote(args...)
+	text := "cd /var/lib/webshot-dev && exec " + shellQuote(args...)
 	return vm.ssh(ctx, stdout, stderr, "root@127.0.0.1", text)
 }
 
@@ -328,12 +328,12 @@ func (vm *devVM) start(ctx context.Context, path string) error {
 			return err
 		}
 	}
-	fmt.Println("Waiting for the dev VM and Docker")
+	fmt.Println("Waiting for the dev VM")
 	if err := retry(ctx, 180*time.Second, time.Second, func(ctx context.Context) error {
 		attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		var stdout, stderr bytes.Buffer
-		err := vm.guest(attempt, &stdout, &stderr, "docker", "info", "--format", "{{json .SecurityOptions}}")
+		var stderr bytes.Buffer
+		err := vm.guest(attempt, io.Discard, &stderr, "true")
 		if writeErr := atomicWrite(filepath.Join(vm.state, "ssh.log"), stderr.Bytes(), 0600); writeErr != nil {
 			return writeErr
 		}
@@ -345,10 +345,7 @@ func (vm *devVM) start(ctx context.Context, path string) error {
 				&stderr,
 			)
 		}
-		if err := atomicWrite(filepath.Join(vm.state, "docker.json"), stdout.Bytes(), 0600); err != nil {
-			return err
-		}
-		return rootful(stdout.Bytes())
+		return nil
 	}); err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -138,11 +139,10 @@ func cleanImages(ctx context.Context, root, policy string, apply bool) error {
 	if err != nil {
 		return err
 	}
-	name, err := clusterName(root)
+	vm, err := newVM(root)
 	if err != nil {
 		return err
 	}
-	node := name + "-control-plane"
 	var pods podImages
 	data, err := output(ctx, root, "kubectl", "--context", kubeContext, "get", "pods", "-A", "-o", "json")
 	if err != nil {
@@ -171,15 +171,16 @@ func cleanImages(ctx context.Context, root, policy string, apply bool) error {
 		{name: "containers.json", args: []string{"ps", "-a", "-o", "json"}, target: &containers},
 		{name: "node-images.json", args: []string{"images", "-o", "json"}, target: &images},
 	} {
-		data, err := stackOutput(
+		var stdout, stderr bytes.Buffer
+		if err := vm.guest(
 			ctx,
-			root,
-			"dev",
-			append([]string{"docker", "--context", "default", "exec", node, "crictl"}, inventory.args...)...,
-		)
-		if err != nil {
-			return err
+			&stdout,
+			&stderr,
+			append([]string{"k3s", "crictl"}, inventory.args...)...,
+		); err != nil {
+			return fmt.Errorf("%w\n%s", err, &stderr)
 		}
+		data := stdout.Bytes()
 		if err := atomicWrite(filepath.Join(work, inventory.name), data, 0600); err != nil {
 			return err
 		}
@@ -268,25 +269,11 @@ func cleanImages(ctx context.Context, root, policy string, apply bool) error {
 		}
 	}
 	for _, id := range nodeIDs {
-		if err := stackExecute(
-			ctx,
-			root,
-			"dev",
-			os.Stdout,
-			os.Stderr,
-			"docker",
-			"--context",
-			"default",
-			"exec",
-			node,
-			"crictl",
-			"rmi",
-			id,
-		); err != nil {
+		if err := vm.guest(ctx, os.Stdout, os.Stderr, "k3s", "crictl", "rmi", id); err != nil {
 			return err
 		}
 	}
-	return registryGC(ctx, root)
+	return registryGC(ctx, vm)
 }
 
 func sortedSet(set map[string]bool) []string {
@@ -298,18 +285,27 @@ func sortedSet(set map[string]bool) []string {
 	return values
 }
 
-func registryGC(ctx context.Context, root string) (err error) {
+// registryGC collects with the guest registry stopped. The collection service
+// starts the registry again when it finishes.
+func registryGC(ctx context.Context, vm *devVM) (err error) {
 	defer func() {
 		restore, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
-		if startErr := compose(restore, root, "dev", "up", "-d", "registry"); startErr != nil {
+		if startErr := vm.guest(
+			restore,
+			os.Stdout,
+			os.Stderr,
+			"systemctl",
+			"start",
+			"docker-registry.service",
+		); startErr != nil {
 			err = errors.Join(err, startErr)
 		} else {
 			err = errors.Join(err, registryReady(restore))
 		}
 	}()
-	if err := compose(ctx, root, "dev", "stop", "registry"); err != nil {
+	if err := vm.guest(ctx, os.Stdout, os.Stderr, "systemctl", "stop", "docker-registry.service"); err != nil {
 		return err
 	}
-	return compose(ctx, root, "dev", "run", "--rm", "gc")
+	return vm.guest(ctx, os.Stdout, os.Stderr, "systemctl", "start", "docker-registry-garbage-collect.service")
 }

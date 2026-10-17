@@ -39,7 +39,7 @@ jobs:
         run: |
           mkdir -p ci-images
           for image in webshotd captured egressd migrate verify-isolation prepare-node; do
-            cp -L "build/images/result/$image.tar.gz" "ci-images/$image.tar.gz"
+            cp -L "build/images/bundle/$image.tar.gz" "ci-images/$image.tar.gz"
           done
       - name: Upload native production images
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

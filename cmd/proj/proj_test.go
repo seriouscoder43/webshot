@@ -143,7 +143,7 @@ func TestIncompletePublicationPreservesValues(t *testing.T) {
 		"captured": {Archive: "/nix/store/captured.tar.gz", Tag: tag},
 		"webshotd": {Archive: "/nix/store/webshotd.tar.gz", Tag: tag},
 	}
-	if err := writeJSON(filepath.Join(root, "build/images/result/sources.json"), sources); err != nil {
+	if err := writeJSON(filepath.Join(root, "build/images/bundle/sources.json"), sources); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "build/dev/images.yaml")

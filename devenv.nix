@@ -5,6 +5,13 @@
   ...
 }: let
   lib = pkgs.lib;
+  # Go settings shared by the shell, its tasks and every Go build in the sandbox.
+  # Cache and module directories stay per context: build/.go in the shell and the
+  # build's own temporary directory in the sandbox.
+  goSettings = {
+    CGO_ENABLED = "0";
+    GOTOOLCHAIN = "local";
+  };
   pgmigrate = let
     pyPkgs = pkgs.python3Packages;
   in
@@ -48,7 +55,7 @@
     };
     vendorHash = "sha256-Z6XtztyhqfXmvgmqnWxIu62Yv3kQ0RakWlnT2G8vraI=";
     subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/replayprobe" "cmd/verify-isolation" "cmd/prepare-node"];
-    env.CGO_ENABLED = "0";
+    env = goSettings;
     tags = ["netgo" "osusergo"];
     ldflags = ["-s" "-w"];
     passthru = {inherit pgmigrate;};
@@ -64,17 +71,25 @@
     };
   };
   images = let
-    compatPackages =
+    # The native Go toolchain targets the 32-bit compatibility ABI directly; a
+    # cross toolchain for that target is not cached and is built from source.
+    compatTarget =
       if pkgs.stdenv.hostPlatform.isx86_64
-      then pkgs.pkgsCross.gnu32
-      else pkgs.pkgsCross.armv7l-hf-multiplatform;
-    compatProbe = compatPackages.buildGo127Module {
-      pname = "capture-abi-probe";
-      version = "0.1.0";
-      src = ./cmd/capture-abi-probe;
-      vendorHash = null;
-      env.CGO_ENABLED = "0";
-    };
+      then {GOARCH = "386";}
+      else {
+        GOARCH = "arm";
+        GOARM = "7";
+      };
+    compatProbe =
+      pkgs.runCommand "capture-abi-probe" {
+        nativeBuildInputs = [pkgs.go_1_27];
+        env = goSettings // compatTarget // {GOOS = "linux";};
+      } ''
+        export GOCACHE="$TMPDIR/cache"
+        mkdir -p $out/bin
+        cd ${./cmd/capture-abi-probe}
+        go build -trimpath -ldflags="-s -w" -o $out/bin/capture-abi-probe .
+      '';
     x32Probe = pkgs.runCommand "capture-x32-probe" {nativeBuildInputs = [pkgs.binutils];} ''
       mkdir -p $out/bin
       as ${./deploy/security/probe-x32-amd64.S} -o probe.o
@@ -187,7 +202,6 @@
   };
   proj = "go run ./cmd/proj";
   devVM = (pkgs.nixos [./deploy/cluster/vm.nix]).vm;
-  compose = "${proj} vm exec docker --context default compose -f deploy/registry/compose.yaml";
   policyArg = "--policy ${pkgs.skopeo}/etc/containers/default-policy.json";
   buildTask = task "${proj} build";
   publishTasks = mode:
@@ -284,18 +298,19 @@ in {
       coreutils
     ]
     ++ [pgmigrate];
-  env = {
-    CGO_ENABLED = "0";
-    GOPATH = "${config.devenv.root}/build/.go";
-    GOBIN = "${config.devenv.root}/build/.go/bin";
-    GOMODCACHE = "${config.devenv.root}/build/.go/pkg/mod";
-    GOCACHE = "${config.devenv.root}/build/.go/cache";
-    GOTMPDIR = "${config.devenv.root}/build/.go/tmp";
-    GOENV = "${config.devenv.root}/build/.go/env";
-    # Go telemetry and gopls use the XDG directories, independently of GOPATH.
-    XDG_CACHE_HOME = "${config.devenv.root}/build/cache";
-    XDG_CONFIG_HOME = "${config.devenv.root}/build/config";
-  };
+  env =
+    goSettings
+    // {
+      GOPATH = "${config.devenv.root}/build/.go";
+      GOBIN = "${config.devenv.root}/build/.go/bin";
+      GOMODCACHE = "${config.devenv.root}/build/.go/pkg/mod";
+      GOCACHE = "${config.devenv.root}/build/.go/cache";
+      GOTMPDIR = "${config.devenv.root}/build/.go/tmp";
+      GOENV = "${config.devenv.root}/build/.go/env";
+      # Go telemetry and gopls use the XDG directories, independently of GOPATH.
+      XDG_CACHE_HOME = "${config.devenv.root}/build/cache";
+      XDG_CONFIG_HOME = "${config.devenv.root}/build/config";
+    };
   enterShell = ''
     mkdir -p "$GOPATH" "$GOBIN" "$GOMODCACHE" "$GOCACHE" "$GOTMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
     # Nix clears TMPDIR on shell entry; set it after that cleanup.
@@ -314,7 +329,7 @@ in {
       "proj:ciDocker" = (task "${proj} ci-docker") // {wantedBy = [];};
       "proj:devVMBuild" = (task "${proj} vm-build") // {wantedBy = [];};
       "proj:devVM" =
-        (task "${proj} vm start build/dev/vm/result/bin/run-webshot-dev-vm")
+        (task "${proj} vm start build/dev/vm/runner/bin/run-webshot-dev-vm")
         // {
           after = ["proj:devVMBuild"];
           wantedBy = [];
@@ -331,8 +346,10 @@ in {
           wantedBy = [];
         };
       "proj:prodDown" = task "echo 'Production teardown requires an explicit drained maintenance operation.' >&2\nexit 1";
-      "proj:devRegistryDown" = (task "${compose} down") // {wantedBy = [];};
-      "proj:devRegistryDelete" = (task "${compose} down --volumes") // {wantedBy = [];};
+      "proj:devRegistryDown" = (task "${proj} vm exec systemctl stop docker-registry.service") // {wantedBy = [];};
+      "proj:devRegistryDelete" =
+        (task "${proj} vm exec systemctl stop docker-registry.service && ${proj} vm exec find /var/lib/docker-registry -mindepth 1 -delete")
+        // {wantedBy = [];};
       "proj:devClean" =
         (cleanTask false)
         // {
