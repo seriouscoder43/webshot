@@ -38,7 +38,8 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Println("Usage: go run ./cmd/proj COMMAND [OPTIONS]")
 		fmt.Println("Commands: build, vm-build, vm, kubeconfig, forward, cluster, ci-docker,")
-		fmt.Println("          registry, publish, image-values, publish-images, clean, logs, up, down, check, test")
+		fmt.Println("          registry, publish, image-values, publish-images, clean, logs, up, down, check, test,")
+		fmt.Println("          vulncheck")
 		return nil
 	}
 
@@ -101,6 +102,8 @@ func run(ctx context.Context, args []string) error {
 		return check(ctx, root)
 	case "test":
 		return testStack(ctx, root, *mode, *failFast)
+	case "vulncheck":
+		return vulncheck(ctx, root)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}

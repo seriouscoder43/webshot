@@ -81,7 +81,7 @@
       mainProgram = "webshotd";
     };
   };
-  images = let
+  imageSpecs = let
     # The native Go toolchain targets the 32-bit compatibility ABI directly; a
     # cross toolchain for that target is not cached and is built from source.
     compatTarget =
@@ -111,8 +111,14 @@
         mkdir -p $out/bin
         cp ${webshot}/bin/${name} $out/bin/${name}
       '';
+    # The archive does not reference the store paths it contains, so the
+    # vulnerability scan uses a file that references the same contents and config.
+    layered = args: {
+      image = linuxPkgs.dockerTools.buildLayeredImage args;
+      contents = linuxPkgs.writeText "${baseNameOf args.name}-contents.json" (builtins.toJSON {inherit (args) contents config;});
+    };
     image = name: extra:
-      linuxPkgs.dockerTools.buildLayeredImage {
+      layered {
         name = "webshot/${name}";
         tag = "local";
         contents = [(binary name) linuxPkgs.cacert] ++ extra;
@@ -142,7 +148,7 @@
       echo 'webshot:x:1000:' > $out/etc/group
     '';
     infra = name: contents: entrypoint:
-      linuxPkgs.dockerTools.buildLayeredImage {
+      layered {
         name = "webshot/${name}";
         tag = "local";
         contents = contents ++ [passwd linuxPkgs.cacert linuxPkgs.dockerTools.binSh];
@@ -172,6 +178,8 @@
     fixturesImage = infra "fixtures" [linuxPkgs.nginx imageAssets] ["${linuxPkgs.nginx}/bin/nginx" "-c" "/fixtures/nginx.conf" "-g" "daemon off; pid /tmp/nginx.pid;"];
     migrateImage = infra "migrate" [linuxPgmigrate linuxPkgs.postgresql_18 linuxPkgs.python3 imageAssets] ["${linuxPkgs.python3}/bin/python3" "/initialization/migrate.py"];
   };
+  images = lib.mapAttrs (name: spec: spec.image) imageSpecs;
+  imageContents = linuxPkgs.linkFarm "webshot-image-contents" (lib.mapAttrs (name: spec: spec.contents) imageSpecs);
   namedImages = {
     webshotd = images.webshotdImage;
     captured = images.capturedImage;
@@ -275,13 +283,16 @@
   cleanTask = apply: task "${proj} clean ${policyArg}${lib.optionalString apply " --apply"}";
 in {
   outputs = {
-    inherit webshot images imageBundle devVM;
+    inherit webshot images imageBundle imageContents devVM;
     packaging = {inherit pgmigrate assets;};
   };
   packages = with pkgs;
     [
       go_1_27
       gopls
+      govulncheck
+      vulnix
+      xz
       gcc
       binutils
       python3
@@ -375,13 +386,19 @@ in {
         };
       "proj:check" = task "${proj} check";
       "proj:vet" = (task "go vet ./...") // {wantedBy = [];};
+      "proj:vulncheck" =
+        (task "${proj} vulncheck")
+        // {
+          wantedBy = [];
+          showOutput = true;
+        };
       "proj:generate" = task "go generate ./internal/api";
       "proj:devTest" = (task "${proj} test") // {wantedBy = [];};
       "proj:devTestFailFast" = (task "${proj} test --fail-fast") // {wantedBy = [];};
       "proj:ci" =
         (task "${proj} test --mode ci")
         // {
-          after = ["proj:ciUp" "proj:vet"];
+          after = ["proj:ciUp" "proj:vet" "proj:vulncheck"];
           wantedBy = [];
         };
     };

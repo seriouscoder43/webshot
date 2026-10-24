@@ -116,7 +116,22 @@ Existing task names remain:
 - `proj:devStatus` / `proj:prodStatus`, and corresponding `Logs`: inspect releases.
 - `proj:devDbMigrate` / `proj:prodDbMigrate`: sync initialization and prerequisites.
 - `proj:check`: formatting, vet and race tests; `proj:generate`: generated API DTOs.
+- `proj:vulncheck`: known vulnerabilities in dependencies; `proj:ci` depends on it.
 - `proj:devTest`: unit, database, browser, WACZ, replay and S3 recovery tests.
+
+`proj:vulncheck` runs every scan and reports all failures together; it needs
+network access. govulncheck checks reachable code in both Go modules, including
+the pinned Go standard library. The npm tarballs pinned in `devenv.yaml` are queried
+by name and version against the OSV API. vulnix checks the runtime closure of every
+image's contents, built as the `imageContents` output and rooted at
+`build/vulncheck/contents`. NVD throttles feed downloads below vulnix's request
+timeout, so the task fetches the same NVD records from the latest
+`fkie-cad/nvd-json-data-feeds` release, verifies each against its published
+sha256, converts it to NVD's feed layout under `build/cache/nvd/<release>/` and
+serves it to vulnix on loopback. vulnix keeps its parsed data under
+`build/cache/vulnix`.
+Reviewed vulnix exceptions live in `deploy/security/vulnix.toml`; each states why
+it does not apply and expires with `until`.
 
 For a deployment-only reapply after image publication, run `helmfile -e dev
 sync`. Inspect manifests with `helmfile -e dev template`. The three local charts

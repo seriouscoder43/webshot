@@ -194,6 +194,19 @@ func httpGet(ctx context.Context, address string, headers http.Header) ([]byte, 
 		return nil, 0, err
 	}
 	r.Header = headers
+	return httpDo(r)
+}
+
+func httpPost(ctx context.Context, address, contentType string, body []byte) ([]byte, int, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, err
+	}
+	r.Header.Set("Content-Type", contentType)
+	return httpDo(r)
+}
+
+func httpDo(r *http.Request) ([]byte, int, error) {
 	resp, err := httpClient.Do(r)
 	if err != nil {
 		return nil, 0, err
