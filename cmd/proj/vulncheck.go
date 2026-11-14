@@ -1,12 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,22 +20,10 @@ func vulncheck(ctx context.Context, root string) error {
 	var errs []error
 
 	fmt.Println("== Go modules")
-	if err := execute(
-		ctx,
-		root,
-		"govulncheck",
-		"-tags",
-		"integration,browserintegration",
-		"./...",
-	); err != nil {
+	if err := vulncheckGo(ctx, root, "-tags", "integration,browserintegration"); err != nil {
 		errs = append(errs, fmt.Errorf("Go modules: %w", err))
 	}
-	if err := execute(
-		ctx,
-		filepath.Join(root, "cmd/capture-abi-probe"),
-		"govulncheck",
-		"./...",
-	); err != nil {
+	if err := vulncheckGo(ctx, filepath.Join(root, "cmd/capture-abi-probe")); err != nil {
 		errs = append(errs, fmt.Errorf("capture-abi-probe module: %w", err))
 	}
 
@@ -50,6 +38,32 @@ func vulncheck(ctx context.Context, root string) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// vulncheckGo fails on vulnerabilities reachable from the module in dir.
+func vulncheckGo(ctx context.Context, dir string, flags ...string) error {
+	args := append([]string{"govulncheck", "-format", "json"}, flags...)
+	data, err := output(ctx, dir, append(args, "./...")...)
+	if err != nil {
+		return err
+	}
+	blocks, err := govulnReport(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	return reportFindings(blocks, "No reachable vulnerabilities in "+filepath.Base(dir)+".")
+}
+
+// reportFindings prints the findings and fails when there are any.
+func reportFindings(findings []string, clean string) error {
+	if len(findings) == 0 {
+		fmt.Println(clean)
+		return nil
+	}
+	for _, finding := range findings {
+		fmt.Println(finding)
+	}
+	return fmt.Errorf("%d known vulnerabilities", len(findings))
 }
 
 type npmPackage struct {
@@ -121,14 +135,7 @@ func vulncheckNpm(ctx context.Context, root, address string) error {
 	if err != nil {
 		return err
 	}
-	for _, finding := range findings {
-		fmt.Println(finding)
-	}
-	if len(findings) != 0 {
-		return fmt.Errorf("%d known vulnerabilities", len(findings))
-	}
-	fmt.Printf("No vulnerabilities found in %d packages.\n", len(packages))
-	return nil
+	return reportFindings(findings, fmt.Sprintf("No vulnerabilities found in %d packages.", len(packages)))
 }
 
 // osvFindings returns one line per vulnerability affecting the packages.
@@ -185,31 +192,4 @@ func osvFindings(ctx context.Context, address string, packages []npmPackage) ([]
 		}
 	}
 	return findings, nil
-}
-
-// Image archives do not reference their store paths, so vulnix scans the
-// runtime closure of the imageContents output instead.
-func vulncheckImages(ctx context.Context, root string) error {
-	link := "build/vulncheck/contents"
-	if err := os.MkdirAll(filepath.Join(root, "build/vulncheck"), 0700); err != nil {
-		return err
-	}
-	if err := nixBuild(ctx, root, "imageContents", link); err != nil {
-		return err
-	}
-	return withNVDMirror(ctx, root, func(mirror string) error {
-		return execute(
-			ctx,
-			root,
-			"vulnix",
-			"--mirror",
-			mirror,
-			"--cache-dir",
-			filepath.Join(root, "build/cache/vulnix"),
-			"--whitelist",
-			filepath.Join(root, "deploy/security/vulnix.toml"),
-			"--closure",
-			link,
-		)
-	})
 }

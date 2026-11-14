@@ -1,7 +1,0 @@
-# Reviewed vulnix exceptions for image contents, checked by proj:vulncheck.
-# Every entry states why the finding does not apply and expires with `until`:
-#
-# ["package-1.2.3"]
-# cve = ["CVE-YYYY-NNNNN"]
-# comment = "Patched in nixpkgs; NVD lists the upstream version."
-# until = "YYYY-MM-DD"

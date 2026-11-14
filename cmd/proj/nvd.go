@@ -1,77 +1,39 @@
 package main
 
 import (
-	"bufio"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// NVD throttles its feed downloads below what vulnix's fixed request timeout
-// tolerates. FKIE republishes the same NVD records daily as GitHub releases.
+// NVD throttles its own feed downloads to a few KB/s. FKIE republishes the
+// same NVD records daily as GitHub releases.
 const nvdFeedReleases = "https://github.com/fkie-cad/nvd-json-data-feeds/releases"
+
+// The release asset with the records of every year.
+const nvdFeedName = "CVE-all"
 
 var nvdFeedTag = regexp.MustCompile(`^v[0-9][0-9.-]*$`)
 
 var downloadClient = &http.Client{Timeout: 10 * time.Minute}
 
-// nvdFeedNames lists the feeds vulnix requests: the last five years, the
-// current year and recent modifications.
-func nvdFeedNames(year int) []string {
-	var names []string
-	for y := year - 5; y <= year; y++ {
-		names = append(names, strconv.Itoa(y))
-	}
-	return append(names, "modified")
-}
-
-// withNVDMirror serves the current feeds in NVD's layout on loopback while run
-// uses the mirror address.
-func withNVDMirror(ctx context.Context, root string, run func(mirror string) error) error {
-	dir, err := prepareNVDFeeds(ctx, root)
-	if err != nil {
-		return err
-	}
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	server := &http.Server{
-		Handler:           http.FileServer(http.Dir(dir)),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	served := make(chan error, 1)
-	go func() {
-		served <- server.Serve(listener)
-	}()
-
-	runErr := run("http://" + listener.Addr().String() + "/")
-	closeErr := server.Close()
-	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
-		closeErr = errors.Join(closeErr, err)
-	}
-	return errors.Join(runErr, closeErr)
-}
-
-// prepareNVDFeeds converts the latest release's feeds once and removes the
-// feeds of earlier releases.
-func prepareNVDFeeds(ctx context.Context, root string) (string, error) {
+// nvdFeed downloads and verifies the latest release's feed once, removes the
+// feeds of earlier releases and returns the path of the compressed feed.
+func nvdFeed(ctx context.Context, root string) (string, error) {
 	tag, err := latestNVDFeedRelease(ctx)
 	if err != nil {
 		return "", err
@@ -82,17 +44,14 @@ func prepareNVDFeeds(ctx context.Context, root string) (string, error) {
 		return "", err
 	}
 
-	for _, name := range nvdFeedNames(time.Now().Year()) {
-		target := filepath.Join(dir, "nvdcve-2.0-"+name+".json.gz")
-		if _, err := os.Stat(target); err == nil {
-			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
+	target := filepath.Join(dir, nvdFeedName+".json.xz")
+	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+		fmt.Printf("Fetching NVD records from %s\n", tag)
+		if err := fetchNVDFeed(ctx, nvdFeedReleases+"/download/"+tag+"/"+nvdFeedName, target); err != nil {
+			return "", fmt.Errorf("NVD feed %s: %w", tag, err)
 		}
-		fmt.Printf("Fetching NVD feed %s from %s\n", name, tag)
-		if err := fetchNVDFeed(ctx, nvdFeedReleases+"/download/"+tag+"/CVE-"+name, target); err != nil {
-			return "", fmt.Errorf("NVD feed %s: %w", name, err)
-		}
+	} else if err != nil {
+		return "", err
 	}
 
 	entries, err := os.ReadDir(cache)
@@ -106,11 +65,11 @@ func prepareNVDFeeds(ctx context.Context, root string) (string, error) {
 			}
 		}
 	}
-	return dir, nil
+	return target, nil
 }
 
 // latestNVDFeedRelease reads the tag from GitHub's redirect for the latest
-// release, so every feed comes from the same release.
+// release.
 func latestNVDFeedRelease(ctx context.Context) (string, error) {
 	client := &http.Client{
 		Timeout: httpClient.Timeout,
@@ -166,6 +125,8 @@ func parseNVDFeedMeta(data []byte) (nvdFeedMeta, error) {
 	return meta, nil
 }
 
+// fetchNVDFeed downloads the compressed feed and keeps it only when its
+// uncompressed content matches the published metadata.
 func fetchNVDFeed(ctx context.Context, address, target string) error {
 	data, status, err := httpGet(ctx, address+".meta", nil)
 	if err != nil {
@@ -192,52 +153,31 @@ func fetchNVDFeed(ctx context.Context, address, target string) error {
 		return fmt.Errorf("feed returned HTTP %d", resp.StatusCode)
 	}
 
-	xz := exec.CommandContext(ctx, "xz", "--decompress", "--stdout")
-	xz.Stdin = resp.Body
-	xz.Stderr = os.Stderr
-	decompressed, err := xz.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := xz.Start(); err != nil {
-		return fmt.Errorf("xz: %w", err)
-	}
-	writeErr := writeNVDFeed(decompressed, meta, target)
-	if err := xz.Wait(); err != nil {
-		return errors.Join(writeErr, fmt.Errorf("xz: %w", err))
-	}
-	return writeErr
-}
-
-// writeNVDFeed verifies the uncompressed feed and atomically writes it as a
-// gzip-compressed NVD feed.
-func writeNVDFeed(feed io.Reader, meta nvdFeedMeta, target string) error {
 	file, err := os.CreateTemp(filepath.Dir(target), ".nvd-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-
-	digest := sha256.New()
-	counted := &countingReader{
-		reader: io.TeeReader(feed, digest),
-	}
-	compressed := gzip.NewWriter(file)
-	convertErr := convertNVDFeed(counted, compressed)
-	_, drainErr := io.Copy(io.Discard, counted)
-	gzipErr := compressed.Close()
+	_, copyErr := io.Copy(file, resp.Body)
 	closeErr := file.Close()
-	if err := errors.Join(convertErr, drainErr, gzipErr, closeErr); err != nil {
+	if err := errors.Join(copyErr, closeErr); err != nil {
 		return err
 	}
 
-	if err := verifyNVDFeed(digest, counted.n, meta); err != nil {
+	if err := withDecompressedFeed(ctx, file.Name(), func(feed io.Reader) error {
+		return verifyNVDFeed(feed, meta)
+	}); err != nil {
 		return err
 	}
 	return os.Rename(file.Name(), target)
 }
 
-func verifyNVDFeed(digest hash.Hash, size int64, meta nvdFeedMeta) error {
+func verifyNVDFeed(feed io.Reader, meta nvdFeedMeta) error {
+	digest := sha256.New()
+	size, err := io.Copy(digest, feed)
+	if err != nil {
+		return err
+	}
 	if size != meta.Size {
 		return fmt.Errorf("feed has %d bytes, metadata declares %d", size, meta.Size)
 	}
@@ -247,28 +187,100 @@ func verifyNVDFeed(digest hash.Hash, size int64, meta nvdFeedMeta) error {
 	return nil
 }
 
-type countingReader struct {
-	reader io.Reader
-	n      int64
+// withDecompressedFeed passes the feed decompressed by the Nix-pinned xz to
+// read, which must consume all of it.
+func withDecompressedFeed(ctx context.Context, path string, read func(io.Reader) error) error {
+	xz := exec.CommandContext(
+		ctx,
+		"xz",
+		"--decompress",
+		"--stdout",
+		path,
+	)
+	xz.Stderr = os.Stderr
+	decompressed, err := xz.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := xz.Start(); err != nil {
+		return fmt.Errorf("xz: %w", err)
+	}
+	readErr := read(decompressed)
+	_, drainErr := io.Copy(io.Discard, decompressed)
+	if err := xz.Wait(); err != nil {
+		return errors.Join(readErr, drainErr, fmt.Errorf("xz: %w", err))
+	}
+	return errors.Join(readErr, drainErr)
 }
 
-func (r *countingReader) Read(p []byte) (int, error) {
-	n, err := r.reader.Read(p)
-	r.n += int64(n)
-	return n, err
+type nvdCVE struct {
+	ID             string             `json:"id"`
+	VulnStatus     string             `json:"vulnStatus"`
+	Metrics        nvdMetrics         `json:"metrics"`
+	Configurations []nvdConfiguration `json:"configurations"`
 }
 
-// convertNVDFeed rewrites FKIE's {"cve_items": [CVE...]} as NVD's
-// {"vulnerabilities": [{"cve": CVE}...]}.
-func convertNVDFeed(in io.Reader, out io.Writer) error {
+type nvdMetrics struct {
+	V40 []nvdMetric `json:"cvssMetricV40"`
+	V31 []nvdMetric `json:"cvssMetricV31"`
+	V30 []nvdMetric `json:"cvssMetricV30"`
+	V2  []nvdMetric `json:"cvssMetricV2"`
+}
+
+type nvdMetric struct {
+	Type     string `json:"type"`
+	CVSSData struct {
+		BaseScore float64 `json:"baseScore"`
+	} `json:"cvssData"`
+}
+
+// score returns the highest CVSS v3 base score, or of the newest other CVSS
+// version when there is no v3 score.
+func (m nvdMetrics) score() (float64, bool) {
+	for _, metrics := range [][]nvdMetric{
+		slices.Concat(m.V31, m.V30),
+		m.V40,
+		m.V2,
+	} {
+		if len(metrics) == 0 {
+			continue
+		}
+		best := 0.0
+		for _, metric := range metrics {
+			best = max(best, metric.CVSSData.BaseScore)
+		}
+		return best, true
+	}
+	return 0, false
+}
+
+type nvdConfiguration struct {
+	Nodes []nvdNode `json:"nodes"`
+}
+
+type nvdNode struct {
+	Negate   bool          `json:"negate"`
+	CPEMatch []nvdCPEMatch `json:"cpeMatch"`
+}
+
+type nvdCPEMatch struct {
+	Vulnerable            bool   `json:"vulnerable"`
+	Criteria              string `json:"criteria"`
+	VersionStartIncluding string `json:"versionStartIncluding"`
+	VersionStartExcluding string `json:"versionStartExcluding"`
+	VersionEndIncluding   string `json:"versionEndIncluding"`
+	VersionEndExcluding   string `json:"versionEndExcluding"`
+}
+
+// decodeNVDFeed calls visit for every record of FKIE's {"cve_items": [...]}.
+func decodeNVDFeed(in io.Reader, visit func(nvdCVE) error) error {
 	dec := jsontext.NewDecoder(in)
-	w := bufio.NewWriter(out)
-
 	if tok, err := dec.ReadToken(); err != nil {
 		return err
 	} else if tok.Kind() != '{' {
 		return fmt.Errorf("feed is not a JSON object")
 	}
+
 	found := false
 	for dec.PeekKind() != '}' {
 		name, err := dec.ReadToken()
@@ -288,26 +300,21 @@ func convertNVDFeed(in io.Reader, out io.Writer) error {
 		} else if tok.Kind() != '[' {
 			return fmt.Errorf("cve_items is not an array")
 		}
-		w.WriteString(`{"vulnerabilities":[`)
 		for i := 0; dec.PeekKind() != ']'; i++ {
-			item, err := dec.ReadValue()
-			if err != nil {
+			var record nvdCVE
+			if err := json.UnmarshalDecode(dec, &record); err != nil {
+				return fmt.Errorf("CVE item %d: %w", i, err)
+			}
+			if record.ID == "" {
+				return fmt.Errorf("CVE item %d has no id", i)
+			}
+			if err := visit(record); err != nil {
 				return err
 			}
-			if item.Kind() != '{' {
-				return fmt.Errorf("CVE item %d is not an object", i)
-			}
-			if i > 0 {
-				w.WriteByte(',')
-			}
-			w.WriteString(`{"cve":`)
-			w.Write(item)
-			w.WriteByte('}')
 		}
 		if _, err := dec.ReadToken(); err != nil {
 			return err
 		}
-		w.WriteString(`]}`)
 	}
 	if _, err := dec.ReadToken(); err != nil {
 		return err
@@ -315,5 +322,5 @@ func convertNVDFeed(in io.Reader, out io.Writer) error {
 	if !found {
 		return fmt.Errorf("feed has no cve_items")
 	}
-	return w.Flush()
+	return nil
 }

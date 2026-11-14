@@ -1,0 +1,12 @@
+# Reviewed NVD findings in image contents, checked by proj:vulncheck. Each
+# entry covers CVEs that are verifiably fixed in, or do not apply to, one
+# package version, with public evidence. Expired entries and CVEs that no
+# longer affect the package version fail the scan.
+#
+# - package: <pname>
+#   version: <version>
+#   cves: [CVE-YYYY-NNNNN]
+#   reason: Why the CVEs do not apply.
+#   evidence: [https://...]
+#   expires: YYYY-MM-DD
+exceptions: []

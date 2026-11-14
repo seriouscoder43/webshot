@@ -2,13 +2,12 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -304,69 +303,367 @@ func TestOSVFindings(t *testing.T) {
 	}
 }
 
-func TestNVDFeedConversion(t *testing.T) {
-	feed := `{"timestamp":"2026-10-22T00:00:15+00:00","cve_items":[{"id":"CVE-2025-0001","configurations":[]},{"id":"CVE-2025-0002"}],"cve_count":2}`
+func TestGovulnReport(t *testing.T) {
+	stream := `{"config":{"scanner_name":"govulncheck"}}
+{"osv":{"id":"GO-2026-6610","summary":"HTTP/2 transport crash"}}
+{"osv":{"id":"GO-2026-6443","summary":"gRPC issue"}}
+{"finding":{"osv":"GO-2026-6443","fixed_version":"v1.83.2","trace":[{"module":"google.golang.org/grpc","version":"v1.83.1"}]}}
+{"finding":{"osv":"GO-2026-6610","fixed_version":"v0.60.0","trace":[
+  {"module":"golang.org/x/net","version":"v0.58.0","package":"golang.org/x/net/http2","function":"RoundTrip","receiver":"*Transport"},
+  {"module":"stdlib","package":"net/http","function":"RoundTrip","receiver":"*Transport"},
+  {"module":"m","package":"m/internal/egress","function":"forward","receiver":"*Gateway","position":{"filename":"internal/egress/gateway.go","line":369}},
+  {"module":"m","package":"m/internal/egress","function":"ServeHTTP","receiver":"*Gateway","position":{"filename":"internal/egress/gateway.go","line":303}}]}}
+{"finding":{"osv":"GO-2026-6610","fixed_version":"v0.60.0","trace":[
+  {"module":"golang.org/x/net","version":"v0.58.0","package":"golang.org/x/net/http2","function":"ReadFrame","receiver":"*Framer"},
+  {"module":"m","package":"m/internal/kube","function":"Finalize","receiver":"*Client","position":{"filename":"internal/kube/client.go","line":487}}]}}
+`
+	blocks, err := govulnReport(strings.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"GO-2026-6610 golang.org/x/net@v0.58.0, fixed in v0.60.0\n" +
+		"  HTTP/2 transport crash\n" +
+		"  internal/kube/client.go:487: kube.Client.Finalize calls http2.Framer.ReadFrame\n" +
+		"  https://pkg.go.dev/vuln/GO-2026-6610"}
+	if !slices.Equal(blocks, want) {
+		t.Fatalf("blocks = %q, want %q", blocks, want)
+	}
+
+	if _, err := govulnReport(strings.NewReader(`{"finding":`)); err == nil {
+		t.Fatal("accepted truncated govulncheck output")
+	}
+}
+
+func TestNVDFeed(t *testing.T) {
+	feed := `{"timestamp":"2026-10-22T00:00:15+00:00","cve_items":[
+ {"id":"CVE-2025-0001","vulnStatus":"Analyzed","configurations":[{"nodes":[{"negate":false,"cpeMatch":[
+  {"vulnerable":true,"criteria":"cpe:2.3:a:gnu:glibc:*:*:*:*:*:*:*:*","versionEndExcluding":"2.45"}]}]}],
+  "metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":7.5}},{"type":"Secondary","cvssData":{"baseScore":9.1}}],"cvssMetricV2":[{"cvssData":{"baseScore":10}}]}},
+ {"id":"CVE-2025-0002"}],"cve_count":2}`
 	sum := sha256.Sum256([]byte(feed))
-	meta, err := parseNVDFeedMeta([]byte(fmt.Sprintf(
+	meta, err := parseNVDFeedMeta(fmt.Appendf(
+		nil,
 		"lastModifiedDate:2026-10-21T21:17:31+00:00\nsize:%d\nxzSize:1\nsha256:%X\n",
 		len(feed),
 		sum,
-	)))
+	))
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	target := filepath.Join(t.TempDir(), "nvdcve-2.0-2025.json.gz")
-	if err := writeNVDFeed(strings.NewReader(feed), meta, target); err != nil {
+	if err := verifyNVDFeed(strings.NewReader(feed), meta); err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	decompressed, err := gzip.NewReader(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var converted struct {
-		Vulnerabilities []struct {
-			CVE struct {
-				ID string `json:"id"`
-			} `json:"cve"`
-		} `json:"vulnerabilities"`
-	}
-	if err := json.UnmarshalRead(decompressed, &converted); err != nil {
-		t.Fatal(err)
-	}
-	if len(converted.Vulnerabilities) != 2 ||
-		converted.Vulnerabilities[0].CVE.ID != "CVE-2025-0001" ||
-		converted.Vulnerabilities[1].CVE.ID != "CVE-2025-0002" {
-		t.Fatalf("converted feed = %+v", converted)
-	}
-
-	tampered := strings.Replace(feed, "0002", "0003", 1)
-	rejected := filepath.Join(t.TempDir(), "nvdcve-2.0-2025.json.gz")
-	if err := writeNVDFeed(strings.NewReader(tampered), meta, rejected); err == nil {
+	if err := verifyNVDFeed(strings.NewReader(strings.Replace(feed, "0002", "0003", 1)), meta); err == nil {
 		t.Fatal("accepted a feed with a different digest")
-	}
-	if _, err := os.Stat(rejected); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected feed was written: %v", err)
-	}
-
-	for _, invalid := range []string{`[]`, `{"cve_items":{}}`, `{"timestamp":"x"}`, `{"cve_items":[1]}`} {
-		if err := convertNVDFeed(strings.NewReader(invalid), io.Discard); err == nil {
-			t.Fatalf("converted invalid feed %s", invalid)
-		}
 	}
 	if _, err := parseNVDFeedMeta([]byte("size:10\n")); err == nil {
 		t.Fatal("accepted metadata without a digest")
 	}
+
+	var records []nvdCVE
+	if err := decodeNVDFeed(strings.NewReader(feed), func(record nvdCVE) error {
+		records = append(records, record)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 || records[0].ID != "CVE-2025-0001" || records[1].ID != "CVE-2025-0002" {
+		t.Fatalf("records = %+v", records)
+	}
+	if match := records[0].Configurations[0].Nodes[0].CPEMatch[0]; !match.Vulnerable || match.VersionEndExcluding != "2.45" {
+		t.Fatalf("criterion = %+v", match)
+	}
+	if score, ok := records[0].Metrics.score(); !ok || score != 9.1 {
+		t.Fatalf("score = %v, %v, want 9.1", score, ok)
+	}
+	if _, ok := records[1].Metrics.score(); ok {
+		t.Fatal("scored a record without metrics")
+	}
+
+	for _, invalid := range []string{`[]`, `{"cve_items":{}}`, `{"timestamp":"x"}`, `{"cve_items":[1]}`, `{"cve_items":[{}]}`, `{"cve_items":[{"id":"x"}`} {
+		if err := decodeNVDFeed(strings.NewReader(invalid), func(nvdCVE) error { return nil }); err == nil {
+			t.Fatalf("decoded invalid feed %s", invalid)
+		}
+	}
 }
 
-func TestNVDFeedNames(t *testing.T) {
-	want := []string{"2021", "2022", "2023", "2024", "2025", "2026", "modified"}
-	if names := nvdFeedNames(2026); !slices.Equal(names, want) {
-		t.Fatalf("names = %v, want %v", names, want)
+func TestCompareVersions(t *testing.T) {
+	for _, test := range []struct {
+		a, b string
+		want int
+	}{
+		{"2.4.19", "2.4.20", -1},
+		{"2.4.19", "2.4.2", 1},
+		{"1.10", "1.9", 1},
+		{"2.4", "2.4.0", 0},
+		{"2.4", "2.4.1", -1},
+		{"1.0rc1", "1.0", -1},
+		{"1.0-beta", "1.0", -1},
+		{"1.0", "1.0.1", -1},
+		{"1.1.1w", "1.1.1", 1},
+		{"1.1.1w", "1.1.1v", 1},
+		{"156.0.8078.47", "156.0.8087.47", -1},
+		{"5.42.3", "5.42.3-RC1", 1},
+		{"007", "7", 0},
+		{"1.2a", "1.2.1", -1},
+		{"0-unstable-2025-09-10", "0", 1},
+	} {
+		if got := compareVersions(test.a, test.b); got != test.want {
+			t.Errorf("compareVersions(%q, %q) = %d, want %d", test.a, test.b, got, test.want)
+		}
+		if got := compareVersions(test.b, test.a); got != -test.want {
+			t.Errorf("compareVersions(%q, %q) = %d, want %d", test.b, test.a, got, -test.want)
+		}
+	}
+}
+
+func TestCPEMatch(t *testing.T) {
+	name, err := parseCPE(`cpe:2.3:a:openprinting:CUPS:2.4.19:-:*:*:*:*:*:*`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != (cpeName{Vendor: "openprinting", Product: "cups", Version: "2.4.19", Update: "-"}) {
+		t.Fatalf("name = %+v", name)
+	}
+	if escaped, err := parseCPE(`cpe:2.3:a:nodejs:node\:js:*:*:*:*:*:*:*:*`); err != nil || escaped.Product != "node:js" {
+		t.Fatalf("escaped = %+v, %v", escaped, err)
+	}
+	for _, invalid := range []string{"cpe:2.3:a:x:y", "cpe:2.2:a:x:y:*:*:*:*:*:*:*:*", `cpe:2.3:a:x:y:*:*:*:*:*:*:*:*\`} {
+		if _, err := parseCPE(invalid); err == nil {
+			t.Fatalf("parsed %q", invalid)
+		}
+	}
+
+	any := cpeName{Version: "*", Update: "*"}
+	for _, test := range []struct {
+		match   nvdCPEMatch
+		name    cpeName
+		version string
+		update  string
+		want    bool
+	}{
+		{nvdCPEMatch{VersionEndExcluding: "2.4.20"}, any, "2.4.19", "*", true},
+		{nvdCPEMatch{VersionEndExcluding: "2.4.20"}, any, "2.4.20", "*", false},
+		{nvdCPEMatch{VersionEndIncluding: "2.4.20"}, any, "2.4.20", "*", true},
+		{nvdCPEMatch{VersionStartIncluding: "2.0", VersionEndExcluding: "2.4.2"}, any, "2.4.19", "*", false},
+		{nvdCPEMatch{VersionStartExcluding: "2.4.19"}, any, "2.4.19", "*", false},
+		{nvdCPEMatch{}, any, "1.0", "*", true},
+		{nvdCPEMatch{}, cpeName{Version: "-", Update: "*"}, "1.0", "*", true},
+		{nvdCPEMatch{}, cpeName{Version: "1.8.1", Update: "*"}, "1.8.2", "*", false},
+		{nvdCPEMatch{}, cpeName{Version: "2.44", Update: "-"}, "2.44.0", "*", true},
+		{nvdCPEMatch{}, cpeName{Version: "9.9", Update: "p1"}, "9.9", "p1", true},
+		{nvdCPEMatch{}, cpeName{Version: "9.9", Update: "p1"}, "9.9", "p2", false},
+		{nvdCPEMatch{}, cpeName{Version: "1.0", Update: "rc1"}, "1.0", "*", false},
+	} {
+		if got := test.match.affects(test.name, test.version, test.update); got != test.want {
+			t.Errorf("%+v %+v affects %s %s = %v, want %v", test.match, test.name, test.version, test.update, got, test.want)
+		}
+	}
+}
+
+func TestRuntimePackages(t *testing.T) {
+	show := `{"version":4,"derivations":{
+ "a-libssh2-1.11.1.drv":{"name":"libssh2-1.11.1","outputs":{"out":{"path":"b-libssh2-1.11.1"},"dev":{"path":"c-libssh2-1.11.1-dev"}},"env":{},
+  "structuredAttrs":{"pname":"libssh2","version":"1.11.1","patches":["/nix/store/d-CVE-2026-55199.patch","/nix/store/e-libssh-unconst-backport.patch"]}},
+ "f-avahi-0.8.drv":{"name":"avahi-0.8","outputs":{"out":{"path":"g-avahi-0.8"}},
+  "env":{"pname":"avahi","version":"0.8","patches":"/nix/store/h-cve-2021-3502.patch /nix/store/i-fix-pc-file.patch"}},
+ "j-zlib-1.3.2.drv":{"name":"zlib-1.3.2","outputs":{"out":{"path":"k-zlib-1.3.2"}},
+  "env":{"pname":"zlib","version":"1.3.2","patches":"/nix/store/l-CVE-2023-45853.patch"}},
+ "m-glibc-2.44-57.drv":{"name":"glibc-2.44-57","outputs":{"out":{"path":"n-glibc-2.44-57"}},
+  "env":{"pname":"glibc","version":"2.44-57"}},
+ "o-fonts.conf.drv":{"name":"fonts.conf","outputs":{"out":{"path":"p-fonts.conf"}},"env":{}}
+}}`
+	identifiers := `[
+ {"drvPath":"/nix/store/m-glibc-2.44-57.drv","vendor":"gnu","product":"glibc","version":"2.44","update":"*"},
+ {"drvPath":"/nix/store/f-avahi-0.8.drv","product":"avahi"},
+ {"drvPath":"/nix/store/j-zlib-1.3.2.drv","vendor":"zlib","product":"zlib","version":"1.3.2","update":"*"}
+]`
+	packages, unnamed, err := runtimePackages(
+		[]byte(show),
+		[]byte(identifiers),
+		[]string{"/nix/store/b-libssh2-1.11.1", "/nix/store/g-avahi-0.8", "/nix/store/n-glibc-2.44-57", "/nix/store/p-fonts.conf"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []runtimePackage{
+		{
+			Name:       "avahi-0.8",
+			Pname:      "avahi",
+			Version:    "0.8",
+			Product:    "avahi",
+			CPEVersion: "0.8",
+			CPEUpdate:  "*",
+			Patched:    map[string]bool{"CVE-2021-3502": true},
+		},
+		{
+			Name:       "glibc-2.44-57",
+			Pname:      "glibc",
+			Version:    "2.44-57",
+			Vendor:     "gnu",
+			Product:    "glibc",
+			CPEVersion: "2.44",
+			CPEUpdate:  "*",
+			Patched:    map[string]bool{},
+		},
+		{
+			Name:       "libssh2-1.11.1",
+			Pname:      "libssh2",
+			Version:    "1.11.1",
+			Product:    "libssh2",
+			CPEVersion: "1.11.1",
+			CPEUpdate:  "*",
+			Patched:    map[string]bool{"CVE-2026-55199": true},
+		},
+	}
+	if !slices.EqualFunc(packages, want, func(a, b runtimePackage) bool {
+		return a.Name == b.Name &&
+			a.Pname == b.Pname &&
+			a.Version == b.Version &&
+			a.Vendor == b.Vendor &&
+			a.Product == b.Product &&
+			a.CPEVersion == b.CPEVersion &&
+			a.CPEUpdate == b.CPEUpdate &&
+			maps.Equal(a.Patched, b.Patched)
+	}) {
+		t.Fatalf("packages = %+v, want %+v", packages, want)
+	}
+	if !slices.Equal(unnamed, []string{"fonts.conf"}) {
+		t.Fatalf("unnamed = %v", unnamed)
+	}
+}
+
+func TestResolveAndMatchProducts(t *testing.T) {
+	packages := []runtimePackage{
+		{Name: "glibc-2.44-57", Pname: "glibc", Vendor: "gnu", Product: "glibc", CPEVersion: "2.44", CPEUpdate: "*"},
+		{Name: "jq-1.8.2", Pname: "jq", Version: "1.8.2", Product: "jq", CPEVersion: "1.8.2", CPEUpdate: "*", Patched: map[string]bool{"CVE-2026-0003": true}},
+		{Name: "cups-2.4.19", Pname: "cups", Product: "cups", CPEVersion: "2.4.19", CPEUpdate: "*"},
+		{Name: "pixman-0.46.4", Pname: "pixman", Product: "pixman", CPEVersion: "0.46.4", CPEUpdate: "*"},
+	}
+	mappings := map[string]productMapping{
+		"cups": {Package: "cups", Products: []string{"openprinting:cups"}, Reason: "Apple's CUPS versions differ."},
+	}
+	index := newNVDIndex(candidateProducts(packages, mappings))
+	for _, record := range []nvdCVE{
+		nvdRecord("CVE-2026-0001", 7.5, "cpe:2.3:a:gnu:glibc:*:*:*:*:*:*:*:*", "2.45"),
+		nvdRecord("CVE-2026-0002", 5.0, "cpe:2.3:a:jqlang:jq:*:*:*:*:*:*:*:*", "1.8.3"),
+		nvdRecord("CVE-2026-0003", 9.0, "cpe:2.3:a:jqlang:jq:*:*:*:*:*:*:*:*", "1.9"),
+		nvdRecord("CVE-2022-0004", 6.7, "cpe:2.3:a:apple:cups:*:*:*:*:*:*:*:*", "499.4"),
+		nvdRecord("CVE-2026-0005", 3.3, "cpe:2.3:a:openprinting:cups:*:*:*:*:*:*:*:*", "2.4.20"),
+		nvdRecord("CVE-2026-0006", 8.0, "cpe:2.3:a:other:glibc:*:*:*:*:*:*:*:*", "9"),
+	} {
+		if err := index.add(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rejected := nvdRecord("CVE-2026-0007", 9.9, "cpe:2.3:a:jqlang:jq:*:*:*:*:*:*:*:*", "9")
+	rejected.VulnStatus = "Rejected"
+	if err := index.add(rejected); err != nil {
+		t.Fatal(err)
+	}
+
+	targets, coverage, err := resolveProducts(packages, mappings, index.vendors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if coverage != (scanCoverage{Packages: 4, NixPkgs: 1, ByName: 1, Mapped: 1, Untracked: 1}) {
+		t.Fatalf("coverage = %+v", coverage)
+	}
+	findings, patched := matchPackages(targets, index)
+	if patched != 1 {
+		t.Fatalf("patched = %d, want 1", patched)
+	}
+	lines := imageReport(findings, index.scores)
+	want := []string{
+		"cups-2.4.19 (openprinting:cups): CVE-2026-0005 3.3",
+		"glibc-2.44-57 (gnu:glibc): CVE-2026-0001 7.5",
+		"jq-1.8.2 (jqlang:jq): CVE-2026-0002 5.0",
+	}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("lines = %q, want %q", lines, want)
+	}
+
+	if _, _, err := resolveProducts(packages, nil, index.vendors); err == nil || !strings.Contains(err.Error(), "apple, openprinting") {
+		t.Fatalf("ambiguous product error = %v", err)
+	}
+	for name, mapping := range map[string]productMapping{
+		"glibc":  {Products: []string{"gnu:glibc"}},
+		"absent": {Products: []string{}},
+		"pixman": {Products: []string{"freedesktop:pixman"}},
+	} {
+		invalid := maps.Clone(mappings)
+		invalid[name] = mapping
+		if _, _, err := resolveProducts(packages, invalid, index.vendors); err == nil {
+			t.Fatalf("accepted mapping for %s", name)
+		}
+	}
+}
+
+func nvdRecord(id string, score float64, criteria, endExcluding string) nvdCVE {
+	record := nvdCVE{
+		ID: id,
+		Configurations: []nvdConfiguration{{
+			Nodes: []nvdNode{{
+				CPEMatch: []nvdCPEMatch{{
+					Vulnerable:          true,
+					Criteria:            criteria,
+					VersionEndExcluding: endExcluding,
+				}},
+			}},
+		}},
+	}
+	record.Metrics.V31 = []nvdMetric{{}}
+	record.Metrics.V31[0].CVSSData.BaseScore = score
+	return record
+}
+
+func TestExceptions(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "exceptions.yaml")
+	entry := `exceptions:
+  - package: jq
+    version: 1.8.2
+    cves: [CVE-2026-0002]
+    reason: Fixed in the 1.8.2 tag.
+    evidence: [https://github.com/jqlang/jq/commit/2f09060]
+    expires: 2026-12-31
+`
+	if err := os.WriteFile(file, []byte(entry), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exceptions, err := readExceptions(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jq := runtimePackage{Name: "jq-1.8.2", Pname: "jq", Version: "1.8.2"}
+	findings := []packageFinding{{Package: jq, CVEs: []string{"CVE-2026-0002", "CVE-2026-0009"}}}
+
+	remaining, count, err := applyExceptions(findings, exceptions, time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || len(remaining) != 1 || !slices.Equal(remaining[0].CVEs, []string{"CVE-2026-0009"}) {
+		t.Fatalf("remaining = %+v, count %d", remaining, count)
+	}
+	if _, _, err := applyExceptions(findings, exceptions, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); err == nil {
+		t.Fatal("accepted an expired exception")
+	}
+	stale := []packageFinding{{Package: jq, CVEs: []string{"CVE-2026-0009"}}}
+	if _, _, err := applyExceptions(stale, exceptions, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)); err == nil {
+		t.Fatal("accepted an exception for a CVE that no longer matches")
+	}
+
+	for _, invalid := range []string{
+		strings.Replace(entry, "    evidence: [https://github.com/jqlang/jq/commit/2f09060]\n", "", 1),
+		strings.Replace(entry, "https://github.com", "http://github.com", 1),
+		strings.Replace(entry, "2026-12-31", "31.12.2026", 1),
+		strings.Replace(entry, "CVE-2026-0002]", "CVE-2026-0002, CVE-2026-0002]", 1),
+		strings.Replace(entry, "reason:", "comment:", 1),
+	} {
+		if err := os.WriteFile(file, []byte(invalid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readExceptions(file); err == nil {
+			t.Fatalf("accepted exceptions:\n%s", invalid)
+		}
 	}
 }

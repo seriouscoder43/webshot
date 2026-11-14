@@ -64,7 +64,7 @@
       in
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"];
     };
-    vendorHash = "sha256-PFGlI5gZRR2IZi3jZEQbVmJoxkgnFGXb7GCcP8mgXfQ=";
+    vendorHash = "sha256-05M67RQxEkaPdx+cIjF4KMUVJPKO7t6+20/05ZlhWn0=";
     subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/replayprobe" "cmd/verify-isolation" "cmd/prepare-node"];
     env = goSettings;
     tags = ["netgo" "osusergo"];
@@ -112,16 +112,22 @@
         cp ${webshot}/bin/${name} $out/bin/${name}
       '';
     # The archive does not reference the store paths it contains, so the
-    # vulnerability scan uses a file that references the same contents and config.
-    layered = args: {
+    # vulnerability scan uses a file that references the scanned contents and
+    # the config. Our static binaries have no runtime dependencies and
+    # govulncheck covers them, so the scan never waits for a Go build.
+    layered = scanned: args: {
+      inherit scanned;
       image = linuxPkgs.dockerTools.buildLayeredImage args;
-      contents = linuxPkgs.writeText "${baseNameOf args.name}-contents.json" (builtins.toJSON {inherit (args) contents config;});
+      contents = linuxPkgs.writeText "${baseNameOf args.name}-contents.json" (builtins.toJSON {
+        contents = scanned;
+        inherit (args) config;
+      });
     };
-    image = name: extra:
-      layered {
+    image = name: extra: static:
+      layered ([linuxPkgs.cacert] ++ extra) {
         name = "webshot/${name}";
         tag = "local";
-        contents = [(binary name) linuxPkgs.cacert] ++ extra;
+        contents = [(binary name) linuxPkgs.cacert] ++ extra ++ static;
         config = {
           Entrypoint = ["/bin/${name}"];
           User = "1000:1000";
@@ -147,11 +153,13 @@
       echo 'webshot:x:1000:1000:Webshot:/work:/bin/false' > $out/etc/passwd
       echo 'webshot:x:1000:' > $out/etc/group
     '';
-    infra = name: contents: entrypoint:
-      layered {
+    infra = name: contents: entrypoint: let
+      all = contents ++ [passwd linuxPkgs.cacert linuxPkgs.dockerTools.binSh];
+    in
+      layered all {
         name = "webshot/${name}";
         tag = "local";
-        contents = contents ++ [passwd linuxPkgs.cacert linuxPkgs.dockerTools.binSh];
+        contents = all;
         config = {
           Entrypoint = entrypoint;
           User = "1000:1000";
@@ -167,12 +175,12 @@
       exec ${linuxPkgs.postgresql_18}/bin/postgres -D /data/pg -h 0.0.0.0 -k /tmp
     '';
   in {
-    prepareImage = image "prepare-node" [];
-    verifyImage = image "verify-isolation" [];
-    webshotdImage = image "webshotd" [imageAssets];
-    capturedImage = image "captured" ([chromium fonts compatProbe] ++ lib.optionals linuxPkgs.stdenv.hostPlatform.isx86_64 [x32Probe]);
-    replayprobeImage = image "replayprobe" [chromium fonts];
-    egressdImage = image "egressd" [];
+    prepareImage = image "prepare-node" [] [];
+    verifyImage = image "verify-isolation" [] [];
+    webshotdImage = image "webshotd" [imageAssets] [];
+    capturedImage = image "captured" [chromium fonts] ([compatProbe] ++ lib.optionals linuxPkgs.stdenv.hostPlatform.isx86_64 [x32Probe]);
+    replayprobeImage = image "replayprobe" [chromium fonts] [];
+    egressdImage = image "egressd" [] [];
     postgresImage = infra "postgres" [linuxPkgs.postgresql_18] [postgresStart];
     seaweedfsImage = infra "seaweedfs" [linuxPkgs.seaweedfs] ["${linuxPkgs.seaweedfs}/bin/weed"];
     fixturesImage = infra "fixtures" [linuxPkgs.nginx imageAssets] ["${linuxPkgs.nginx}/bin/nginx" "-c" "/fixtures/nginx.conf" "-g" "daemon off; pid /tmp/nginx.pid;"];
@@ -180,6 +188,52 @@
   };
   images = lib.mapAttrs (name: spec: spec.image) imageSpecs;
   imageContents = linuxPkgs.linkFarm "webshot-image-contents" (lib.mapAttrs (name: spec: spec.contents) imageSpecs);
+  # nixpkgs CPE identifiers of the derivations reachable from the scanned image
+  # contents through derivation attributes, keyed by derivation path for
+  # proj:vulncheck. Runtime dependencies referenced only from strings are not
+  # reachable; the scan matches those by name.
+  imageIdentifiers = let
+    entry = drv: {
+      key = builtins.unsafeDiscardStringContext drv.drvPath;
+      inherit drv;
+    };
+    derivations = values:
+      lib.filter (value: let
+        checked = builtins.tryEval (lib.isDerivation value && builtins.isString value.drvPath);
+      in
+        checked.success && checked.value)
+      (lib.flatten values);
+    # buildEnv passes its paths inside attribute sets, and wrappers name what
+    # they wrap in passthru attributes.
+    inputs = drv: let
+      nested = value:
+        if builtins.isAttrs value && !lib.isDerivation value
+        then lib.attrValues value
+        else value;
+      values =
+        builtins.tryEval (map nested (lib.flatten (lib.attrValues (drv.drvAttrs or {})))
+          ++ map (name: drv.${name} or []) ["browser" "unwrapped"]);
+    in
+      if values.success
+      then derivations values.value
+      else [];
+    reachable = builtins.genericClosure {
+      startSet = map entry (derivations (lib.concatMap (spec: spec.scanned) (lib.attrValues imageSpecs)));
+      operator = item: map entry (inputs item.drv);
+    };
+    identify = item: let
+      ids = item.drv.meta.identifiers or {};
+      parts = (lib.head ((ids.possibleCPEs or []) ++ [{cpeParts = ids.cpeParts or {};}])).cpeParts;
+      fields = {
+        vendor = parts.vendor or null;
+        product = parts.product or null;
+        version = parts.version or null;
+        update = parts.update or null;
+      };
+    in
+      {drvPath = item.key;} // lib.filterAttrs (name: value: value != null) fields;
+  in
+    map identify reachable;
   namedImages = {
     webshotd = images.webshotdImage;
     captured = images.capturedImage;
@@ -283,7 +337,7 @@
   cleanTask = apply: task "${proj} clean ${policyArg}${lib.optionalString apply " --apply"}";
 in {
   outputs = {
-    inherit webshot images imageBundle imageContents devVM;
+    inherit webshot images imageBundle imageContents imageIdentifiers devVM;
     packaging = {inherit pgmigrate assets;};
   };
   packages = with pkgs;
@@ -291,7 +345,6 @@ in {
       go_1_27
       gopls
       govulncheck
-      vulnix
       xz
       gcc
       binutils

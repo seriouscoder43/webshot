@@ -1,0 +1,133 @@
+# NVD products of runtime image packages, checked by proj:vulncheck.
+#
+# The scan matches a package against nixpkgs' CPE vendor and product. Without
+# a nixpkgs vendor, it uses the only NVD vendor of a product named like the
+# package. A package needs an entry here when NVD has several vendors for its
+# name, or when NVD tracks it under another name. An empty list states that
+# NVD tracks no product of this package. Entries for packages that are not in
+# the image contents, or that nixpkgs names a vendor for, fail the scan.
+#
+# - package: <pname>
+#   products: [<vendor>:<product>]
+#   reason: Why these products are this package.
+mappings:
+  - package: bluez
+    products: ['bluez:bluez', 'bluez_project:bluez']
+    reason: "Both vendors name the BlueZ Bluetooth stack."
+  - package: bzip2
+    products: ['bzip:bzip2']
+    reason: "bzip2_project:bzip2 is the Rust bzip2 crate (CVE-2023-22895)."
+  - package: cairo
+    products: ['cairographics:cairo', 'redhat:cairo']
+    reason: "redhat:cairo is the cairo library itself (CVE-2007-5503)."
+  - package: cjson
+    products: ['davegamble:cjson', 'cjson_project:cjson']
+    reason: "Both vendors name Dave Gamble's cJSON."
+  - package: cups
+    products: ['openprinting:cups', 'cups:cups', 'easy_software_products:cups']
+    reason: "apple:cups uses Apple's version numbers (CVE-2022-26691 below 499.4); suse:cups is SUSE packaging (CVE-2021-25317)."
+  - package: faad2
+    products: ['faad2_project:faad2', 'audiocoding:faad2']
+    reason: "Both vendors name the FAAD2 decoder."
+  - package: file
+    products: ['file_project:file', 'christos_zoulas:file', 'file:file', 'gentoo:file']
+    reason: "All vendors name the file(1) command and libmagic."
+  - package: gawk
+    products: ['gnu:gawk', 'fossies:gawk']
+    reason: "fossies:gawk records GNU awk vulnerabilities (CVE-2026-40467 to CVE-2026-40553)."
+  - package: gupnp
+    products: ['gnome:gupnp', 'gupnp:gupnp']
+    reason: "Both vendors name the GUPnP library."
+  - package: jq
+    products: ['jqlang:jq', 'jq_project:jq']
+    reason: "Both vendors name jq."
+  - package: libevent
+    products: ['libevent_project:libevent', 'niels_provos:libevent']
+    reason: "Both vendors name libevent."
+  - package: libjpeg-turbo
+    products: ['libjpeg-turbo:libjpeg-turbo', 'd.r.commander:libjpeg-turbo']
+    reason: "Both vendors name libjpeg-turbo."
+  - package: libsndfile
+    products: ['libsndfile_project:libsndfile', 'mega-nerd:libsndfile']
+    reason: "Both vendors name libsndfile."
+  - package: libsoup
+    products: ['gnome:libsoup', 'libsoup:libsoup', 'joe_shaw:libsoup']
+    reason: "All vendors name GNOME's libsoup."
+  - package: libtasn1
+    products: ['gnu:libtasn1', 'free_software_foundation_inc.:libtasn1']
+    reason: "Both vendors name GNU libtasn1."
+  - package: libtiff
+    products: ['libtiff:libtiff', 'remotesensing:libtiff', 'simplesystems:libtiff']
+    reason: "All vendors name LibTIFF."
+  - package: libvorbis
+    products: ['xiph.org:libvorbis', 'libvorbis:libvorbis']
+    reason: "Both vendors name Xiph's libvorbis."
+  - package: libx11
+    products: ['x.org:libx11', 'x:libx11']
+    reason: "Both vendors name the X.Org library."
+  - package: libxfixes
+    products: ['x.org:libxfixes', 'x:libxfixes']
+    reason: "Both vendors name the X.Org library."
+  - package: libxrandr
+    products: ['x.org:libxrandr', 'x:libxrandr']
+    reason: "Both vendors name the X.Org library."
+  - package: libxrender
+    products: ['x.org:libxrender', 'x:libxrender']
+    reason: "Both vendors name the X.Org library."
+  - package: libxtst
+    products: ['x.org:libxtst', 'x:libxtst']
+    reason: "Both vendors name the X.Org library."
+  - package: libxv
+    products: ['x.org:libxv', 'x:libxv']
+    reason: "Both vendors name the X.Org library."
+  - package: mpg123
+    products: ['mpg123:mpg123']
+    reason: "ricardo_mesquita:mpg123 is a different mpg123 (CVE-2007-4397)."
+  - package: neon
+    products: ['webdav:neon', 'neon:neon']
+    reason: "Both name the neon HTTP and WebDAV library; laborator and banconeon are a WordPress theme and an unrelated product."
+  - package: nginx
+    products: ['f5:nginx', 'nginx:nginx']
+    reason: "Both vendors name nginx."
+  - package: nss
+    products: ['mozilla:nss']
+    reason: "sun:nss is Solaris packaging (CVE-2006-5201)."
+  - package: openexr
+    products: ['openexr:openexr', 'ilm:openexr']
+    reason: "Both vendors name OpenEXR."
+  - package: pango
+    products: ['gnome:pango', 'pango:pango']
+    reason: "Both vendors name Pango."
+  - package: Clone
+    products: []
+    reason: "backupbliss:clone is a WordPress plugin and freedomain.co.nr:clone an unrelated script; NVD tracks no Perl Clone."
+  - package: URI
+    products: []
+    reason: "ruby-lang:uri is Ruby's URI gem and lambdaisland:uri a Clojure library; NVD tracks no Perl URI."
+  - package: libwww-perl
+    products: ['gisle_aas:libwww-perl', 'search.cpan:libwww-perl']
+    reason: "Both vendors name Perl's libwww-perl."
+  - package: postgresql
+    products: ['postgresql:postgresql']
+    reason: "anynines:postgresql is a Cloud Foundry service broker (CVE-2019-3800)."
+  - package: soundtouch
+    products: ['surina:soundtouch']
+    reason: "bose:soundtouch is Bose's SoundTouch speaker firmware."
+  - package: wavpack
+    products: ['wavpack:wavpack', 'wavpack_project:wavpack']
+    reason: "Both vendors name WavPack."
+  - package: xdg-utils
+    products: ['freedesktop:xdg-utils', 'gentoo:xdg-utils']
+    reason: "gentoo:xdg-utils records xdg-utils vulnerabilities (CVE-2014-9622)."
+  - package: ungoogled-chromium-unwrapped
+    products: ['google:chrome']
+    reason: "NVD records Chromium vulnerabilities under Google Chrome versions, which ungoogled-chromium follows."
+  - package: libpq
+    products: ['postgresql:postgresql']
+    reason: "NVD records PostgreSQL's libpq under PostgreSQL; libpq_project:libpq is a Node.js package (CVE-2022-25852)."
+  - package: x264
+    products: []
+    reason: "lexmark:x264 is a Lexmark printer; NVD tracks no VideoLAN x264."
+  - package: HTML-Parser
+    products: []
+    reason: "derrick_oswald:html-parser is a Java library; NVD tracks no Perl HTML-Parser."

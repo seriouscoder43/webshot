@@ -122,16 +122,28 @@ Existing task names remain:
 `proj:vulncheck` runs every scan and reports all failures together; it needs
 network access. govulncheck checks reachable code in both Go modules, including
 the pinned Go standard library. The npm tarballs pinned in `devenv.yaml` are queried
-by name and version against the OSV API. vulnix checks the runtime closure of every
-image's contents, built as the `imageContents` output and rooted at
-`build/vulncheck/contents`. NVD throttles feed downloads below vulnix's request
-timeout, so the task fetches the same NVD records from the latest
-`fkie-cad/nvd-json-data-feeds` release, verifies each against its published
-sha256, converts it to NVD's feed layout under `build/cache/nvd/<release>/` and
-serves it to vulnix on loopback. vulnix keeps its parsed data under
-`build/cache/vulnix`.
-Reviewed vulnix exceptions live in `deploy/security/vulnix.toml`; each states why
-it does not apply and expires with `until`.
+by name and version against the OSV API. The image scan checks the runtime
+closure of every image's contents, built as the `imageContents` output and
+rooted at `build/vulncheck/contents`. It leaves out our static binaries, which
+govulncheck covers, so it never waits for a Go build.
+
+The scan maps each runtime derivation of a fresh evaluation to its pname,
+version and the CVEs named by its patches, from the environment or structured
+attributes. Its NVD product comes from nixpkgs' CPE vendor, collected by the
+`imageIdentifiers` output; else from `deploy/security/nvd-products.yaml`; else
+from the only NVD vendor of a product with the package's name. NVD names with
+several vendors fail until they are mapped, and so do stale mappings. NVD
+criteria match by version range or exact version; criteria without a version
+(`*` or `-`) match every version. Rejected records are left out.
+
+NVD throttles its own feed downloads to a few KB/s, so the task fetches the
+same records, every year in one file, from the latest
+`fkie-cad/nvd-json-data-feeds` release. It verifies the size and sha256 of the
+uncompressed records against the release metadata and keeps the compressed
+file under `build/cache/nvd/<release>/`, removing earlier releases.
+Reviewed findings live in `deploy/security/vulncheck-exceptions.yaml`; each
+names the package version and CVEs, states why they do not apply, links public
+evidence and expires. Expired entries and CVEs that no longer match fail.
 
 For a deployment-only reapply after image publication, run `helmfile -e dev
 sync`. Inspect manifests with `helmfile -e dev template`. The three local charts
