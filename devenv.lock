@@ -139,17 +139,16 @@
     "pgmigrateSrc": {
       "flake": false,
       "locked": {
-        "lastModified": 1788166029,
-        "narHash": "sha256-PW2FVNGk81u6gJqMirWPCsg2oGex+srTyWQ0cHeRYtk=",
+        "lastModified": 1789825310,
+        "narHash": "sha256-ral1FhkbHAtHxlq/ZTnXioV9WAXrPRcuyHegJb2caCo=",
         "owner": "yandex",
         "repo": "pgmigrate",
-        "rev": "a3c7250ae253e59866c380baf71fcf06b5a81cee",
+        "rev": "b4be6e9b8be1414399cc8f83d6300d2dd5b493d4",
         "type": "github"
       },
       "original": {
         "owner": "yandex",
         "repo": "pgmigrate",
-        "rev": "a3c7250ae253e59866c380baf71fcf06b5a81cee",
         "type": "github"
       }
     },
