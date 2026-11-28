@@ -132,9 +132,13 @@ version and the CVEs named by its patches, from the environment or structured
 attributes. Its NVD product comes from nixpkgs' CPE vendor, collected by the
 `imageIdentifiers` output; else from `deploy/security/nvd-products.yaml`; else
 from the only NVD vendor of a product with the package's name. NVD names with
-several vendors fail until they are mapped, and so do stale mappings. NVD
-criteria match by version range or exact version; criteria without a version
-(`*` or `-`) match every version. Rejected records are left out.
+several vendors fail until they are mapped, and so do stale mappings. Rejected
+records are left out. The report has up to three sections, and each fails the
+task: CVEs whose range or exact version includes the package version; CVEs whose
+criteria give no affected versions (`*` or `-`); and CVEs with a bound that
+cannot be compared with the package version, such as a date or a distribution
+revision of the same release. Lines show the CVSS base score, the bound that
+cannot be compared and NVD's CVE tags, such as `disputed`.
 
 NVD throttles its own feed downloads to a few KB/s, so the task fetches the
 same records, every year in one file, from the latest

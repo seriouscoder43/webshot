@@ -216,8 +216,13 @@ func withDecompressedFeed(ctx context.Context, path string, read func(io.Reader)
 type nvdCVE struct {
 	ID             string             `json:"id"`
 	VulnStatus     string             `json:"vulnStatus"`
+	CVETags        []nvdCVETags       `json:"cveTags"`
 	Metrics        nvdMetrics         `json:"metrics"`
 	Configurations []nvdConfiguration `json:"configurations"`
+}
+
+type nvdCVETags struct {
+	Tags []string `json:"tags"`
 }
 
 type nvdMetrics struct {

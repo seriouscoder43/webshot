@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -47,37 +48,88 @@ func parseCPE(s string) (cpeName, error) {
 	}, nil
 }
 
-// affects reports whether the criterion matches a package version and CPE
-// update. Version ranges ignore the update; a criterion for a specific update
-// matches only that update. A criterion without a version, "*", or with a
-// version that does not apply, "-", matches every version.
-func (m nvdCPEMatch) affects(name cpeName, version, update string) bool {
+// matchKind says how a criterion matches a package version. Higher kinds
+// carry more version information.
+type matchKind int
+
+const (
+	noMatch matchKind = iota
+	// The criterion has no version or range: "*" or "-".
+	unversionedMatch
+	// A bound or version of the criterion cannot be compared with the
+	// package version, and no other bound excludes it.
+	incomparableMatch
+	// The package version is within the criterion's range or equals its version.
+	versionedMatch
+)
+
+// affects reports how the criterion matches a package version and CPE update,
+// and for an incomparable match the version it cannot compare. Version ranges
+// ignore the update; a criterion for a specific update matches only that
+// update.
+func (m nvdCPEMatch) affects(name cpeName, version, update string) (matchKind, string) {
 	if name.Update != "*" && name.Update != "-" && name.Update != strings.ToLower(update) {
-		return false
+		return noMatch, ""
 	}
 
 	ranged := false
+	incomparable := ""
 	for _, bound := range []struct {
 		limit string
+		label string
 		ok    func(int) bool
 	}{
-		{m.VersionStartIncluding, func(c int) bool { return c >= 0 }},
-		{m.VersionStartExcluding, func(c int) bool { return c > 0 }},
-		{m.VersionEndIncluding, func(c int) bool { return c <= 0 }},
-		{m.VersionEndExcluding, func(c int) bool { return c < 0 }},
+		{m.VersionStartIncluding, ">= ", func(c int) bool { return c >= 0 }},
+		{m.VersionStartExcluding, "> ", func(c int) bool { return c > 0 }},
+		{m.VersionEndIncluding, "<= ", func(c int) bool { return c <= 0 }},
+		{m.VersionEndExcluding, "< ", func(c int) bool { return c < 0 }},
 	} {
 		if bound.limit == "" {
 			continue
 		}
 		ranged = true
+		if !comparableVersions(version, bound.limit) {
+			incomparable = cmp.Or(incomparable, bound.label+bound.limit)
+			continue
+		}
 		if !bound.ok(compareVersions(version, bound.limit)) {
-			return false
+			return noMatch, ""
 		}
 	}
-	if ranged || name.Version == "*" || name.Version == "-" {
-		return true
+	switch {
+	case incomparable != "":
+		return incomparableMatch, incomparable
+	case ranged:
+		return versionedMatch, ""
+	case name.Version == "*" || name.Version == "-":
+		return unversionedMatch, ""
+	case !comparableVersions(version, name.Version):
+		return incomparableMatch, "= " + name.Version
+	case compareVersions(version, name.Version) == 0:
+		return versionedMatch, ""
 	}
-	return compareVersions(version, name.Version) == 0
+	return noMatch, ""
+}
+
+var (
+	dateVersion     = regexp.MustCompile(`^(19|20)\d\d-?[01]\d-?[0-3]\d$`)
+	revisionVersion = regexp.MustCompile(`^(.+)-[0-9][0-9a-z.+~]*$`)
+)
+
+// comparableVersions reports whether an NVD version can be compared with a
+// package version. A date cannot be compared with a release number, and a
+// distribution revision of the package's own release, as in 0.8-4 for 0.8,
+// depends on that distribution's patches.
+func comparableVersions(version, nvd string) bool {
+	if dateVersion.MatchString(nvd) != dateVersion.MatchString(version) {
+		return false
+	}
+	if match := revisionVersion.FindStringSubmatch(strings.ToLower(nvd)); match != nil &&
+		compareVersions(version, match[1]) == 0 &&
+		compareVersions(version, nvd) != 0 {
+		return false
+	}
+	return true
 }
 
 // Suffixes that mark a version before the release it extends, as in 1.0rc1.

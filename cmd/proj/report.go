@@ -116,35 +116,81 @@ func frameName(frame govulnFrame) string {
 	return name + frame.Function
 }
 
-// imageReport returns one line per affected package, its CVEs ordered by
+type reportSection struct {
+	Title   string
+	Summary string
+	Lines   []string
+	CVEs    int
+}
+
+// imageReport groups the findings by how NVD matches them: versions in an
+// affected range, no affected versions in NVD, and NVD versions that cannot
+// be compared. Each section has one line per package, its CVEs ordered by
 // descending CVSS base score. Derivations with the same name and findings
-// share a line.
-func imageReport(findings []packageFinding, scores map[string]float64) []string {
-	var lines []string
-	for _, finding := range findings {
-		cves := slices.Clone(finding.CVEs)
-		slices.SortStableFunc(cves, func(a, b string) int {
-			return cmp.Or(cmp.Compare(scores[b], scores[a]), strings.Compare(a, b))
-		})
-		scored := make([]string, len(cves))
-		for i, cve := range cves {
-			score := "-"
-			if value, ok := scores[cve]; ok {
-				score = fmt.Sprintf("%.1f", value)
-			}
-			scored[i] = cve + " " + score
-		}
-		products := make([]string, len(finding.Products))
-		for i, product := range finding.Products {
-			products[i] = product.String()
-		}
-		lines = append(lines, fmt.Sprintf(
-			"%s (%s): %s",
-			finding.Package.Name,
-			strings.Join(products, ", "),
-			strings.Join(scored, ", "),
-		))
+// share a line. Empty sections are left out.
+func imageReport(findings []packageFinding, cves map[string]cveInfo) []reportSection {
+	sections := []reportSection{
+		{Title: "Affected versions", Summary: "in affected versions"},
+		{Title: "NVD gives no affected versions", Summary: "without affected versions"},
+		{Title: "NVD versions not comparable with the package version", Summary: "with incomparable versions"},
 	}
-	slices.Sort(lines)
-	return slices.Compact(lines)
+	kinds := map[matchKind]int{
+		versionedMatch:    0,
+		unversionedMatch:  1,
+		incomparableMatch: 2,
+	}
+	for i := range sections {
+		section := &sections[i]
+		seen := map[string]bool{}
+		for _, finding := range findings {
+			var selected []string
+			for _, cve := range finding.CVEs {
+				if kinds[finding.Matches[cve].Kind] == i {
+					selected = append(selected, cve)
+				}
+			}
+			if len(selected) == 0 {
+				continue
+			}
+			line := reportLine(finding, selected, cves)
+			if !seen[line] {
+				seen[line] = true
+				section.Lines = append(section.Lines, line)
+				section.CVEs += len(selected)
+			}
+		}
+		slices.Sort(section.Lines)
+	}
+	return slices.DeleteFunc(sections, func(section reportSection) bool {
+		return len(section.Lines) == 0
+	})
+}
+
+func reportLine(finding packageFinding, selected []string, cves map[string]cveInfo) string {
+	slices.SortStableFunc(selected, func(a, b string) int {
+		return cmp.Or(cmp.Compare(cves[b].Score, cves[a].Score), strings.Compare(a, b))
+	})
+	described := make([]string, len(selected))
+	for i, cve := range selected {
+		info := cves[cve]
+		parts := []string{cve, "-"}
+		if info.HasScore {
+			parts[1] = fmt.Sprintf("%.1f", info.Score)
+		}
+		if bound := finding.Matches[cve].Bound; bound != "" {
+			parts = append(parts, "("+bound+")")
+		}
+		parts = append(parts, info.Tags...)
+		described[i] = strings.Join(parts, " ")
+	}
+	products := make([]string, len(finding.Products))
+	for i, product := range finding.Products {
+		products[i] = product.String()
+	}
+	return fmt.Sprintf(
+		"%s (%s): %s",
+		finding.Package.Name,
+		strings.Join(products, ", "),
+		strings.Join(described, ", "),
+	)
 }

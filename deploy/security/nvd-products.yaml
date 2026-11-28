@@ -50,9 +50,6 @@ mappings:
   - package: libsndfile
     products: ['libsndfile_project:libsndfile', 'mega-nerd:libsndfile']
     reason: "Both vendors name libsndfile."
-  - package: libsoup
-    products: ['gnome:libsoup', 'libsoup:libsoup', 'joe_shaw:libsoup']
-    reason: "All vendors name GNOME's libsoup."
   - package: libtasn1
     products: ['gnu:libtasn1', 'free_software_foundation_inc.:libtasn1']
     reason: "Both vendors name GNU libtasn1."
@@ -95,9 +92,6 @@ mappings:
   - package: openexr
     products: ['openexr:openexr', 'ilm:openexr']
     reason: "Both vendors name OpenEXR."
-  - package: pango
-    products: ['gnome:pango', 'pango:pango']
-    reason: "Both vendors name Pango."
   - package: Clone
     products: []
     reason: "backupbliss:clone is a WordPress plugin and freedomain.co.nr:clone an unrelated script; NVD tracks no Perl Clone."

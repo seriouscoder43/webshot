@@ -76,16 +76,21 @@ func vulncheckImages(ctx context.Context, root string) error {
 		fmt.Printf("Skipped %d reviewed CVEs listed in %s.\n", excepted, exceptionsFile)
 	}
 
-	lines := imageReport(findings, index.scores)
-	if len(lines) == 0 {
+	sections := imageReport(findings, index.cves)
+	if len(sections) == 0 {
 		fmt.Println("No unreviewed vulnerabilities in image contents.")
 		return nil
 	}
-	for _, line := range lines {
-		fmt.Println(line)
+	var counts []string
+	for _, section := range sections {
+		fmt.Println(section.Title + ":")
+		for _, line := range section.Lines {
+			fmt.Println("  " + line)
+		}
+		counts = append(counts, fmt.Sprintf("%d %s", section.CVEs, section.Summary))
 	}
 	fmt.Println("Details: https://nvd.nist.gov/vuln/detail/<CVE>")
-	return fmt.Errorf("%d packages with unreviewed vulnerabilities", len(lines))
+	return fmt.Errorf("unreviewed CVEs: %s", strings.Join(counts, ", "))
 }
 
 // runtimePackage is a derivation with a pname and version whose outputs are
@@ -350,8 +355,15 @@ type nvdIndex struct {
 	vendors map[string]map[string]bool
 	// Vulnerable criteria by product.
 	criteria map[cpeProduct][]nvdCandidate
-	// CVSS base scores of the CVEs with candidate criteria.
-	scores map[string]float64
+	// The CVEs with candidate criteria.
+	cves map[string]cveInfo
+}
+
+type cveInfo struct {
+	Score    float64
+	HasScore bool
+	// NVD's CVE tags, such as disputed.
+	Tags []string
 }
 
 func newNVDIndex(products map[string]bool) *nvdIndex {
@@ -359,7 +371,7 @@ func newNVDIndex(products map[string]bool) *nvdIndex {
 		products: products,
 		vendors:  map[string]map[string]bool{},
 		criteria: map[cpeProduct][]nvdCandidate{},
-		scores:   map[string]float64{},
+		cves:     map[string]cveInfo{},
 	}
 }
 
@@ -400,9 +412,17 @@ func (index *nvdIndex) add(record nvdCVE) error {
 			}
 		}
 	}
-	if score, ok := record.Metrics.score(); ok && relevant {
-		index.scores[record.ID] = score
+	if !relevant {
+		return nil
 	}
+	info := cveInfo{}
+	info.Score, info.HasScore = record.Metrics.score()
+	for _, tags := range record.CVETags {
+		info.Tags = append(info.Tags, tags.Tags...)
+	}
+	slices.Sort(info.Tags)
+	info.Tags = slices.Compact(info.Tags)
+	index.cves[record.ID] = info
 	return nil
 }
 
@@ -503,6 +523,14 @@ type packageFinding struct {
 	Package  runtimePackage
 	Products []cpeProduct
 	CVEs     []string
+	// How each CVE matches, from its most informative criterion.
+	Matches map[string]cveMatch
+}
+
+type cveMatch struct {
+	Kind matchKind
+	// The NVD version that cannot be compared, for incomparable matches.
+	Bound string
 }
 
 // matchPackages returns the packages affected by NVD criteria, leaving out CVEs
@@ -512,11 +540,15 @@ func matchPackages(targets []scanTarget, index *nvdIndex) ([]packageFinding, int
 	patched := 0
 	for _, target := range targets {
 		pkg := target.Package
-		affected := map[string]bool{}
+		affected := map[string]cveMatch{}
 		for _, product := range target.Products {
 			for _, candidate := range index.criteria[product] {
-				if candidate.Match.affects(candidate.Name, pkg.CPEVersion, pkg.CPEUpdate) {
-					affected[candidate.CVE] = true
+				kind, bound := candidate.Match.affects(candidate.Name, pkg.CPEVersion, pkg.CPEUpdate)
+				if kind > affected[candidate.CVE].Kind {
+					affected[candidate.CVE] = cveMatch{
+						Kind:  kind,
+						Bound: bound,
+					}
 				}
 			}
 		}
@@ -533,6 +565,7 @@ func matchPackages(targets []scanTarget, index *nvdIndex) ([]packageFinding, int
 			Package:  pkg,
 			Products: target.Products,
 			CVEs:     slices.Sorted(maps.Keys(affected)),
+			Matches:  affected,
 		})
 	}
 	return findings, patched

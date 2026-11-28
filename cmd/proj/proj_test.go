@@ -440,23 +440,32 @@ func TestCPEMatch(t *testing.T) {
 		name    cpeName
 		version string
 		update  string
-		want    bool
+		want    matchKind
+		bound   string
 	}{
-		{nvdCPEMatch{VersionEndExcluding: "2.4.20"}, any, "2.4.19", "*", true},
-		{nvdCPEMatch{VersionEndExcluding: "2.4.20"}, any, "2.4.20", "*", false},
-		{nvdCPEMatch{VersionEndIncluding: "2.4.20"}, any, "2.4.20", "*", true},
-		{nvdCPEMatch{VersionStartIncluding: "2.0", VersionEndExcluding: "2.4.2"}, any, "2.4.19", "*", false},
-		{nvdCPEMatch{VersionStartExcluding: "2.4.19"}, any, "2.4.19", "*", false},
-		{nvdCPEMatch{}, any, "1.0", "*", true},
-		{nvdCPEMatch{}, cpeName{Version: "-", Update: "*"}, "1.0", "*", true},
-		{nvdCPEMatch{}, cpeName{Version: "1.8.1", Update: "*"}, "1.8.2", "*", false},
-		{nvdCPEMatch{}, cpeName{Version: "2.44", Update: "-"}, "2.44.0", "*", true},
-		{nvdCPEMatch{}, cpeName{Version: "9.9", Update: "p1"}, "9.9", "p1", true},
-		{nvdCPEMatch{}, cpeName{Version: "9.9", Update: "p1"}, "9.9", "p2", false},
-		{nvdCPEMatch{}, cpeName{Version: "1.0", Update: "rc1"}, "1.0", "*", false},
+		{nvdCPEMatch{VersionEndExcluding: "2.4.20"}, any, "2.4.19", "*", versionedMatch, ""},
+		{nvdCPEMatch{VersionEndExcluding: "2.4.20"}, any, "2.4.20", "*", noMatch, ""},
+		{nvdCPEMatch{VersionEndIncluding: "2.4.20"}, any, "2.4.20", "*", versionedMatch, ""},
+		{nvdCPEMatch{VersionStartIncluding: "2.0", VersionEndExcluding: "2.4.2"}, any, "2.4.19", "*", noMatch, ""},
+		{nvdCPEMatch{VersionStartExcluding: "2.4.19"}, any, "2.4.19", "*", noMatch, ""},
+		{nvdCPEMatch{}, any, "1.0", "*", unversionedMatch, ""},
+		{nvdCPEMatch{}, cpeName{Version: "-", Update: "*"}, "1.0", "*", unversionedMatch, ""},
+		{nvdCPEMatch{}, cpeName{Version: "1.8.1", Update: "*"}, "1.8.2", "*", noMatch, ""},
+		{nvdCPEMatch{}, cpeName{Version: "2.44", Update: "-"}, "2.44.0", "*", versionedMatch, ""},
+		{nvdCPEMatch{}, cpeName{Version: "9.9", Update: "p1"}, "9.9", "p1", versionedMatch, ""},
+		{nvdCPEMatch{}, cpeName{Version: "9.9", Update: "p1"}, "9.9", "p2", noMatch, ""},
+		{nvdCPEMatch{}, cpeName{Version: "1.0", Update: "rc1"}, "1.0", "*", noMatch, ""},
+		{nvdCPEMatch{VersionEndExcluding: "2025-01-13"}, any, "9.0.2", "*", incomparableMatch, "< 2025-01-13"},
+		{nvdCPEMatch{VersionEndExcluding: "2023-09-12"}, any, "2023-10-01", "*", noMatch, ""},
+		{nvdCPEMatch{VersionStartIncluding: "17", VersionEndExcluding: "2023-09-12"}, any, "16.2.0", "*", noMatch, ""},
+		{nvdCPEMatch{VersionEndIncluding: "0.8-4"}, any, "0.8", "*", incomparableMatch, "<= 0.8-4"},
+		{nvdCPEMatch{VersionEndIncluding: "0.8-4"}, any, "0.9", "*", noMatch, ""},
+		{nvdCPEMatch{VersionEndIncluding: "0.8-4"}, any, "0.8-4", "*", versionedMatch, ""},
+		{nvdCPEMatch{}, cpeName{Version: "20230912", Update: "*"}, "16.2.0", "*", incomparableMatch, "= 20230912"},
 	} {
-		if got := test.match.affects(test.name, test.version, test.update); got != test.want {
-			t.Errorf("%+v %+v affects %s %s = %v, want %v", test.match, test.name, test.version, test.update, got, test.want)
+		kind, bound := test.match.affects(test.name, test.version, test.update)
+		if kind != test.want || bound != test.bound {
+			t.Errorf("%+v %+v affects %s %s = %v %q, want %v %q", test.match, test.name, test.version, test.update, kind, bound, test.want, test.bound)
 		}
 	}
 }
@@ -556,6 +565,15 @@ func TestResolveAndMatchProducts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	unversioned := nvdRecord("CVE-2019-0008", 9.8, "cpe:2.3:a:gnu:glibc:-:*:*:*:*:*:*:*", "")
+	unversioned.CVETags = []nvdCVETags{{Tags: []string{"disputed"}}}
+	dated := nvdRecord("CVE-2025-0009", 0, "cpe:2.3:a:jqlang:jq:*:*:*:*:*:*:*:*", "2025-01-13")
+	dated.Metrics = nvdMetrics{}
+	for _, record := range []nvdCVE{unversioned, dated} {
+		if err := index.add(record); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rejected := nvdRecord("CVE-2026-0007", 9.9, "cpe:2.3:a:jqlang:jq:*:*:*:*:*:*:*:*", "9")
 	rejected.VulnStatus = "Rejected"
 	if err := index.add(rejected); err != nil {
@@ -573,14 +591,35 @@ func TestResolveAndMatchProducts(t *testing.T) {
 	if patched != 1 {
 		t.Fatalf("patched = %d, want 1", patched)
 	}
-	lines := imageReport(findings, index.scores)
-	want := []string{
-		"cups-2.4.19 (openprinting:cups): CVE-2026-0005 3.3",
-		"glibc-2.44-57 (gnu:glibc): CVE-2026-0001 7.5",
-		"jq-1.8.2 (jqlang:jq): CVE-2026-0002 5.0",
+	sections := imageReport(findings, index.cves)
+	want := []reportSection{
+		{
+			Title:   "Affected versions",
+			Summary: "in affected versions",
+			Lines: []string{
+				"cups-2.4.19 (openprinting:cups): CVE-2026-0005 3.3",
+				"glibc-2.44-57 (gnu:glibc): CVE-2026-0001 7.5",
+				"jq-1.8.2 (jqlang:jq): CVE-2026-0002 5.0",
+			},
+			CVEs: 3,
+		},
+		{
+			Title:   "NVD gives no affected versions",
+			Summary: "without affected versions",
+			Lines:   []string{"glibc-2.44-57 (gnu:glibc): CVE-2019-0008 9.8 disputed"},
+			CVEs:    1,
+		},
+		{
+			Title:   "NVD versions not comparable with the package version",
+			Summary: "with incomparable versions",
+			Lines:   []string{"jq-1.8.2 (jqlang:jq): CVE-2025-0009 - (< 2025-01-13)"},
+			CVEs:    1,
+		},
 	}
-	if !slices.Equal(lines, want) {
-		t.Fatalf("lines = %q, want %q", lines, want)
+	if !slices.EqualFunc(sections, want, func(a, b reportSection) bool {
+		return a.Title == b.Title && a.Summary == b.Summary && a.CVEs == b.CVEs && slices.Equal(a.Lines, b.Lines)
+	}) {
+		t.Fatalf("sections = %+v, want %+v", sections, want)
 	}
 
 	if _, _, err := resolveProducts(packages, nil, index.vendors); err == nil || !strings.Contains(err.Error(), "apple, openprinting") {
