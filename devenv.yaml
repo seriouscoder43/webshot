@@ -1,6 +1,4 @@
 inputs:
-  devenv:
-    url: github:cachix/devenv/v2.4.0?dir=src/modules
   git-hooks:
     url: github:cachix/git-hooks.nix
     inputs:
