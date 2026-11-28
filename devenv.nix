@@ -135,11 +135,18 @@
           Env = ["PATH=/bin" "HOME=/work" "FONTCONFIG_FILE=${fontconfig}"];
         };
       };
-    chromium = linuxPkgs.buildEnv {
-      name = "capture-browser-root";
-      paths = [linuxPkgs.ungoogled-chromium linuxPkgs.nss.tools];
-      pathsToLink = ["/bin"];
-    };
+    chromium = let
+      browser = linuxPkgs.ungoogled-chromium.browser.out;
+    in
+      linuxPkgs.buildEnv {
+        name = "capture-browser-root";
+        paths = [browser linuxPkgs.nss.tools];
+        pathsToLink = ["/bin"];
+        # The capture and replay commands supply the headless launch flags.
+        postBuild = ''
+          ln -s "${browser}/libexec/chromium/chromium" "$out/bin/chromium"
+        '';
+      };
     fonts = linuxPkgs.runCommand "capture-fonts" {} ''
       mkdir -p $out/etc/fonts
       ln -s ${fontconfig} $out/etc/fonts/fonts.conf

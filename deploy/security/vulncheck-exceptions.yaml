@@ -18,37 +18,6 @@ exceptions:
       - https://security-tracker.debian.org/tracker/CVE-2021-26720
       - https://github.com/NixOS/nixpkgs/blob/2786a2a72088ecf32aea5b3ec52099e6a7cff78f/pkgs/by-name/av/avahi/package.nix
     expires: 2027-02-26
-  - package: bluez
-    version: '5.87'
-    cves: [CVE-2020-24490]
-    reason: The finding concerns the Linux kernel Bluetooth HCI parser. This image dependency is the BlueZ userspace package.
-    evidence:
-      - https://www.intel.com/content/www/us/en/security-center/advisory/intel-sa-00435.html
-      - https://ubuntu.com/security/CVE-2020-24490
-    expires: 2027-02-26
-  - package: cjson
-    version: '1.7.19'
-    cves: [CVE-2026-16554]
-    reason: CERT Polska limits the affected code to platforms with 32-bit size_t. The Linux amd64 and arm64 images ship 64-bit cJSON builds.
-    evidence:
-      - https://cert.pl/en/posts/2026/07/CVE-2026-16554/
-    expires: 2027-02-26
-  - package: cjson
-    version: '1.7.19'
-    cves: [CVE-2026-67215, CVE-2026-67217]
-    reason: Both issues affect JSON Patch in cJSON_Utils. The upstream build defaults ENABLE_CJSON_UTILS to OFF and nixpkgs leaves it off.
-    evidence:
-      - https://github.com/DaveGamble/cJSON/blob/v1.7.19/CMakeLists.txt#L174
-      - https://github.com/NixOS/nixpkgs/blob/2786a2a72088ecf32aea5b3ec52099e6a7cff78f/pkgs/by-name/cj/cjson/package.nix
-    expires: 2027-02-26
-  - package: cjson
-    version: '1.7.19'
-    cves: [CVE-2026-67216]
-    reason: Librist 0.2.11 is the sole cJSON consumer in the image closures. The affected cJSON_Compare function is absent from the imports of its library and executables on Linux amd64 and arm64.
-    evidence:
-      - https://www.cve.org/CVERecord?id=CVE-2026-67216
-      - https://github.com/NixOS/nixpkgs/blob/58d0d3e9d527ca7263be6a45d1f86eacdc700dab/pkgs/by-name/li/librist/package.nix
-    expires: 2027-02-26
   - package: cups
     version: '2.4.20'
     cves: [CVE-2018-6553]
@@ -57,31 +26,13 @@ exceptions:
       - https://security-tracker.debian.org/tracker/CVE-2018-6553
       - https://github.com/NixOS/nixpkgs/blob/58d0d3e9d527ca7263be6a45d1f86eacdc700dab/pkgs/by-name/cu/cups/package.nix
     expires: 2027-02-26
-  - package: ffmpeg-headless
-    version: '9.0.2'
-    cves: [CVE-2025-25468, CVE-2025-25469]
-    reason: The upstream fix commit d5873be is an ancestor of the n9.0.2 release used by nixpkgs.
+  - package: cups
+    version: '2.4.20'
+    cves: [CVE-2026-107885]
+    reason: The advisory affects the scheduler in cupsd. The Linux amd64 and arm64 image closures contain only the CUPS lib output.
     evidence:
-      - https://www.cve.org/CVERecord?id=CVE-2025-25468
-      - https://www.cve.org/CVERecord?id=CVE-2025-25469
-      - https://github.com/FFmpeg/FFmpeg/compare/d5873be583ada9e1fb887e2fe8dcfd4b12e0efcd...n9.0.2
-    expires: 2027-02-26
-  - package: ffmpeg-headless
-    version: '9.0.2'
-    cves:
-      - CVE-2026-125172
-      - CVE-2026-125173
-      - CVE-2026-125198
-      - CVE-2026-125262
-      - CVE-2026-135706
-      - CVE-2026-135733
-      - CVE-2026-135742
-    reason: >-
-      The affected code requires the optional XEVD decoder, Android MediaCodec, the LCEVC decoder library, the ModPlug demuxer, or the ZeroMQ filters. The pinned headless builds for Linux amd64 and arm64 omit each of these components.
-    evidence:
-      - https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/configure
-      - https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/Makefile
-      - https://github.com/NixOS/nixpkgs/blob/2786a2a72088ecf32aea5b3ec52099e6a7cff78f/pkgs/development/libraries/ffmpeg/generic.nix
+      - https://github.com/OpenPrinting/cups/security/advisories/GHSA-hhw5-qqmc-p6rg
+      - https://github.com/NixOS/nixpkgs/blob/58d0d3e9d527ca7263be6a45d1f86eacdc700dab/pkgs/by-name/cu/cups/package.nix
     expires: 2027-02-26
   - package: gcc
     version: '16.2.0'
@@ -123,119 +74,12 @@ exceptions:
     evidence:
       - https://gnutls.org/security-new.html
     expires: 2027-02-26
-  - package: gst-plugins-bad
-    version: '1.28.9'
-    cves: [CVE-2026-12891, CVE-2026-12892]
-    reason: Upstream fixed both parser issues in gst-plugins-bad 1.28.5.
-    evidence:
-      - https://gstreamer.freedesktop.org/security/sa-2026-0047.html
-      - https://gstreamer.freedesktop.org/security/sa-2026-0048.html
-    expires: 2027-02-26
-  - package: gst-plugins-base
-    version: '1.28.9'
-    cves: [CVE-2026-12891, CVE-2026-12892]
-    reason: Both advisories identify the affected parsers as part of gst-plugins-bad before 1.28.5. They are outside gst-plugins-base.
-    evidence:
-      - https://gstreamer.freedesktop.org/security/sa-2026-0047.html
-      - https://gstreamer.freedesktop.org/security/sa-2026-0048.html
-    expires: 2027-02-26
-  - package: gstreamer
-    version: '1.28.9'
-    cves: [CVE-2026-12891, CVE-2026-12892]
-    reason: Both advisories identify the affected parsers as part of gst-plugins-bad before 1.28.5. They are outside the GStreamer core package.
-    evidence:
-      - https://gstreamer.freedesktop.org/security/sa-2026-0047.html
-      - https://gstreamer.freedesktop.org/security/sa-2026-0048.html
-    expires: 2027-02-26
-  - package: jq
-    version: '1.8.2'
-    cves: [CVE-2026-39956, CVE-2026-44777]
-    reason: The jq 1.8.2 release includes the runtime type check and circular import fixes.
-    evidence:
-      - https://github.com/jqlang/jq/releases/tag/jq-1.8.2
-    expires: 2027-02-26
-  - package: libcap
-    version: '2.78'
-    cves: [CVE-2026-4878]
-    reason: The libcap maintainer identifies 2.78 as the release containing the fix.
-    evidence:
-      - https://sites.google.com/site/fullycapable/release-notes-for-libcap
-    expires: 2027-02-26
   - package: libpq
     version: '18.7'
     cves: [CVE-2017-8806]
     reason: The vulnerable cluster administration scripts belong to Debian's postgresql-common package and are absent from upstream libpq.
     evidence:
       - https://security-tracker.debian.org/tracker/CVE-2017-8806
-    expires: 2027-02-26
-  - package: libsoup
-    version: '3.8.1'
-    cves:
-      - CVE-2026-1536
-      - CVE-2026-2436
-      - CVE-2026-2708
-      - CVE-2026-3099
-      - CVE-2026-3633
-      - CVE-2026-3634
-      - CVE-2026-4271
-      - CVE-2026-5119
-      - CVE-2026-12548
-      - CVE-2026-12549
-      - CVE-2026-66337
-      - CVE-2026-66338
-      - CVE-2026-66339
-    reason: Libsoup 3.8.1 includes the upstream fixes the Debian GNOME maintainers identified in 3.8.0.
-    evidence:
-      - https://tracker.debian.org/news/1805392/accepted-libsoup3-380-1-source-into-unstable/
-      - https://download.gnome.org/sources/libsoup/3.8/libsoup-3.8.0.news
-    expires: 2027-02-26
-  - package: libsoup
-    version: '3.8.1'
-    cves: [CVE-2026-1467, CVE-2026-1539, CVE-2026-1801, CVE-2026-2369]
-    reason: Each linked upstream fix commit is an ancestor of the 3.8.1 release tag.
-    evidence:
-      - https://gitlab.gnome.org/GNOME/libsoup/-/commit/167ef0c6817658c1a089c75c462482209e207db4
-      - https://gitlab.gnome.org/GNOME/libsoup/-/commit/98c1285d9d78662c38bf14b4a128af01ccfdb446
-      - https://gitlab.gnome.org/GNOME/libsoup/-/commit/b9a1c0663ff8ab6e79715db4b35b54f560416ddd
-      - https://gitlab.gnome.org/GNOME/libsoup/-/commit/b91bbd7d7888c85b17a8b33173caa806dff51681
-    expires: 2027-02-26
-  - package: libsoup
-    version: '3.8.1'
-    cves: [CVE-2026-2443]
-    reason: Libsoup 3.8.1 includes the Range suffix check and the fix for the later CVE-2026-12549 regression shipped in 3.8.0.
-    evidence:
-      - https://gitlab.gnome.org/GNOME/libsoup/-/commit/be677bea8754b47f141b8b36c1c88470d109934e
-      - https://tracker.debian.org/news/1805392/accepted-libsoup3-380-1-source-into-unstable/
-    expires: 2027-02-26
-  - package: libsoup
-    version: '3.8.1'
-    cves: [CVE-2026-3632]
-    reason: The CVE issuer bounds the upstream affected range below 3.7.1. The 3.8.1 source validates URI hostnames and treats their Host header values as untrusted.
-    evidence:
-      - https://www.cve.org/CVERecord?id=CVE-2026-3632
-      - https://gitlab.gnome.org/GNOME/libsoup/-/blob/3.8.1/libsoup/soup-uri-utils.c#L254
-      - https://gitlab.gnome.org/GNOME/libsoup/-/blob/3.8.1/libsoup/soup-message.c#L3357
-    expires: 2027-02-26
-  - package: libssh
-    version: '0.12.2'
-    cves: [CVE-2026-59843, CVE-2026-59844, CVE-2026-59845, CVE-2026-59846, CVE-2026-59848, CVE-2026-59850]
-    reason: The 0.12.1 release fixed these issues and 0.12.2 added the remaining fix for CVE-2026-59843.
-    evidence:
-      - https://www.libssh.org/2026/07/28/libssh-0-12-2-security-release/
-      - https://www.libssh.org/security/advisories/CVE-2026-59844.txt
-      - https://www.libssh.org/security/advisories/CVE-2026-59845.txt
-      - https://www.libssh.org/security/advisories/CVE-2026-59846.txt
-      - https://www.libssh.org/security/advisories/CVE-2026-59848.txt
-      - https://www.libssh.org/security/advisories/CVE-2026-59850.txt
-    expires: 2027-02-26
-  - package: libtiff
-    version: '4.7.2'
-    cves: [CVE-2023-6228, CVE-2023-6277]
-    reason: The tiffcp and TIFFOpen fixes are included in the upstream 4.7.2 tag.
-    evidence:
-      - https://security-tracker.debian.org/tracker/CVE-2023-6228
-      - https://security-tracker.debian.org/tracker/CVE-2023-6277
-      - https://gitlab.com/api/v4/projects/libtiff%2Flibtiff/repository/commits/5320c9d89c054fa805d037d84c57da874470b01a/refs?type=tag
     expires: 2027-02-26
   - package: libxml2
     version: '2.15.4'
@@ -264,13 +108,6 @@ exceptions:
     reason: The 0.26.5 release history records the RPC recursion fix in 0.26.4.
     evidence:
       - https://github.com/p11-glue/p11-kit/blob/0.26.5/NEWS
-    expires: 2027-02-26
-  - package: perl
-    version: '5.42.3'
-    cves: [CVE-2026-8376, CVE-2026-57432, CVE-2026-13221]
-    reason: The Perl 5.42.3 release notes list all three fixes.
-    evidence:
-      - https://perldoc.perl.org/5.42.3/perl5423delta#Security
     expires: 2027-02-26
   - package: postgresql
     version: '18.7'
