@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
 	sql "github.com/seriouscoder43/webshot/sql"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -29,6 +30,12 @@ var suiteFixtures []func(context.Context, string) (func(), error)
 func TestMain(m *testing.M) {
 	flag.Parse()
 	code := func() int {
+		if err := link.Init(config.Defaults().URLBytesMax); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+
+			return 1
+		}
+
 		dir, err := os.MkdirTemp("", "webshot-go-integration-")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

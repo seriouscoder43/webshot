@@ -40,6 +40,7 @@
   "ca_key" "/tls/tls.key"
   "allowlist_only" .Values.capture.allowlistOnly
   "https_only" .Values.capture.httpsOnly
+  "url_bytes_max" .Values.daemon.url_bytes_max
   "size_limit_mib" .Values.capture.sizeMiB
   "network_ratio" .Values.capture.networkRatio -}}
 {{- if .Values.dev }}

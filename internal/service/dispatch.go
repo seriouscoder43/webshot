@@ -170,7 +170,7 @@ func (s *Service) dispatch() {
 						ctx,
 						propagation.MapCarrier{"traceparent": parent},
 					)
-					l, err := link.Parse(j.Link, s.Config.URLBytesMax)
+					l, err := link.Parse(j.Link)
 					if err != nil {
 						_ = s.DB.Finish(
 							ctx,

@@ -7,7 +7,16 @@ import (
 
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/link"
 )
+
+func TestMain(m *testing.M) {
+	if err := link.Init(config.Defaults().URLBytesMax); err != nil {
+		panic(err)
+	}
+
+	m.Run()
+}
 
 type policyFunc func(
 	context.Context,

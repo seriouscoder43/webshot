@@ -10,33 +10,50 @@ import (
 
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/link"
 )
 
-func TestOptionsPreserveByteLimit(t *testing.T) {
+func TestMain(m *testing.M) {
+	if err := link.Init(config.Defaults().URLBytesMax); err != nil {
+		panic(err)
+	}
+
+	m.Run()
+}
+
+func TestAssignmentPreservesByteLimits(t *testing.T) {
 	c := config.Defaults()
+	c.URLBytesMax = 4096
 	c.Crawler.SizeLimitBytes = 12345
-	data, err := json.Marshal(OptionsFrom(c))
+	data, err := json.Marshal(Assignment{Options: OptionsFrom(c)})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var options Options
+	var assignment Assignment
 
-	if err := json.Unmarshal(data, &options, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(data, &assignment, json.RejectUnknownMembers(true)); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := options.Config().Crawler.SizeLimitBytes; got != c.Crawler.SizeLimitBytes {
-		t.Fatalf("worker limit = %d, want %d bytes", got, c.Crawler.SizeLimitBytes)
+	worker := assignment.Options.Config()
+	if worker.URLBytesMax != c.URLBytesMax {
+		t.Fatalf("worker URL limit = %d, want %d bytes", worker.URLBytesMax, c.URLBytesMax)
 	}
 
-	var fields map[string]any
+	if worker.Crawler.SizeLimitBytes != c.Crawler.SizeLimitBytes {
+		t.Fatalf("worker body limit = %d, want %d bytes", worker.Crawler.SizeLimitBytes, c.Crawler.SizeLimitBytes)
+	}
+
+	var fields struct {
+		Options map[string]any `json:"options"`
+	}
 
 	if err := json.Unmarshal(data, &fields); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, ok := fields["size_limit_bytes"]; !ok {
+	if _, ok := fields.Options["size_limit_bytes"]; !ok {
 		t.Fatal("worker protocol omitted the byte limit")
 	}
 }

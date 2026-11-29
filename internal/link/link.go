@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	whatwg "github.com/nlnwa/whatwg-url/url"
@@ -17,6 +18,7 @@ import (
 var ErrInvalid = errors.New("invalid link")
 
 var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+var urlBytesMax atomic.Int64
 
 // Link holds the capture key and the hostname and path used to derive policy
 // prefixes. Key retains the query and is shared by HTTP and HTTPS captures.
@@ -24,9 +26,24 @@ type Link struct {
 	Key, Host, Path string
 }
 
+// Init sets the process-wide URL byte limit. Call it once before using Parse.
+func Init(maxBytes int) error {
+	if maxBytes <= 0 {
+		return errors.New("url_bytes_max must be positive")
+	}
+
+	if !urlBytesMax.CompareAndSwap(0, int64(maxBytes)) {
+		return errors.New("link byte limit is already initialized")
+	}
+
+	return nil
+}
+
 // Parse accepts a bare hostname or an HTTP(S) URL and derives a scheme-less
 // capture key. It checks the byte budget before parsing and after serialization.
-func Parse(input string, maxBytes int) (Link, error) {
+func Parse(input string) (Link, error) {
+	maxBytes := int(urlBytesMax.Load())
+
 	if !utf8.ValidString(input) {
 		return Link{}, ErrInvalid
 	}

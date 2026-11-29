@@ -218,11 +218,13 @@
     "daemon": {
       "type": "object",
       "required": [
-        "s3"
+        "s3",
+        "url_bytes_max"
       ],
       "properties": {
         "url_bytes_max": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 1
         },
         "max_requests": {
           "type": "integer"

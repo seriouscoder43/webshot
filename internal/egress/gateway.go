@@ -149,7 +149,7 @@ func (g *Gateway) policy(ctx context.Context, raw string) error {
 		return errors.New("HTTPS required")
 	}
 
-	l, err := link.Parse(raw, g.Config.URLBytesMax)
+	l, err := link.Parse(raw)
 	if err != nil {
 		return err
 	}

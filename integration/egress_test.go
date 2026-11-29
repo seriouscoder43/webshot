@@ -126,7 +126,7 @@ func TestHTTPSPolicyOutsideWorker(t *testing.T) {
 		Transport: tr,
 		Timeout:   5 * time.Second,
 	}
-	l, _ := link.Parse("test-target/private", c.URLBytesMax)
+	l, _ := link.Parse("test-target/private")
 
 	if err := db.AddPrefix(t.Context(), l.Prefix(), false); err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestGatewayBudgetAndGeneration(t *testing.T) {
 		t.Fatalf("invalid terminal budget: %+v", a)
 	}
 
-	l, err := link.Parse(a.Link, c.URLBytesMax)
+	l, err := link.Parse(a.Link)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestGatewayAllowlistAndHTTPSOnly(t *testing.T) {
 	upstream.StartTLS()
 	defer upstream.Close()
 
-	allowed, _ := link.Parse("test-target/allowed", c.URLBytesMax)
+	allowed, _ := link.Parse("test-target/allowed")
 
 	if err := db.AddPrefix(t.Context(), allowed.Prefix(), true); err != nil {
 		t.Fatal(err)

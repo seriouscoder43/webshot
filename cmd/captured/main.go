@@ -211,7 +211,11 @@ func run() error {
 	ctx, stop := context.WithDeadline(ctx, a.Deadline)
 	defer stop()
 
-	l, err := link.Parse(a.Link, a.Options.URLBytesMax)
+	if err := link.Init(a.Options.URLBytesMax); err != nil {
+		return err
+	}
+
+	l, err := link.Parse(a.Link)
 	if err != nil {
 		return err
 	}

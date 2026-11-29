@@ -450,6 +450,30 @@ func TestDeploymentBoundaries(t *testing.T) {
 	}
 }
 
+func TestDeploymentURLByteLimit(t *testing.T) {
+	const defaultLimit = 32768
+	for _, limit := range []int{defaultLimit, 4096} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			settings := values(t, "dev")
+			if limit != defaultLimit {
+				settings["daemon"].(object)["url_bytes_max"] = limit
+			}
+
+			config := named(
+				t,
+				render(t, "foundation", settings, true),
+				"ConfigMap",
+				"webshot-config",
+			)
+			for _, name := range []string{"webshot.yaml", "egress.yaml"} {
+				if got := yamlConfig(t, config, name)["url_bytes_max"]; got != limit {
+					t.Errorf("%s url_bytes_max = %v, want %d", name, got, limit)
+				}
+			}
+		})
+	}
+}
+
 func TestDeploymentRejectsUnsafeValues(t *testing.T) {
 	cases := map[string]func(object){
 		"mutable image": func(v object) {
@@ -457,6 +481,12 @@ func TestDeploymentRejectsUnsafeValues(t *testing.T) {
 		},
 		"zero CPU": func(v object) {
 			v["capture"].(object)["cpu"] = 0
+		},
+		"missing URL byte limit": func(v object) {
+			delete(v["daemon"].(object), "url_bytes_max")
+		},
+		"zero URL byte limit": func(v object) {
+			v["daemon"].(object)["url_bytes_max"] = 0
 		},
 		"missing credentials": func(v object) {
 			v["credentials"].(object)["daemon"] = ""

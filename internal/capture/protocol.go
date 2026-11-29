@@ -179,7 +179,7 @@ func Validate(r Result, c config.Config) error {
 		return &Failure{Code: "metadata_limit"}
 	}
 
-	if _, err := link.Parse(e.SeedURL, c.URLBytesMax); err != nil {
+	if _, err := link.Parse(e.SeedURL); err != nil {
 		return &Failure{Code: "invalid_url", Cause: err}
 	}
 
@@ -196,7 +196,7 @@ func Validate(r Result, c config.Config) error {
 			return &Failure{Code: "invalid_url"}
 		}
 
-		if _, err := link.Parse(v.URL, c.URLBytesMax); err != nil {
+		if _, err := link.Parse(v.URL); err != nil {
 			return &Failure{Code: "invalid_url", Cause: err}
 		}
 

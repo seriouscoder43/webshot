@@ -25,7 +25,7 @@ import (
 func TestPersistedCaptureResultRecovery(t *testing.T) {
 	db, c := database(t)
 	a := gatewayAttempt(t, db)
-	l, err := link.Parse(a.Link, c.URLBytesMax)
+	l, err := link.Parse(a.Link)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 		)
 	}
 
-	l, err := link.Parse(a.Link, c.URLBytesMax)
+	l, err := link.Parse(a.Link)
 	if err != nil {
 		t.Fatal(err)
 	}

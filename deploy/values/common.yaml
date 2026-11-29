@@ -24,6 +24,7 @@ credentials:
   egress: ''
   migration: ''
 daemon:
+  url_bytes_max: 32768
   s3:
     endpoint: ''
     bucket: ''

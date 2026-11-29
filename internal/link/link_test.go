@@ -1,9 +1,55 @@
 package link
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
+
+const testURLBytesMax = 4096
+
+func TestMain(m *testing.M) {
+	for _, limit := range []int{0, -1} {
+		if err := Init(limit); err == nil {
+			panic("Init accepted a nonpositive URL byte limit")
+		}
+	}
+
+	if err := Init(testURLBytesMax); err != nil {
+		panic(err)
+	}
+
+	m.Run()
+}
+
+func TestInitRejectsDuplicate(t *testing.T) {
+	if err := Init(testURLBytesMax + 1); err == nil {
+		t.Fatal("Init accepted a second URL byte limit")
+	}
+}
+
+func TestURLByteLimit(t *testing.T) {
+	const base = "https://example.com/"
+	const escaped = "%C3%A9"
+	ascii := strings.Repeat("x", testURLBytesMax-len(base))
+	unicode := strings.Repeat("x", testURLBytesMax-len(base)-len(escaped)) + "é"
+
+	for _, tc := range []struct {
+		name, input string
+		wantErr     error
+	}{
+		{"input at limit", base + ascii, nil},
+		{"input exceeds limit", base + "#" + ascii, ErrInvalid},
+		{"serialized URL at limit", base + unicode, nil},
+		{"serialized URL exceeds limit", base + unicode + "x", ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse(tc.input); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Parse error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
 
 func TestNormalize(t *testing.T) {
 	cases := []struct {
@@ -68,7 +114,7 @@ func TestNormalize(t *testing.T) {
 			tc.input,
 			func(t *testing.T) {
 				t.Parallel()
-				got, err := Parse(tc.input, 4096)
+				got, err := Parse(tc.input)
 				if err != nil || got.Key != tc.want {
 					t.Fatalf(
 						"Parse = %q, %v; want %q",
@@ -93,12 +139,11 @@ func TestInvalid(t *testing.T) {
 		"http://8.8.8.8/",
 		"http://0x7f000001/",
 		"http://example.com/\xff",
-		strings.Repeat("a", 4097),
 	} {
 		t.Run(
 			s,
 			func(t *testing.T) {
-				if _, err := Parse(s, 4096); err == nil {
+				if _, err := Parse(s); err == nil {
 					t.Fatal("accepted invalid URL")
 				}
 			},
@@ -107,7 +152,7 @@ func TestInvalid(t *testing.T) {
 }
 
 func TestPrefix(t *testing.T) {
-	l, err := Parse("https://Example.com:8081/Path?a=1", 4096)
+	l, err := Parse("https://Example.com:8081/Path?a=1")
 	if err != nil {
 		t.Fatal(err)
 	}

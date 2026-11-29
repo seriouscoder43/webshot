@@ -115,7 +115,7 @@ func optional(s string) *string {
 	return &s
 }
 
-func (s *Service) bodyLink(
+func bodyLink(
 	w http.ResponseWriter,
 	r *http.Request,
 ) (link.Link, bool) {
@@ -166,7 +166,7 @@ func (s *Service) bodyLink(
 		return link.Link{}, false
 	}
 
-	l, err := link.Parse(v.Link, s.Config.URLBytesMax)
+	l, err := link.Parse(v.Link)
 	if err != nil {
 		fail(
 			w,
@@ -180,7 +180,7 @@ func (s *Service) bodyLink(
 	return l, true
 }
 
-func (s *Service) queryLink(
+func queryLink(
 	w http.ResponseWriter,
 	r *http.Request,
 	name string,
@@ -196,7 +196,7 @@ func (s *Service) queryLink(
 		return link.Link{}, false
 	}
 
-	l, err := link.Parse(raw, s.Config.URLBytesMax)
+	l, err := link.Parse(raw)
 	if err != nil {
 		fail(
 			w,
@@ -483,7 +483,7 @@ func (s *Service) middleware(next *http.ServeMux) http.Handler {
 }
 
 func (s *Service) create(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.bodyLink(w, r)
+	l, ok := bodyLink(w, r)
 	if !ok {
 		return
 	}
@@ -529,7 +529,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.queryLink(
+	l, ok := queryLink(
 		w,
 		r,
 		"link",
@@ -574,7 +574,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) listPrefix(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.queryLink(
+	l, ok := queryLink(
 		w,
 		r,
 		"prefix",
@@ -766,7 +766,7 @@ func (s *Service) replay(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) policy(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		l, ok := s.bodyLink(w, r)
+		l, ok := bodyLink(w, r)
 		if !ok {
 			return
 		}

@@ -695,7 +695,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 		"c",
 	} {
 		for range 5 {
-			l, _ := link.Parse("example.com/"+path, 32768)
+			l, _ := link.Parse("example.com/" + path)
 
 			if _, e := f.db.Insert(
 				t.Context(),

@@ -17,6 +17,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/certificates"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/egress"
+	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
 )
 
@@ -28,6 +29,7 @@ type Config struct {
 	UpstreamCA    string            `yaml:"upstream_ca"`
 	AllowlistOnly bool              `yaml:"allowlist_only"`
 	HTTPSOnly     bool              `yaml:"https_only"`
+	URLBytesMax   int               `yaml:"url_bytes_max"`
 	SizeMiB       int64             `yaml:"size_limit_mib"`
 	NetworkRatio  int64             `yaml:"network_ratio"`
 	Fixtures      map[string]string `yaml:"fixtures"`
@@ -47,6 +49,10 @@ func run() error {
 
 	if s.Listen == "" || s.DSNFile == "" || s.SizeMiB <= 0 || s.SizeMiB > 1024 || s.NetworkRatio <= 0 || s.NetworkRatio > 1000 {
 		return fmt.Errorf("invalid gateway limits or endpoints")
+	}
+
+	if err := link.Init(s.URLBytesMax); err != nil {
+		return err
 	}
 
 	for k, v := range s.Fixtures {
@@ -123,11 +129,15 @@ func run() error {
 		return err
 	}
 
-	c := config.Defaults()
-	c.HTTPSOnly = s.HTTPSOnly
-	c.AllowlistOnly = s.AllowlistOnly
-	c.Crawler.SizeLimitBytes = s.SizeMiB << 20
-	c.Crawler.NetworkRatio = s.NetworkRatio
+	c := config.Config{
+		AllowlistOnly: s.AllowlistOnly,
+		HTTPSOnly:     s.HTTPSOnly,
+		URLBytesMax:   s.URLBytesMax,
+		Crawler: config.Crawler{
+			SizeLimitBytes: s.SizeMiB << 20,
+			NetworkRatio:   s.NetworkRatio,
+		},
+	}
 	g := &egress.Gateway{
 		Config: c,
 		DB:     &store.Store{Shared: db},

@@ -18,6 +18,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/certificates"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/kube"
+	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/storage"
@@ -33,6 +34,10 @@ type Ready struct {
 // Run owns the API listeners, capture dispatcher, and tracing until the
 // context ends or a listener fails.
 func Run(ctx context.Context, c config.Config) error {
+	if err := link.Init(c.URLBytesMax); err != nil {
+		return err
+	}
+
 	captureConfig, err := capture.LoadConfig(c.CaptureConfig)
 	if err != nil {
 		return err

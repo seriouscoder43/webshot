@@ -35,7 +35,7 @@ func (p *proxy) allowed(ctx context.Context, raw string) error {
 		return &capture.Failure{Code: "https_required"}
 	}
 
-	l, err := link.Parse(normalized, p.config.URLBytesMax)
+	l, err := link.Parse(normalized)
 	if err != nil {
 		return &capture.Failure{Code: "invalid_url", Cause: err}
 	}
