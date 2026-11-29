@@ -20,6 +20,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/seriouscoder43/webshot/internal/testsupport"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -190,15 +191,21 @@ func setupBrowser(ctx context.Context, dir string) (func(), error) {
 	}
 
 	if *browserConfig == "" {
-		credentials, err := filepath.Abs("../secret/test_secdist.json")
-		if err != nil {
+		credentials := filepath.Join(dir, "credentials.json")
+		if err := testsupport.WriteS3Credentials(
+			credentials,
+			"webshot_local",
+			"webshot_local_secret",
+			"",
+			time.Now().Add(time.Hour),
+		); err != nil {
 			return fail(err)
 		}
 
 		pg := map[string]any{}
 		settings := map[string]any{
-			"secdist_path": credentials,
-			"pg":           pg,
+			"s3": map[string]string{"credentials_file": credentials},
+			"pg": pg,
 		}
 
 		for _, field := range []string{

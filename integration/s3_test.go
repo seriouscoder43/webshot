@@ -29,14 +29,10 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 	c.PG.CaptureDSN, c.PG.SharedDSN = isolated.PG.CaptureDSN, isolated.PG.SharedDSN
 	c.LinkRatelimit = 60 * time.Second
 	c.S3.Bucket = "ws-" + uuid.New().String()
-	objects, e := storage.New(
-		t.Context(),
+	objects := storage.New(
 		c,
 		noop.NewTracerProvider().Tracer("test"),
 	)
-	if e != nil {
-		t.Fatal(e)
-	}
 
 	if e = objects.EnsureBucket(t.Context()); e != nil {
 		t.Fatal(e)
@@ -65,14 +61,10 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 	t.Cleanup(gate.Close)
 	u.Host = gate.Address()
 	c.S3.Endpoint = u.String()
-	faulted, e := storage.New(
-		t.Context(),
+	faulted := storage.New(
 		c,
 		noop.NewTracerProvider().Tracer("test"),
 	)
-	if e != nil {
-		t.Fatal(e)
-	}
 
 	crawl := captureFunc(
 		func(_ context.Context, l link.Link) (archive.Result, error) {

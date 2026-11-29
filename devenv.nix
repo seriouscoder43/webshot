@@ -62,10 +62,20 @@
         rel = lib.removePrefix (toString ./. + "/") (toString path);
         top = builtins.head (lib.splitString "/" rel);
       in
-        builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"];
+        builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"]
+        || builtins.elem rel ["deploy" "deploy/values" "deploy/values/yandex.example.yaml"];
     };
-    vendorHash = "sha256-yGWSIRYV7xpn4dTXE/zUb5MosAX/3zQ7oQczEHrtelA=";
-    subPackages = ["cmd/webshotd" "cmd/captured" "cmd/egressd" "cmd/replayprobe" "cmd/verify-isolation" "cmd/prepare-node"];
+    vendorHash = "sha256-FAuDALl8rh4A4Y6xztEU3uy5PVqcn6mU/JKkoG9WsU8=";
+    subPackages = [
+      "cmd/webshotd"
+      "cmd/captured"
+      "cmd/egressd"
+      "cmd/replayprobe"
+      "cmd/verify-isolation"
+      "cmd/prepare-node"
+      "cmd/s3-credential-writer"
+      "cmd/s3-credential-fixture"
+    ];
     env = goSettings;
     tags = ["netgo" "osusergo"];
     ldflags = ["-s" "-w"];
@@ -192,6 +202,8 @@
     seaweedfsImage = infra "seaweedfs" [linuxPkgs.seaweedfs] ["${linuxPkgs.seaweedfs}/bin/weed"];
     fixturesImage = infra "fixtures" [linuxPkgs.nginx imageAssets] ["${linuxPkgs.nginx}/bin/nginx" "-c" "/fixtures/nginx.conf" "-g" "daemon off; pid /tmp/nginx.pid;"];
     migrateImage = infra "migrate" [linuxPgmigrate linuxPkgs.postgresql_18 linuxPkgs.python3 imageAssets] ["${linuxPkgs.python3}/bin/python3" "/initialization/migrate.py"];
+    s3CredentialWriterImage = image "s3-credential-writer" [] [];
+    s3CredentialFixtureImage = image "s3-credential-fixture" [] [];
   };
   images = lib.mapAttrs (name: spec: spec.image) imageSpecs;
   imageContents = linuxPkgs.linkFarm "webshot-image-contents" (lib.mapAttrs (name: spec: spec.contents) imageSpecs);
@@ -252,6 +264,8 @@
     seaweedfs = images.seaweedfsImage;
     fixtures = images.fixturesImage;
     migrate = images.migrateImage;
+    "s3-credential-writer" = images.s3CredentialWriterImage;
+    "s3-credential-fixture" = images.s3CredentialFixtureImage;
   };
   imageBundle = linuxPkgs.linkFarm "webshot-images" (
     lib.mapAttrsToList (name: path: {

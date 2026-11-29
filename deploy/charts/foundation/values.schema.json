@@ -83,6 +83,52 @@
       },
       "additionalProperties": false
     },
+    "s3Credentials": {
+      "type": "object",
+      "properties": {
+        "existingSecret": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]*$"
+        },
+        "writer": {
+          "type": "object",
+          "required": [
+            "imageKey"
+          ],
+          "properties": {
+            "imageKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tokenAudience": {
+              "type": "string",
+              "pattern": "^\\S+$",
+              "not": {
+                "pattern": "REPLACE|CHANGE_ME"
+              }
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "not": {
+                  "pattern": "REPLACE|CHANGE_ME"
+                }
+              }
+            },
+            "config": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {"required": ["existingSecret"]},
+        {"required": ["writer"]}
+      ]
+    },
     "capture": {
       "type": "object",
       "required": [
@@ -216,11 +262,13 @@
           "required": [
             "endpoint",
             "bucket",
+            "region",
             "public_base_url"
           ],
           "properties": {
             "bucket": {
               "type": "string",
+              "minLength": 1,
               "not": {
                 "pattern": "REPLACE|CHANGE_ME"
               }
@@ -235,6 +283,7 @@
             },
             "region": {
               "type": "string",
+              "minLength": 1,
               "not": {
                 "pattern": "REPLACE|CHANGE_ME"
               }
@@ -243,15 +292,6 @@
               "type": "string",
               "pattern": "^https?://[^ ]+$",
               "minLength": 8,
-              "not": {
-                "pattern": "REPLACE|CHANGE_ME"
-              }
-            },
-            "use_sts": {
-              "type": "boolean"
-            },
-            "credentials_endpoint": {
-              "type": "string",
               "not": {
                 "pattern": "REPLACE|CHANGE_ME"
               }
@@ -372,6 +412,9 @@
         }
       },
       "then": {
+        "not": {
+          "required": ["s3Credentials"]
+        },
         "properties": {
           "images": {
             "required": [
@@ -379,10 +422,14 @@
               "seaweedfs",
               "fixtures",
               "replayprobe",
+              "s3-credential-fixture",
               "lgtm"
             ]
           }
         }
+      },
+      "else": {
+        "required": ["s3Credentials"]
       }
     },
     {

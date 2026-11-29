@@ -20,7 +20,6 @@ metadata: {name: dev-daemon, namespace: webshot}
 stringData:
   capture-dsn: postgresql://postgres@postgres:5432/capture?sslmode=disable
   shared-dsn: postgresql://postgres@postgres:5432/shared?sslmode=disable
-  secdist.json: '{"s3_credentials":{"access_key_id":"webshot_local","secret_access_key":"webshot_local_secret","session_token":""}}'
 ---
 apiVersion: v1
 kind: Secret

@@ -5,7 +5,7 @@
   "state_dir" "/work"
   "assets_dir" "/share/webshot"
   "capture_config" "/config/capture.yaml"
-  "secdist_path" "/credentials/secdist.json"
+  "s3" (dict "credentials_file" "/s3-credentials/credentials.json")
   "allowlist_only" .Values.capture.allowlistOnly
   "https_only" .Values.capture.httpsOnly
   "pg" (dict
@@ -58,4 +58,11 @@ capture.yaml: |
 {{ toYaml $capture | indent 2 }}
 egress.yaml: |
 {{ toYaml $egress | indent 2 }}
+{{ $sources := .Values.s3Credentials | default dict -}}
+{{ with $sources.writer -}}
+{{ with .config -}}
+s3-writer.yaml: |
+{{ toYaml . | indent 2 }}
+{{- end }}
+{{- end }}
 {{- end -}}

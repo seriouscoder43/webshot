@@ -26,7 +26,8 @@ credentials:
 daemon:
   s3:
     endpoint: ''
-    bucket: webshot
+    bucket: ''
+    region: ''
     public_base_url: ''
   tracing:
     enabled: true

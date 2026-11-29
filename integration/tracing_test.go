@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +19,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/testsupport"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -55,20 +55,19 @@ func TestAsyncJobTracing(t *testing.T) {
 				defer endpoint.Close()
 
 				c.S3.Endpoint = endpoint.URL
-				c.SecdistPath = filepath.Join(t.TempDir(), "secdist.json")
+				c.S3.CredentialsFile = filepath.Join(t.TempDir(), "credentials.json")
 
-				if err := os.WriteFile(
-					c.SecdistPath,
-					[]byte(`{"s3_credentials":{"access_key_id":"test","secret_access_key":"secret"}}`),
-					0600,
+				if err := testsupport.WriteS3Credentials(
+					c.S3.CredentialsFile,
+					"test",
+					"secret",
+					"session",
+					time.Now().Add(time.Hour),
 				); err != nil {
 					t.Fatal(err)
 				}
 
-				objects, err := storage.New(t.Context(), c, tracer)
-				if err != nil {
-					t.Fatal(err)
-				}
+				objects := storage.New(c, tracer)
 
 				entered := make(chan struct{})
 				release := make(chan struct{})

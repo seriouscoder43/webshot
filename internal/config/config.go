@@ -22,7 +22,6 @@ type Config struct {
 	AdminListen   string        `yaml:"admin_listen"`
 	StateDir      string        `yaml:"state_dir"`
 	AssetsDir     string        `yaml:"assets_dir"`
-	SecdistPath   string        `yaml:"secdist_path"`
 	MaxRequests   int           `yaml:"max_requests"`
 	URLBytesMax   int           `yaml:"url_bytes_max"`
 	AllowlistOnly bool          `yaml:"allowlist_only"`
@@ -55,12 +54,11 @@ type PG struct {
 // S3 contains the endpoint for signed requests and the public base URL for
 // replay and archive downloads.
 type S3 struct {
-	Bucket              string `yaml:"bucket"`
-	Endpoint            string `yaml:"endpoint"`
-	Region              string `yaml:"region"`
-	PublicBaseURL       string `yaml:"public_base_url"`
-	UseSTS              bool   `yaml:"use_sts"`
-	CredentialsEndpoint string `yaml:"credentials_endpoint"`
+	Bucket          string `yaml:"bucket"`
+	Endpoint        string `yaml:"endpoint"`
+	Region          string `yaml:"region"`
+	PublicBaseURL   string `yaml:"public_base_url"`
+	CredentialsFile string `yaml:"credentials_file"`
 }
 
 type Captures struct {
@@ -179,7 +177,6 @@ func Defaults() Config {
 		AdminListen: "127.0.0.1:8081",
 		StateDir:    "/tmp/webshot/dev/webshotd",
 		AssetsDir:   ".",
-		SecdistPath: "secret/test_secdist.json",
 		MaxRequests: 200,
 		URLBytesMax: 32768,
 		Tracing: Tracing{
@@ -367,11 +364,8 @@ func (c Config) Validate() error {
 		}
 	}
 
-	if c.S3.UseSTS {
-		u, err := url.Parse(c.S3.CredentialsEndpoint)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			return fmt.Errorf("s3.credentials_endpoint must be HTTPS")
-		}
+	if !filepath.IsAbs(c.S3.CredentialsFile) {
+		return fmt.Errorf("s3.credentials_file must be an absolute path")
 	}
 
 	if c.S3.Bucket == "" || strings.ContainsAny(c.S3.Bucket, "/\\") {

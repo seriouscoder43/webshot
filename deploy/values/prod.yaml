@@ -12,13 +12,6 @@ capture:
   timeoutSeconds: 15
   sizeMiB: 5
 daemon:
-  s3:
-    endpoint: https://storage.yandexcloud.net/
-    bucket: webshot
-    region: ru-central1
-    public_base_url: https://storage.yandexcloud.net/webshot
-    use_sts: true
-    credentials_endpoint: https://sts.yandexcloud.net/
   crawler:
     devtools_startup_timeout_sec: 15
   tracing:
@@ -27,4 +20,3 @@ verification:
   blocked: []
 route:
   enabled: true
-  hostname: webshotdemo.name

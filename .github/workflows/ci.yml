@@ -38,7 +38,7 @@ jobs:
       - name: Export tested native production images
         run: |
           mkdir -p ci-images
-          for image in webshotd captured egressd migrate verify-isolation prepare-node; do
+          for image in webshotd captured egressd migrate verify-isolation prepare-node s3-credential-writer; do
             cp -L "build/images/bundle/$image.tar.gz" "ci-images/$image.tar.gz"
           done
       - name: Upload native production images

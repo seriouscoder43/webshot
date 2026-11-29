@@ -1,0 +1,32 @@
+# Replace the storage and s3Credentials blocks in instance.yaml with these values.
+daemon:
+  s3:
+    endpoint: https://storage.yandexcloud.net
+    region: ru-central1
+    bucket: REPLACE_BUCKET
+    public_base_url: https://storage.yandexcloud.net/REPLACE_BUCKET
+s3Credentials:
+  writer:
+    imageKey: s3-credential-writer
+    tokenAudience: urn:webshot:s3:yandex
+    config:
+      token_exchange:
+        url: https://auth.yandex.cloud/oauth/token
+        form:
+          grant_type: urn:ietf:params:oauth:grant-type:token-exchange
+          requested_token_type: urn:ietf:params:oauth:token-type:access_token
+          audience: REPLACE_YANDEX_SA_ID
+          subject_token_type: urn:ietf:params:oauth:token-type:id_token
+      mint:
+        url: https://iam.api.cloud.yandex.net/iam/aws-compatibility/v1/ephemeralAccessKeys
+        session_name_field: sessionName
+        body:
+          subjectId: REPLACE_YANDEX_SA_ID
+          duration: 3600s
+          policy: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*", "Action":["s3:PutObject","s3:DeleteObject"], "Resource":"arn:aws:s3:::REPLACE_BUCKET/*"}]}
+        fields:
+          access_key_id: accessKeyId
+          secret_access_key: secret
+          session_token: sessionToken
+          expiration: expiresAt

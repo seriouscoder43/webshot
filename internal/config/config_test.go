@@ -23,7 +23,10 @@ func TestLoad(t *testing.T) {
 	}
 
 	// The crawler block comes last, so appended indented keys extend it.
-	valid := `allowlist_only: true
+	s3 := `s3:
+  credentials_file: "` + filepath.Join(dir, "credentials.json") + `"
+`
+	valid := "allowlist_only: true\n" + s3 + `
 pg:
   capture_meta_db_dsn_file: "` + filepath.Join(dir, "capture") + `"
   shared_state_db_dsn_file: "` + filepath.Join(dir, "shared") + `"
@@ -54,6 +57,16 @@ crawler:
 		{
 			"unknown",
 			"misspelled_setting: 1\n" + valid,
+			false,
+		},
+		{
+			"legacy S3 credentials",
+			strings.Replace(valid, "s3:\n", "s3:\n  use_sts: true\n", 1),
+			false,
+		},
+		{
+			"missing S3 credential file",
+			strings.Replace(valid, s3, "", 1),
 			false,
 		},
 		{
@@ -251,6 +264,7 @@ func TestValidateByteLimits(t *testing.T) {
 				c := Defaults()
 				c.PG.CaptureDSN = "postgresql://localhost/capture"
 				c.PG.SharedDSN = "postgresql://localhost/shared"
+				c.S3.CredentialsFile = "/s3-credentials/credentials.json"
 				c.Crawler.SizeLimitBytes = tc.size
 				c.Crawler.NetworkRatio = tc.ratio
 

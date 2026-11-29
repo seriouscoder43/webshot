@@ -9,6 +9,17 @@ images:
   migrate: registry.example/migrate@sha256:REPLACE
   prepare-node: registry.example/prepare-node@sha256:REPLACE
   verify-isolation: registry.example/verify-isolation@sha256:REPLACE
+  s3-credential-writer: registry.example/s3-credential-writer@sha256:REPLACE
+daemon:
+  s3:
+    endpoint: https://REPLACE_STORAGE_HOST
+    bucket: REPLACE_BUCKET
+    region: REPLACE_REGION
+    public_base_url: https://REPLACE_STORAGE_HOST/REPLACE_BUCKET
+s3Credentials:
+  existingSecret: REPLACE_ROTATING_SECRET
+route:
+  hostname: REPLACE_PUBLIC_HOST
 observability:
   otlpEndpoint: https://REPLACE_TELEMETRY_BACKEND # OTLP/HTTP base URL; the collector appends /v1/traces, /v1/metrics and /v1/logs.
 verification:

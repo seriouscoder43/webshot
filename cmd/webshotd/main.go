@@ -57,15 +57,11 @@ func main() {
 		ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
 
-		var objects *storage.Client
-		objects, err = storage.New(
-			ctx,
+		objects := storage.New(
 			c,
 			noop.NewTracerProvider().Tracer("bootstrap"),
 		)
-		if err == nil {
-			err = objects.EnsureBucket(ctx)
-		}
+		err = objects.EnsureBucket(ctx)
 	} else {
 		err = daemon.Run(ctx, c)
 	}

@@ -22,6 +22,28 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+      - name: s3-fixture-credentials
+        image: {{ index .Values.images "s3-credential-fixture" | quote }}
+        args: ["--once"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 50m
+            memory: 32Mi
+          limits:
+            cpu: 500m
+            memory: 128Mi
+        volumeMounts:
+        - name: fixture-s3
+          mountPath: /fixture-s3
+          readOnly: true
+        - name: s3-credentials
+          mountPath: /s3-credentials
       containers:
       - name: migrate
         image: {{ .Values.images.webshotd | quote }}
@@ -49,6 +71,9 @@ spec:
         - name: credentials
           mountPath: /credentials
           readOnly: true
+        - name: s3-credentials
+          mountPath: /s3-credentials
+          readOnly: true
       volumes:
       - name: config
         configMap:
@@ -56,4 +81,12 @@ spec:
       - name: credentials
         secret:
           secretName: {{ .Values.credentials.daemon | quote }}
+      - name: fixture-s3
+        secret:
+          secretName: seaweedfs-config
+          defaultMode: 288
+      - name: s3-credentials
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Mi
 {{- end }}

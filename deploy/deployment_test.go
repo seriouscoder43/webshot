@@ -46,6 +46,8 @@ func values(t *testing.T, mode string) object {
 		"verify-isolation",
 		"prepare-node",
 		"migrate",
+		"s3-credential-writer",
+		"s3-credential-fixture",
 		"postgres",
 		"seaweedfs",
 		"fixtures",
@@ -64,6 +66,22 @@ func values(t *testing.T, mode string) object {
 
 	if mode == "prod" {
 		result["observability"].(object)["otlpEndpoint"] = "https://telemetry.example"
+		result["route"].(object)["hostname"] = "webshot.example"
+
+		data, err := os.ReadFile("values/yandex.example.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		example := strings.NewReplacer(
+			"REPLACE_BUCKET", "archive-bucket",
+			"REPLACE_YANDEX_SA_ID", "aje01234567890123456",
+		).Replace(string(data))
+
+		var overlay object
+		if err := yaml.Unmarshal([]byte(example), &overlay); err != nil {
+			t.Fatal(err)
+		}
+		merge(result, overlay)
 	}
 
 	return result
@@ -467,6 +485,9 @@ func TestDeploymentRejectsUnsafeValues(t *testing.T) {
 		"obsolete setting": func(v object) {
 			v["daemon"].(object)["https_only"] = false
 		},
+		"obsolete S3 exchange": func(v object) {
+			v["daemon"].(object)["s3"].(object)["use_sts"] = true
+		},
 	}
 
 	for _, mode := range []string{"dev", "prod"} {
@@ -480,5 +501,98 @@ func TestDeploymentRejectsUnsafeValues(t *testing.T) {
 				},
 			)
 		}
+	}
+}
+
+func TestS3CredentialVolumes(t *testing.T) {
+	part := func(t *testing.T, parts []any, name string) object {
+		t.Helper()
+		for _, raw := range parts {
+			if item := raw.(object); item["name"] == name {
+				return item
+			}
+		}
+		t.Fatalf("Pod is missing %s", name)
+		return nil
+	}
+
+	for _, source := range []string{"writer", "existingSecret"} {
+		t.Run(source, func(t *testing.T) {
+			settings := values(t, "prod")
+			if source == "existingSecret" {
+				settings["s3Credentials"] = object{"existingSecret": "rotated-s3"}
+			}
+
+			foundation := render(t, "foundation", settings, true)
+			configMap := named(t, foundation, "ConfigMap", "webshot-config")["data"].(object)
+			var daemonConfig object
+			if err := yaml.Unmarshal([]byte(configMap["webshot.yaml"].(string)), &daemonConfig); err != nil {
+				t.Fatal(err)
+			}
+			if daemonConfig["s3"].(object)["credentials_file"] != "/s3-credentials/credentials.json" {
+				t.Fatal("webshotd was not configured to read the rotating file")
+			}
+
+			deployment := named(t, render(t, "daemon", settings, true), "Deployment", "webshotd")
+			pod := deployment["spec"].(object)["template"].(object)["spec"].(object)
+			containers := pod["containers"].([]any)
+			volumes := pod["volumes"].([]any)
+			daemonMounts := part(t, containers, "webshotd")["volumeMounts"].([]any)
+			mount := part(t, daemonMounts, "s3-credentials")
+			if mount["readOnly"] != true || mount["mountPath"] != "/s3-credentials" ||
+				mount["subPath"] != nil {
+				t.Fatal("webshotd must receive a read-only mount of the entire credential directory")
+			}
+			for _, volume := range daemonMounts {
+				if volume.(object)["name"] == "s3-identity" {
+					t.Fatal("cloud identity token is mounted in webshotd")
+				}
+			}
+			db := part(t, volumes, "credentials")["secret"].(object)["items"].([]any)
+			if len(db) != 2 || db[0].(object)["key"] != "capture-dsn" || db[1].(object)["key"] != "shared-dsn" {
+				t.Fatal("database Secret must project only database credentials")
+			}
+
+			volume := part(t, volumes, "s3-credentials")
+			if source == "existingSecret" {
+				secret := volume["secret"].(object)
+				items := secret["items"].([]any)
+				if len(containers) != 1 || secret["secretName"] != "rotated-s3" ||
+					len(items) != 1 || items[0].(object)["key"] != "credentials.json" {
+					t.Fatal("rotating Secret must supply only the credential file")
+				}
+				return
+			}
+
+			writer := part(t, containers, "s3-credential-writer")
+			writerMounts := writer["volumeMounts"].([]any)
+			token := part(t, volumes, "s3-identity")["projected"].(object)["sources"].([]any)[0].(object)
+			if len(writerMounts) != 3 ||
+				part(t, writerMounts, "s3-credentials")["readOnly"] == true ||
+				part(t, writerMounts, "s3-identity")["readOnly"] != true ||
+				part(t, writerMounts, "s3-writer-config")["readOnly"] != true ||
+				volume["emptyDir"].(object)["medium"] != "Memory" ||
+				token["serviceAccountToken"].(object)["audience"] != "urn:webshot:s3:yandex" ||
+				configMap["s3-writer.yaml"] == nil {
+				t.Fatal("incorrect credential writer volumes or identity")
+			}
+		})
+	}
+}
+
+func TestProductionRequiresAnExplicitCredentialSource(t *testing.T) {
+	for _, choice := range []string{"none", "both", "missing image"} {
+		t.Run(choice, func(t *testing.T) {
+			settings := values(t, "prod")
+			switch choice {
+			case "none":
+				delete(settings, "s3Credentials")
+			case "both":
+				settings["s3Credentials"].(object)["existingSecret"] = "other-source"
+			case "missing image":
+				delete(settings["images"].(object), "s3-credential-writer")
+			}
+			render(t, "foundation", settings, false)
+		})
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"github.com/seriouscoder43/webshot/internal/certificates"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
+	"github.com/seriouscoder43/webshot/internal/certificates"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/kube"
 	"github.com/seriouscoder43/webshot/internal/remote"
@@ -30,8 +30,8 @@ type Ready struct {
 	Admin  string `json:"admin"`
 }
 
-// Run owns the API listeners, capture dispatcher, credential refresh, and
-// tracing until the context ends or a listener fails.
+// Run owns the API listeners, capture dispatcher, and tracing until the
+// context ends or a listener fails.
 func Run(ctx context.Context, c config.Config) error {
 	captureConfig, err := capture.LoadConfig(c.CaptureConfig)
 	if err != nil {
@@ -76,8 +76,8 @@ func Run(ctx context.Context, c config.Config) error {
 
 	defer db.Close()
 
-	objects, err := storage.New(ctx, c, tracer)
-	if err != nil {
+	objects := storage.New(c, tracer)
+	if err := waitForCredentials(ctx, objects); err != nil {
 		return err
 	}
 
@@ -100,49 +100,12 @@ func Run(ctx context.Context, c config.Config) error {
 	)
 	defer svc.Stop()
 
-	refreshDone := make(chan struct{})
-	go func() {
-		defer close(refreshDone)
-
-		objects.RefreshLoop(lifetime)
-	}()
-	defer func() {
-		cancel()
-		<-refreshDone
-	}()
-
-	handlers := []http.Handler{}
 	public, admin := svc.Handlers()
-	readiness := func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/health/ready" {
-				// Require readable current TLS material before the admin
-				// handler checks both database pools.
-				if _, err := certificates.Load(
-					captureConfig.TLSCert,
-					captureConfig.TLSKey,
-					false,
-				); err != nil {
-					http.Error(w, "TLS unavailable", 503)
-					return
-				}
-
-				if _, err := certificates.PublicCA(captureConfig.EgressCA); err != nil {
-					http.Error(w, "egress trust unavailable", 503)
-					return
-				}
-			}
-
-			next.ServeHTTP(w, r)
-		})
-	}
-	admin = readiness(admin)
-	handlers = append(
-		handlers,
+	handlers := []http.Handler{
 		public,
-		admin,
+		withReadiness(admin, captureConfig, objects),
 		runner.Handler(),
-	)
+	}
 	var servers []*http.Server
 	var listeners []net.Listener
 	defer func() {

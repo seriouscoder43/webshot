@@ -228,7 +228,15 @@ func publishImages(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	names := []string{"webshotd", "captured", "egressd", "migrate", "verify-isolation", "prepare-node"}
+	names := []string{
+		"webshotd",
+		"captured",
+		"egressd",
+		"migrate",
+		"verify-isolation",
+		"prepare-node",
+		"s3-credential-writer",
+	}
 	architectures := []string{"amd64", "arm64"}
 	// Validate every native archive before the first registry write.
 	for i, arch := range architectures {

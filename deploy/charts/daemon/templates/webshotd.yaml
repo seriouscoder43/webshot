@@ -1,3 +1,5 @@
+{{- $s3Credentials := .Values.s3Credentials | default dict -}}
+{{- $writer := $s3Credentials.writer -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -68,6 +70,9 @@ spec:
         - name: credentials
           mountPath: /credentials
           readOnly: true
+        - name: s3-credentials
+          mountPath: /s3-credentials
+          readOnly: true
         - name: egress-public
           mountPath: /egress-public
           readOnly: true
@@ -76,11 +81,58 @@ spec:
             path: /health/ready
             port: admin
           periodSeconds: 3
+        startupProbe:
+          tcpSocket:
+            port: public
+          periodSeconds: 2
+          failureThreshold: 60
         livenessProbe:
           tcpSocket:
             port: public
           initialDelaySeconds: 10
           periodSeconds: 10
+      {{- if or .Values.dev $writer }}
+      - name: s3-credential-writer
+        {{- if .Values.dev }}
+        image: {{ index .Values.images "s3-credential-fixture" | quote }}
+        {{- else }}
+        image: {{ index .Values.images $writer.imageKey | quote }}
+        {{- with $writer.args }}
+        args: {{ . | toJson }}
+        {{- end }}
+        {{- end }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 50m
+            memory: 32Mi
+          limits:
+            cpu: 500m
+            memory: 128Mi
+        volumeMounts:
+        - name: s3-credentials
+          mountPath: /s3-credentials
+        {{- if .Values.dev }}
+        - name: fixture-s3
+          mountPath: /fixture-s3
+          readOnly: true
+        {{- else }}
+        {{- if $writer.config }}
+        - name: s3-writer-config
+          mountPath: /s3-writer
+          readOnly: true
+        {{- end }}
+        {{- if $writer.tokenAudience }}
+        - name: s3-identity
+          mountPath: /s3-identity
+          readOnly: true
+        {{- end }}
+        {{- end }}
+      {{- end }}
       volumes:
       - name: config
         configMap:
@@ -107,6 +159,48 @@ spec:
       - name: credentials
         secret:
           secretName: {{ .Values.credentials.daemon | quote }}
+          defaultMode: 288
+          items:
+          - key: capture-dsn
+            path: capture-dsn
+          - key: shared-dsn
+            path: shared-dsn
+      - name: s3-credentials
+        {{- if or .Values.dev $writer }}
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Mi
+        {{- else }}
+        secret:
+          secretName: {{ $s3Credentials.existingSecret | quote }}
+          defaultMode: 288
+          items:
+          - key: credentials.json
+            path: credentials.json
+        {{- end }}
+      {{- if .Values.dev }}
+      - name: fixture-s3
+        secret:
+          secretName: seaweedfs-config
+          defaultMode: 288
+      {{- else if and $writer $writer.tokenAudience }}
+      - name: s3-identity
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: {{ $writer.tokenAudience | quote }}
+              path: token
+              expirationSeconds: 3600
+      {{- end }}
+      {{- if and $writer $writer.config }}
+      - name: s3-writer-config
+        configMap:
+          name: webshot-config
+          items:
+          - key: s3-writer.yaml
+            path: writer.yaml
+      {{- end }}
       - name: egress-public
         secret:
           secretName: egressd-tls

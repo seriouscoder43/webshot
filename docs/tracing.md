@@ -29,8 +29,8 @@ canceling the HTTP request does not cancel the capture. The job span covers queu
 wait, browser execution, PostgreSQL queries, object upload and terminal state
 persistence. Purges and periodic cleanup are traced too. Browser attempts include
 startup, collection and archive construction. PostgreSQL pool waits and named
-SQL operations have separate spans; S3 uploads/deletes and STS refreshes have
-client spans.
+SQL operations and S3 uploads and deletes have separate client spans. The S3
+credential writer logs renewal failures and issued expiration times.
 
 Spans exclude request bodies, captured URLs, SQL text/arguments, credentials and
 raw error messages. Job IDs are included to correlate asynchronous work. Trace
@@ -39,7 +39,7 @@ requests sent to captured websites. No baggage is propagated.
 
 The existing JSON logger adds `trace_id` and `span_id` to context-aware log calls.
 HTTP completion logs include method, route template, status and duration. Job,
-request and STS errors carry their active trace context. Error details remain in
+request errors carry their active trace context. Error details remain in
 logs; failed spans record error status and type. HTTP 4xx responses retain their
 status attribute without being classified as server errors.
 

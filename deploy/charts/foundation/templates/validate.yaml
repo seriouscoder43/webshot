@@ -1,3 +1,24 @@
 {{- if or (eq .Values.credentials.daemon .Values.credentials.egress) (eq .Values.credentials.daemon .Values.credentials.migration) (eq .Values.credentials.egress .Values.credentials.migration) -}}
 {{- fail "daemon, egress and migration must use separate credential Secrets" -}}
 {{- end -}}
+{{- if not .Values.dev -}}
+{{- $sources := .Values.s3Credentials | default dict -}}
+{{- if eq (hasKey $sources "writer") (hasKey $sources "existingSecret") -}}
+{{- fail "set exactly one of s3Credentials.writer and s3Credentials.existingSecret" -}}
+{{- end -}}
+{{- if hasKey $sources "writer" -}}
+{{- $key := required "s3Credentials.writer.imageKey is required" $sources.writer.imageKey -}}
+{{- $image := index .Values.images $key | default "" -}}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[a-f0-9]{64}$" $image) -}}
+{{- fail "s3Credentials.writer.imageKey must name a digest-pinned image in images" -}}
+{{- end -}}
+{{- if and $sources.writer.config (regexMatch "REPLACE|CHANGE_ME" ($sources.writer.config | toJson)) -}}
+{{- fail "s3Credentials.writer.config contains placeholders" -}}
+{{- end -}}
+{{- else -}}
+{{- $secret := required "s3Credentials.existingSecret is required" $sources.existingSecret -}}
+{{- if has $secret (list .Values.credentials.daemon .Values.credentials.egress .Values.credentials.migration) -}}
+{{- fail "the rotating S3 Secret must be separate from database credentials" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
