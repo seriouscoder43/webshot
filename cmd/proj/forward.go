@@ -204,6 +204,10 @@ func runForward(ctx context.Context, root, state, kubeContext string) error {
 		return err
 	}
 	defer lock.Close()
+	readyPath := filepath.Join(state, "ready")
+	if err := removeFile(readyPath); err != nil {
+		return err
+	}
 	start, err := processStartTime(os.Getpid())
 	if err != nil {
 		return err
@@ -215,13 +219,13 @@ func runForward(ctx context.Context, root, state, kubeContext string) error {
 		return err
 	}
 	defer removeFile(filepath.Join(state, "pid.json"))
-	defer removeFile(filepath.Join(state, "ready"))
 	everReady := false
 	for {
-		if err := removeFile(filepath.Join(state, "ready")); err != nil {
-			return err
-		}
 		ready, err := forwardCycle(ctx, root, state, kubeContext)
+		// A concurrent start must wait for the next set of listeners.
+		if removeErr := removeFile(readyPath); removeErr != nil {
+			return errors.Join(err, removeErr)
+		}
 		everReady = everReady || ready
 		if ctx.Err() != nil {
 			return nil

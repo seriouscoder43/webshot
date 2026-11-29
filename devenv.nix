@@ -352,6 +352,7 @@
       (task "${proj} up --mode ${mode}")
       // {
         after = ["proj:${mode}Publish"];
+        showOutput = mode == "dev";
         wantedBy = [];
       };
   };

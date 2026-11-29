@@ -158,9 +158,10 @@ without contacting a cluster. Helm must be on PATH.
 
 `proj:devUp` starts managed port-forwards bound to `127.0.0.1`:
 public port `18080`, admin port `18081`, archive port `8333` and Grafana port `13000`.
-Visit `http://127.0.0.1:18080`. Replay fetches archives through port `8333`.
-The forwards reconnect after Pod rollouts, and repeated starts reuse the running
-forwards. Startup fails if any host port is occupied. `proj:devDown` stops them
+It prints the URLs when the forwards are ready. Visit `http://127.0.0.1:18080`.
+Replay fetches archives through port `8333`. The forwards reconnect after Pod
+rollouts. Repeated starts reuse them and wait for them to reconnect if needed.
+Startup fails if any host port is occupied. `proj:devDown` stops them
 before deleting the cluster. Use `proj:devForward` to start them after a direct
 Helmfile sync and `proj:devForwardStop` to stop them without deleting the cluster.
 Forward logs live in `build/dev/webshotd-forward/`.
