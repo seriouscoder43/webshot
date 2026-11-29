@@ -27,6 +27,8 @@ type message struct {
 	} `json:"error,omitempty"`
 }
 
+// cdpClient shares one WebSocket across attached targets. Its reader routes
+// command replies by ID and delivers unsolicited events to the collector.
 type cdpClient struct {
 	conn    *websocket.Conn
 	ctx     context.Context
@@ -120,7 +122,8 @@ func (c *cdpClient) read() {
 				ch <- m
 			}
 		} else {
-			// Do not let a full event queue prevent delivery of command replies.
+			// The collector can be waiting on a command while processing an event.
+			// Fail the capture on overflow so the reader never waits on that queue.
 			select {
 			case c.events <- m:
 			default:
@@ -167,6 +170,8 @@ func (s session) Execute(
 		return err
 	}
 
+	// Register before writing to catch immediate replies. The buffer lets
+	// the reader deliver a reply even if the command is no longer waiting.
 	ch := make(chan message, 1)
 	c.mu.Lock()
 	c.pending[id] = ch

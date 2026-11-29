@@ -135,6 +135,8 @@ func (s *Service) bodyLink(
 	}
 
 	b = norm.NFC.Bytes(b)
+	// Check presence before decoding the Go string so missing and null links
+	// are reported as invalid request bodies.
 	var required map[string]jsontext.Value
 
 	if json.Unmarshal(b, &required) != nil || required["link"] == nil ||
@@ -224,6 +226,8 @@ func parseID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return id, true
 }
 
+// Handlers returns the public and admin handlers in listener order. Policy
+// mutations, metrics, and readiness are registered on the admin listener.
 func (s *Service) Handlers() (http.Handler, http.Handler) {
 	public, admin := http.NewServeMux(), http.NewServeMux()
 	public.HandleFunc("POST /v1/capture", s.create)
@@ -364,11 +368,14 @@ func docs(kind string) http.HandlerFunc {
 	}
 }
 
+// middleware gives each listener its own request limit and assigns deadlines
+// by route. The request slot is returned even when a handler panics.
 func (s *Service) middleware(next *http.ServeMux) http.Handler {
 	slots := make(chan struct{}, s.Config.MaxRequests)
 
 	return http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
+			// Use the route template to keep span names bounded across requests.
 			_, pattern := next.Handler(r)
 			route := pattern
 
@@ -746,6 +753,8 @@ func (s *Service) replay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The replay viewer reads the archive URL from the query and the target
+	// URL from the browser fragment.
 	w.Header().Set(
 		"Location",
 		"/vendor/replaywebpage/index.html?source="+url.QueryEscape(storageURL)+

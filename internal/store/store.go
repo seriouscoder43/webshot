@@ -50,10 +50,14 @@ type Job struct {
 	Error           *ErrorEnvelope `json:"error,omitempty"`
 }
 
+// Store uses Capture for archive metadata and Shared for jobs, attempts, and
+// policy. The pools have separate PostgreSQL transaction boundaries.
 type Store struct {
 	Capture, Shared *pgxpool.Pool
 }
 
+// Open checks both primary endpoints and their schema contracts before
+// returning either pool to the service.
 func Open(
 	ctx context.Context,
 	c config.Config,
@@ -69,7 +73,7 @@ func Open(
 		cfg.MaxConns = c.PG.MaxConnections
 		cfg.MinConns = 1
 		cfg.ConnConfig.ConnectTimeout = 5 * time.Second
-		// Refuse a read-only endpoint; topology and failover belong to infrastructure.
+		// Check writability on every new connection, including reconnects.
 		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 			var readonly string
 
@@ -148,6 +152,9 @@ func (s *Store) Listed(
 	return yes, err
 }
 
+// Policy returns an empty reason for an allowed prefix. In ordinary mode an
+// allowlist match takes precedence. Allowlist-only mode requires an allowlist
+// match and gives a denylist match precedence.
 func (s *Store) Policy(
 	ctx context.Context,
 	prefix string,
@@ -251,6 +258,8 @@ func scanJob(row pgx.Row) (*Job, error) {
 	}
 
 	if j.Status == "failed" {
+		// The stored message crosses the public boundary here. Permit only
+		// the bounded failure text recognized by capture.SafeFailureMessage.
 		msg := "internal server error"
 
 		if category != nil && *category == "crawler_failed" {
@@ -280,6 +289,9 @@ func (s *Store) Job(ctx context.Context, id uuid.UUID) (*Job, error) {
 	)
 }
 
+// CreateJob returns the most recent job for the link with created=false when
+// it is inside the rate-limit window. Otherwise it enqueues a new pending job
+// if the shared queue has room.
 func (s *Store) CreateJob(
 	ctx context.Context,
 	key string,
@@ -293,6 +305,7 @@ func (s *Store) CreateJob(
 	defer tx.Rollback(ctx)
 
 	if ratelimit > 0 {
+		// Serialize the lookup and possible insertion for this link across replicas.
 		if _, err = tx.Exec(
 			ctx,
 			sql.Query("lock_crawl_job_link"),
@@ -368,6 +381,8 @@ func (s *Store) Running(ctx context.Context, id uuid.UUID) error {
 		)
 }
 
+// Finish records a terminal result or failure on the job row. The attempt's
+// reservation is released by the separate worker cleanup path.
 func (s *Store) Finish(
 	ctx context.Context,
 	id uuid.UUID,
@@ -403,6 +418,8 @@ func (s *Store) Finish(
 	)
 }
 
+// CleanupJobs removes expired terminal jobs and preserves any job whose
+// attempt still holds a reservation.
 func (s *Store) CleanupJobs(ctx context.Context, cutoff time.Time) error {
 	_, err := s.Shared.Exec(
 		ctx,
@@ -431,6 +448,8 @@ func (s *Store) ByID(ctx context.Context, id uuid.UUID) (*Capture, error) {
 	return c, err
 }
 
+// ByHash looks up the newest capture with this link and content hash. It
+// returns nil with no error when no capture matches.
 func (s *Store) ByHash(
 	ctx context.Context,
 	key string,

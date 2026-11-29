@@ -24,6 +24,8 @@ func staticBinaries(args []string) error {
 	return nil
 }
 
+// checkStatic checks that the shipped ELF can start without a dynamic loader
+// or shared libraries.
 func checkStatic(path string) error {
 	file, err := elf.Open(path)
 	if err != nil {

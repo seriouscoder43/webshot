@@ -8,8 +8,8 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 )
 
-// DownloadURL uses the explicit public object-storage origin. Request headers
-// cannot change the origin embedded in an archive download or replay URL.
+// DownloadURL combines the configured public origin with the capture's object
+// key. Replay clients fetch the WACZ directly from this origin.
 func DownloadURL(
 	c config.Config,
 	_ *http.Request,

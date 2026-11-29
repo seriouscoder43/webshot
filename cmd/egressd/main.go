@@ -72,6 +72,8 @@ func run() error {
 	var roots *x509.CertPool
 
 	if s.UpstreamCA != "" {
+		// Extend trust for upstream HTTPS independently of the CA used to
+		// present certificates to capture workers.
 		roots, err = x509.SystemCertPool()
 		if err != nil {
 			return err
@@ -149,6 +151,8 @@ func run() error {
 				return
 			}
 
+			// Match readiness only for origin-form requests. A browser fetching
+			// the same path through the proxy still goes through policy.
 			if r.URL.Path == "/health/ready" && r.Method == "GET" && r.URL.Host == "" {
 				w.WriteHeader(200)
 				return

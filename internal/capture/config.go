@@ -9,6 +9,8 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 )
 
+// Config carries trusted orchestration settings for Kubernetes and the worker
+// protocol. ProtocolIP is resolved by the controller for each Pod creation.
 type Config struct {
 	ProtocolIP     string `yaml:"-"`
 	ProtocolCA     string `yaml:"protocol_ca"`
@@ -28,6 +30,8 @@ type Config struct {
 	ScratchMiB     int64  `yaml:"scratch_mib"`
 }
 
+// LoadConfig requires a digest-pinned worker image, a generation for node
+// selection, and explicit trust and endpoint settings.
 func LoadConfig(path string) (Config, error) {
 	var s Config
 	if err := config.DecodeFile(path, &s); err != nil {

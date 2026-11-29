@@ -61,6 +61,8 @@ func (n node) supported() bool {
 		n.Metadata.Labels["kubernetes.io/arch"] == arch && (arch == "amd64" || arch == "arm64")
 }
 
+// identity scopes a probe result to this Kubernetes node and its current boot
+// and architecture. A replacement or reboot requires verification again.
 func (n node) identity() string {
 	return n.Metadata.UID + "/" + n.Status.NodeInfo.BootID + "/" + n.Status.NodeInfo.Architecture
 }
@@ -75,6 +77,8 @@ func (c client) nodes(ctx context.Context) ([]node, error) {
 	return list.Items, nil
 }
 
+// label requires the observed UID and resource version so an observation
+// cannot update a replacement node or overwrite a newer revision.
 func (c client) label(ctx context.Context, n node, generation any) error {
 	return c.request(
 		ctx,
@@ -89,6 +93,8 @@ func (c client) label(ctx context.Context, n node, generation any) error {
 	)
 }
 
+// prepared identifies nodes with a ready profile installer at the expected
+// image and profile revision. Those nodes are candidates for live probes.
 func (c client) prepared(ctx context.Context, s Config) (map[string]bool, error) {
 	var list struct {
 		Items []struct {
@@ -179,6 +185,8 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !v.started {
+		// Eligibility persists in Kubernetes but probe results live in this
+		// process. Revoke the old labels before starting verification again.
 		for _, n := range nodes {
 			if n.Metadata.Labels[eligibility] != "" {
 				if err := v.client.label(ctx, n, nil); err != nil {
@@ -206,6 +214,8 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 		p, ok := v.passed[n.Metadata.Name]
 		valid := usable && ok && p.identity == n.identity() && time.Since(p.at) < 10*time.Minute
 		if !valid {
+			// Drop the cached pass on loss of readiness or preparation so
+			// regaining readiness requires a fresh probe.
 			delete(v.passed, n.Metadata.Name)
 			if n.Metadata.Labels[eligibility] != "" {
 				if err := v.client.label(ctx, n, nil); err != nil {
@@ -237,7 +247,8 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 		v.cancel()
 	}
 	if allPassed && count > 0 && v.initial {
-		// Refresh node revisions after startup revocation; never grant a stale snapshot.
+		// Wait for every designated node before granting initial eligibility.
+		// Later renewals can proceed independently for each node.
 		for _, n := range nodes {
 			if n.designated() {
 				if err := v.client.label(ctx, n, v.settings.Generation); err != nil {
@@ -261,6 +272,8 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 	return allPassed && count > 0 && installErr == nil, installErr
 }
 
+// Run continuously verifies capture nodes and reconciles their eligibility.
+// Readiness requires every designated node to have valid verification.
 func Run(ctx context.Context, path string) error {
 	s, c, err := load(path)
 	if err != nil {
@@ -318,7 +331,8 @@ func Run(ctx context.Context, path string) error {
 	}
 }
 
-// Wait is the bounded rollout gate; only the controller can grant node eligibility.
+// Wait polls the current generation and installer readiness for every
+// designated node. The caller's context bounds the read-only rollout gate.
 func Wait(ctx context.Context, path string) error {
 	s, c, err := load(path)
 	if err != nil {
@@ -353,6 +367,8 @@ func Wait(ctx context.Context, path string) error {
 	}
 }
 
+// verify checks the kubelet's PID ceiling, then runs separate probes for
+// isolation restrictions and forced deadline termination on the node.
 func (c client) verify(ctx context.Context, s Config, n node) error {
 	var cfg struct {
 		Kubelet struct {

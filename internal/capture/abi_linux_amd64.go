@@ -13,6 +13,8 @@ func architectureCalls() []uintptr {
 	return []uintptr{unix.SYS_IOPL, unix.SYS_IOPERM}
 }
 
+// checkX32 verifies the amd64 x32 ABI separately from the 32-bit executable
+// used by CheckABI.
 func checkX32() error {
 	err := exec.Command("/bin/capture-x32-probe").Run()
 	var exit *exec.ExitError

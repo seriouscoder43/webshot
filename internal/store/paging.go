@@ -17,6 +17,9 @@ import (
 
 var ErrCursor = errors.New("invalid page_token")
 
+// cursor marks a capture by its Unix microsecond timestamp and UUID. Prefix
+// cursors also carry the queried prefix and boundary link. Omitting both row
+// fields on a prefix cursor marks a boundary between links.
 type cursor struct {
 	T         *int64     `json:"t,omitempty"`
 	ID        *uuid.UUID `json:"i,omitempty"`
@@ -149,6 +152,8 @@ func (s *Store) rowsForLink(
 	)
 }
 
+// LinkPage returns a link's captures newest first, using ascending UUIDs
+// to break timestamp ties. Tokens continue from the first or last returned row.
 func (s *Store) LinkPage(
 	ctx context.Context,
 	key, token string,
@@ -160,6 +165,7 @@ func (s *Store) LinkPage(
 		return p, err
 	}
 
+	// Read one extra row to detect another page in the requested direction.
 	rows, err := s.rowsForLink(
 		ctx,
 		key,
@@ -183,6 +189,8 @@ func (s *Store) LinkPage(
 	}
 
 	if c != nil && c.Direction == "previous" {
+		// Reverse SQL order finds the nearest earlier rows within the limit.
+		// Restore the public order before constructing the response and tokens.
 		slices.Reverse(rows)
 	}
 
@@ -246,6 +254,8 @@ func (s *Store) prefixLinks(
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// PrefixPage pages over normalized links in C collation order and returns up
+// to perLink captures from each. Tokens can resume within the boundary link.
 func (s *Store) PrefixPage(
 	ctx context.Context,
 	prefix, token string,
@@ -261,6 +271,8 @@ func (s *Store) PrefixPage(
 	morePrev, moreNext := false, false
 
 	if c != nil && c.Direction == "previous" {
+		// Give the boundary link a slot only if it has rows before the cursor.
+		// Earlier links are filled from their newest captures.
 		include := false
 
 		if c.T != nil {
@@ -311,6 +323,7 @@ func (s *Store) PrefixPage(
 		if c != nil {
 			from, dir = *c.Link, "next"
 
+			// A within-link continuation occupies one slot in the link budget.
 			if c.T != nil {
 				links = append(links, *c.Link)
 				n--
@@ -358,6 +371,8 @@ func (s *Store) PrefixPage(
 		if len(rows) > perLink {
 			rows = rows[:perLink]
 
+			// Only an edge link can extend the page in that direction. Other
+			// links contribute up to perLink rows to this page.
 			if prevCursor {
 				withinPrev = true
 			} else if i == len(links)-1 {

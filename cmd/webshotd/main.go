@@ -53,6 +53,7 @@ func main() {
 	defer cancel()
 
 	if *initStorage {
+		// Bucket and CORS initialization runs as a bounded bootstrap command.
 		ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
 

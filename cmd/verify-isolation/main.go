@@ -1,3 +1,4 @@
+// verify-isolation runs the node verifier or waits on its read-only rollout gate.
 package main
 
 import (

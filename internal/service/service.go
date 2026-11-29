@@ -55,6 +55,8 @@ type Service struct {
 	errors    *prometheus.CounterVec
 }
 
+// New starts job dispatch and retention cleanup under parent. Call Stop to
+// join background work before closing the database and object clients.
 func New(
 	parent context.Context,
 	c config.Config,
@@ -120,6 +122,8 @@ func New(
 	return s
 }
 
+// Stop prevents new jobs and purges, cancels service work, and waits for
+// in-flight job finalization and cleanup.
 func (s *Service) Stop() {
 	s.mu.Lock()
 	s.stopping = true
@@ -174,6 +178,8 @@ func (s *Service) Create(
 	return j, nil
 }
 
+// run completes one claimed job under its attempt lock. The dispatcher reaps
+// the worker separately because recording an outcome can precede termination.
 func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 	ctx, span := s.tracer.Start(
 		ctx,
@@ -264,6 +270,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 	}
 
 	var stop context.CancelFunc
+	// Recovered work gets only the time remaining on its original reservation.
 	ctx, stop = context.WithDeadline(capture.WithJob(ctx, id), attempt.Deadline)
 	defer stop()
 
@@ -322,6 +329,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		return
 	}
 
+	// Identical content for the same normalized link reuses its existing capture ID.
 	result, runErr = s.DB.ByHash(
 		ctx,
 		l.Key,
@@ -337,6 +345,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		return
 	}
 
+	// Write the archive before publishing the metadata that exposes its URL.
 	if runErr = s.Objects.Put(
 		ctx,
 		id,
@@ -347,6 +356,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		return
 	}
 
+	// Policy can change while the browser runs or the upload is in progress.
 	reason, runErr = s.DB.Policy(
 		ctx,
 		l.Prefix(),
@@ -370,6 +380,8 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 	}
 
 	if runErr != nil {
+		// An unsuccessful publish leaves the uploaded object to delete. Use a
+		// fresh deadline so this cleanup can run after the capture times out.
 		cleanup, cancel := context.WithTimeout(
 			telemetry.Continue(context.Background(), ctx),
 			5*time.Second,
@@ -387,6 +399,8 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 	}
 }
 
+// Deny records the policy change synchronously and schedules a bounded purge
+// under the service lifetime with the request's trace identity.
 func (s *Service) Deny(ctx context.Context, prefix string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -451,6 +465,8 @@ func (s *Service) purge(ctx context.Context, prefix string) error {
 			}
 		}
 
+		// Remove metadata only after every object in the batch has been deleted.
+		// A failed batch retains the IDs for a subsequent purge.
 		if err = s.DB.DeleteCaptures(ctx, ids); err != nil {
 			return err
 		}

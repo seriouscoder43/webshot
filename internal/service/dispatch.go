@@ -16,6 +16,8 @@ type disposable interface {
 	Cleanup(context.Context, uuid.UUID) (bool, error)
 }
 
+// reap revokes access before asking Kubernetes to stop the worker. If cleanup
+// is unconfirmed, the reservation stays visible to the next reconciliation.
 func (s *Service) reap(id uuid.UUID) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -42,10 +44,13 @@ func (s *Service) reap(id uuid.UUID) {
 	}
 }
 
+// dispatch claims pending work and reconciles all durable reservations on each
+// tick, including attempts left behind by a replica that exited.
 func (s *Service) dispatch() {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 
+	// Track local goroutines before they try to take the cross-replica lock.
 	var mu sync.Mutex
 	running := map[uuid.UUID]bool{}
 
@@ -107,6 +112,8 @@ func (s *Service) dispatch() {
 
 				defer store.UnlockAttempt(lock, id)
 
+				// Loss of the PostgreSQL session can release the lock. Stop work
+				// on a failed ping and join the monitor before reusing the connection.
 				ctx, cancel := context.WithCancel(s.ctx)
 				done := make(chan struct{})
 				go func() {
@@ -146,6 +153,8 @@ func (s *Service) dispatch() {
 				}
 
 				if j.Status == "running" {
+					// The submitting HTTP request may have ended on another replica.
+					// Recover its trace identity from the job's durable traceparent.
 					var parent string
 
 					if err := s.DB.Shared.QueryRow(

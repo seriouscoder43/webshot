@@ -52,6 +52,8 @@ type PG struct {
 	SharedDSNFile  string `yaml:"shared_state_db_dsn_file"`
 }
 
+// S3 contains the endpoint for signed requests and the public base URL for
+// replay and archive downloads.
 type S3 struct {
 	Bucket              string `yaml:"bucket"`
 	Endpoint            string `yaml:"endpoint"`
@@ -77,6 +79,8 @@ type Purge struct {
 	DeleteBatchSize int           `yaml:"delete_batch_size"`
 }
 
+// Crawler holds browser limits and timings in runtime units. NetworkRatio is
+// the number of traffic bytes allowed per byte of compressed archive.
 type Crawler struct {
 	Concurrency     int           `yaml:"concurrency"`
 	RunTimeout      time.Duration `yaml:"-"`
@@ -217,6 +221,8 @@ func Defaults() Config {
 	}
 }
 
+// Load overlays strict YAML on Defaults, converts seconds and MiB to runtime
+// units, and reads the mounted database credentials before validation.
 func Load(path string) (Config, error) {
 	c := Defaults()
 	f := fileConfig{
@@ -331,7 +337,8 @@ func (c Config) Validate() error {
 		}
 	}
 
-	// Result and CDP readers allow twice the body limit plus framing overhead.
+	// Result and CDP readers expand the body limit for framing. The gateway
+	// multiplies that limit by NetworkRatio to bound traffic during capture.
 	if c.Crawler.SizeLimitBytes > (math.MaxInt64-(2<<20))/2 ||
 		c.Crawler.NetworkRatio > math.MaxInt64/c.Crawler.SizeLimitBytes {
 		return fmt.Errorf("browser resource limits are too large")

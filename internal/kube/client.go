@@ -42,6 +42,9 @@ type preparationError struct {
 	error
 }
 
+// CreationRejected reports whether the caller can clear its durable creation
+// intent. A conflict may identify an existing Pod, and a timeout or server
+// failure can arrive after the create took effect.
 func CreationRejected(err error) bool {
 	if _, ok := errors.AsType[preparationError](err); ok {
 		return true
@@ -81,6 +84,8 @@ type Pod struct {
 	} `json:"status"`
 }
 
+// Terminated requires a terminal Pod phase and runtime identity and finish
+// time for every reported container. Cleanup uses this as evidence of shutdown.
 func (p Pod) Terminated() bool {
 	if p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" {
 		return false
@@ -207,6 +212,8 @@ func (c *Client) Get(ctx context.Context, a store.Attempt) (Pod, error) {
 	return p, err
 }
 
+// Create prepares a Pod's immutable capability and public CA snapshot before
+// posting the Pod. The worker receives a resolved protocol IP for DNS-free dialing.
 func (c *Client) Create(
 	ctx context.Context,
 	a store.Attempt,
@@ -270,6 +277,8 @@ func (c *Client) Create(
 	return p, err
 }
 
+// Delete requests termination with a UID precondition so a reused name cannot
+// select a different Pod. It leaves the finalizer for the cleanup caller.
 func (c *Client) Delete(ctx context.Context, a store.Attempt) error {
 	err := c.request(
 		ctx,
@@ -308,10 +317,14 @@ func (c *Client) DeleteSecret(ctx context.Context, a store.Attempt) error {
 	return err
 }
 
+// Manifest describes one disposable worker. Node eligibility is tied to the
+// configured generation, and the finalizer retains the Pod for termination checks.
 func Manifest(
 	s capture.Config,
 	a store.Attempt,
 ) map[string]any {
+	// Kubelet measures this duration from Pod start. The protocol and gateway
+	// enforce the absolute deadline from the attempt record.
 	seconds := max(int64(time.Until(a.Deadline).Seconds()), 1)
 	// CPU and memory come from the namespace LimitRange.
 	resources := map[string]string{
@@ -425,8 +438,9 @@ func Manifest(
 	}
 }
 
+// Finalize removes the termination finalizer after the caller records evidence.
+// The UID and resource version protect replacement Pods and concurrent edits.
 func (c *Client) Finalize(ctx context.Context, a store.Attempt) error {
-	// Optimistic concurrency preserves unrelated finalizers and rejects replacement pods.
 	p, err := c.Get(ctx, a)
 	if errors.Is(err, ErrNotFound) {
 		return nil

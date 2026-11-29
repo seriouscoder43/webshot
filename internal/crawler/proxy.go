@@ -18,6 +18,8 @@ type proxy struct {
 	policy Policy
 }
 
+// allowed checks browser requests early so denied subresources can be recorded.
+// The gateway applies its own policy to traffic it forwards.
 func (p *proxy) allowed(ctx context.Context, raw string) error {
 	normalized := raw
 

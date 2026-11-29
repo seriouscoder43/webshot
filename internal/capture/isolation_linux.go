@@ -8,7 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// CheckIsolation refuses even assignment retrieval without the expected kernel controls.
+// CheckIsolation verifies process privileges and expected kernel denials
+// before the worker can fetch an assignment.
 func CheckIsolation() error {
 	if os.Getuid() == 0 {
 		return fmt.Errorf("capture must run as non-root")
@@ -92,6 +93,8 @@ func CheckIsolation() error {
 		}
 	}
 
+	// ENOSYS makes clone3 appear unavailable so ordinary process creation
+	// goes through the filtered clone interface.
 	_, _, errno := unix.RawSyscall(unix.SYS_CLONE3, 0, 0, 0)
 	if errno != unix.ENOSYS {
 		return fmt.Errorf("clone3 must be blocked: %v", errno)

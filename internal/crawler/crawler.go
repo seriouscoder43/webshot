@@ -61,6 +61,8 @@ func (r *Runner) Collect(
 ) (archive.Exchange, error) {
 	exchange, err := r.attempt(ctx, l.URL(true))
 	var nav *navigationError
+	// Retry over HTTP only for navigation failures marked as having no usable
+	// response. Both browser runs remain subject to the worker's deadline.
 	if !r.Config.HTTPSOnly && errors.As(err, &nav) && nav.noResponse {
 		return r.attempt(ctx, l.URL(false))
 	}
@@ -126,6 +128,8 @@ func (r *Runner) attempt(
 	)
 }
 
+// requestState combines Network metadata with the body collected by Fetch.
+// bodyReady also covers responses that legitimately have an empty body.
 type requestState struct {
 	response  archive.Response
 	main      bool
@@ -164,6 +168,8 @@ func (r *Runner) applyResponse(s *requestState, v *network.Response) {
 	}
 }
 
+// collect joins CDP events into a main response, its redirect chain, and the
+// captured subresources. The event loop owns all in-progress request state.
 func (r *Runner) collect(
 	ctx context.Context,
 	client *cdpClient,
@@ -205,6 +211,8 @@ func (r *Runner) collect(
 			},
 		), cancel
 	}
+	// Install interception before resuming auto-attached targets so their
+	// first requests can be captured too.
 	initialize := func(sid string) error {
 		c, cancel := command(sid)
 		defer cancel()
@@ -271,6 +279,8 @@ func (r *Runner) collect(
 
 	frame := tree.Frame.ID
 	navigate := make(chan error, 1)
+	// Navigation can wait on requests paused by Fetch. Keep draining events
+	// while waiting for the command reply.
 	go func() {
 		_, _, errorText, _, err := page.Navigate(seed).Do(mainCtx)
 		if err == nil && errorText != "" {
@@ -282,6 +292,8 @@ func (r *Runner) collect(
 
 		navigate <- err
 	}()
+	// Combine each Network ID with its CDP session so Fetch events can be
+	// matched to the corresponding request across attached targets.
 	requests := map[string]*requestState{}
 	blocked := map[string]bool{}
 	mainReady := false
@@ -355,6 +367,7 @@ func (r *Runner) collect(
 					response := &fetch.AuthChallengeResponse{
 						Response: fetch.AuthChallengeResponseResponseDefault,
 					}
+					// Supply the capability only to proxy authentication challenges.
 					if e.AuthChallenge.Source == fetch.AuthChallengeSourceProxy {
 						response.Response = fetch.AuthChallengeResponseResponseProvideCredentials
 						response.Username = runID
@@ -374,6 +387,7 @@ func (r *Runner) collect(
 						if q != nil && (e.ResponseStatusCode < 300 || e.ResponseStatusCode >= 400) {
 							var body []byte
 
+							// Read the body while Fetch still has the response paused.
 							if q.response.Method != "HEAD" && e.ResponseStatusCode != 204 {
 								var err error
 								body, err = fetch.GetResponseBody(e.RequestID).Do(eventCtx)
@@ -407,6 +421,7 @@ func (r *Runner) collect(
 							return fmt.Errorf("main document policy: %w", err)
 						}
 
+						// Preserve a denied subresource as a synthetic 403 for replay.
 						body := []byte(err.Error() + "\n")
 						key := m.Session + ":" + string(e.NetworkID)
 						if !blocked[key] {
@@ -451,6 +466,7 @@ func (r *Runner) collect(
 					)
 				case "Page.loadEventFired":
 					if m.Session == mainSession {
+						// Scrolling can trigger lazy resources during the settle window.
 						loadedAt = time.Now()
 						_, _, _ = runtime.Evaluate(
 							"window.scrollTo(0, document.body ? document.body.scrollHeight : 0)",
@@ -476,6 +492,8 @@ func (r *Runner) collect(
 					if len(e.Request.URL) > r.Config.URLBytesMax {
 						return &capture.Failure{Code: "url_limit"}
 					}
+					// Chromium reuses the request ID across a redirect. Save the
+					// previous response before replacing its state with the next hop.
 					if prev := requests[key]; prev != nil && e.RedirectResponse != nil {
 						r.applyResponse(prev, e.RedirectResponse)
 
@@ -519,6 +537,8 @@ func (r *Runner) collect(
 					if q == nil || !q.received {
 						return nil
 					}
+					// CDP reports encoded bytes per response here. The Fetch
+					// handler counts decoded bodies against an aggregate limit.
 					if e.EncodedDataLength > float64(r.Config.Crawler.SizeLimitBytes) {
 						return capture.ErrSizeLimit
 					}

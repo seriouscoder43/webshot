@@ -12,7 +12,9 @@ import (
 	"time"
 )
 
-// Load resolves the certificate's revision directory before opening either file.
+// Load pins the certificate and key to the same projected Secret revision so
+// rotation cannot mix them. It requires a current certificate whose IsCA
+// value matches ca.
 func Load(certPath, keyPath string, ca bool) (tls.Certificate, error) {
 	if filepath.Dir(certPath) != filepath.Dir(keyPath) {
 		return tls.Certificate{}, fmt.Errorf("TLS certificate and key must share a directory")
@@ -45,6 +47,8 @@ func Load(certPath, keyPath string, ca bool) (tls.Certificate, error) {
 	return cert, nil
 }
 
+// PublicCA checks the PEM certificates and their validity before returning
+// the bundle as a worker trust snapshot.
 func PublicCA(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

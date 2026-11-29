@@ -42,6 +42,9 @@ type registryImage struct {
 	Tag string `json:"tag"`
 }
 
+// protectedImages retains references from Helm values, Pod specs, and the
+// container runtime. Resolve runtime IDs to their tag and digest aliases so
+// a container's image is protected under every known reference.
 func protectedImages(values imageValues, pods podImages, containers []criContainer, images []criImage) map[string]bool {
 	protected := make(map[string]bool)
 	for _, reference := range values.Images {
@@ -74,6 +77,8 @@ func protectedImages(values imageValues, pods podImages, containers []criContain
 	return protected
 }
 
+// obsoleteImages selects unused project manifests and node image IDs. It adds
+// current bundle publications to protected, including partial publications.
 func obsoleteImages(
 	protected map[string]bool,
 	sources map[string]imageSource,
@@ -103,6 +108,8 @@ func obsoleteImages(
 	slices.SortFunc(obsolete, func(a, b registryImage) int { return strings.Compare(a.Ref, b.Ref) })
 	var nodeIDs []string
 	for _, image := range images {
+		// Removing by ID removes all its aliases. Every alias must belong to
+		// this repo and be unprotected before the ID can be removed.
 		refs := append(slices.Clone(image.RepoTags), image.RepoDigests...)
 		if len(refs) == 0 || protected[image.ID] {
 			continue
@@ -122,6 +129,8 @@ func obsoleteImages(
 	return obsolete, slices.Compact(nodeIDs)
 }
 
+// cleanImages holds the publication lock from inventory through cleanup.
+// Preview mode reports the same candidates without removing images.
 func cleanImages(ctx context.Context, root, policy string, apply bool) error {
 	if _, err := localSkopeo(policy); err != nil {
 		return err
@@ -285,8 +294,8 @@ func sortedSet(set map[string]bool) []string {
 	return values
 }
 
-// registryGC collects with the guest registry stopped. The collection service
-// starts the registry again when it finishes.
+// registryGC stops the guest registry before collecting unused layers. It
+// restores the registry with a fresh deadline even if collection fails.
 func registryGC(ctx context.Context, vm *devVM) (err error) {
 	defer func() {
 		restore, cancel := context.WithTimeout(context.Background(), 40*time.Second)

@@ -9,6 +9,8 @@ import (
 	sql "github.com/seriouscoder43/webshot/sql"
 )
 
+// captureMetrics reads queue and reservation counts from the shared database
+// on each scrape so it includes work owned by other replicas.
 type captureMetrics struct {
 	db          *store.Store
 	descriptors [3]*prometheus.Desc

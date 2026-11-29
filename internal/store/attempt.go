@@ -15,6 +15,8 @@ import (
 
 var ErrQueueFull = errors.New("capture queue is full")
 
+// Attempt holds a job's durable worker identity and capacity reservation.
+// Revoked ends capability access, while Reserved keeps a slot charged until cleanup.
 type Attempt struct {
 	ID                            uuid.UUID
 	Link, Token, PodUID           string
@@ -43,6 +45,8 @@ func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
 	return a, err
 }
 
+// Claim reserves capacity for the oldest available pending job and marks it running
+// in the same transaction. A nil job with no error means no capacity or pending work.
 func (s *Store) Claim(
 	ctx context.Context,
 	limit int,
@@ -55,6 +59,8 @@ func (s *Store) Claim(
 
 	defer tx.Rollback(ctx)
 
+	// Enqueue and claim take the same transaction lock. All replicas observe a
+	// consistent pending count and serialize the check against reserved capacity.
 	if _, err = tx.Exec(ctx, sql.Query("capture_queue_lock")); err != nil {
 		return nil, err
 	}
@@ -107,7 +113,9 @@ func (s *Store) Claim(
 	return j, tx.Commit(ctx)
 }
 
-// A session lock serializes execution and recovery for this job across replicas.
+// LockAttempt acquires the session lock for execution and recovery across replicas.
+// A nil connection with no error means another session holds the lock. The caller
+// owns a successful connection until it calls UnlockAttempt.
 func (s *Store) LockAttempt(
 	ctx context.Context,
 	id uuid.UUID,
@@ -127,6 +135,8 @@ func (s *Store) LockAttempt(
 	return c, nil
 }
 
+// UnlockAttempt uses its own deadline so a canceled capture can release the lock.
+// If unlocking fails, closing the session keeps a held lock out of the pool.
 func UnlockAttempt(c *pgxpool.Conn, id uuid.UUID) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -138,6 +148,7 @@ func UnlockAttempt(c *pgxpool.Conn, id uuid.UUID) {
 	c.Release()
 }
 
+// Active lists reservations, including terminal jobs still awaiting worker cleanup.
 func (s *Store) Active(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := s.Shared.Query(ctx, sql.Query("select_reserved_attempts"))
 	if err != nil {
@@ -152,6 +163,8 @@ func (s *Store) Revoke(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// Release returns the reservation and discards the worker result. The caller
+// must establish that worker cleanup is complete before releasing capacity.
 func (s *Store) Release(ctx context.Context, id uuid.UUID) error {
 	_, err := s.Shared.Exec(ctx, sql.Query("release_capture_attempt"), id)
 	return err

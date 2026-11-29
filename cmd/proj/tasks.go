@@ -13,6 +13,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// buildImages updates the rooted bundle under the same lock used by
+// publication and cleanup, which read source metadata from that bundle.
 func buildImages(ctx context.Context, root string) error {
 	lock, err := lockFile(ctx, filepath.Join(root, "build/dev/registry.lock"))
 	if err != nil {
@@ -235,6 +237,8 @@ func testStack(ctx context.Context, root, mode string, failFast bool) (err error
 		return fmt.Errorf("tests require dev or ci mode")
 	}
 	if mode == "dev" {
+		// Browser fixtures need the archive port used by the managed forwards.
+		// Restore the forwards even when the test context has ended.
 		if err := forwardCommand(ctx, root, []string{"stop"}); err != nil {
 			return err
 		}

@@ -30,6 +30,8 @@ type Ready struct {
 	Admin  string `json:"admin"`
 }
 
+// Run owns the API listeners, capture dispatcher, credential refresh, and
+// tracing until the context ends or a listener fails.
 func Run(ctx context.Context, c config.Config) error {
 	captureConfig, err := capture.LoadConfig(c.CaptureConfig)
 	if err != nil {
@@ -114,6 +116,8 @@ func Run(ctx context.Context, c config.Config) error {
 	readiness := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/health/ready" {
+				// Require readable current TLS material before the admin
+				// handler checks both database pools.
 				if _, err := certificates.Load(
 					captureConfig.TLSCert,
 					captureConfig.TLSKey,
@@ -175,6 +179,7 @@ func Run(ctx context.Context, c config.Config) error {
 		)
 	}
 
+	// Publish the actual bound addresses, including ephemeral test ports.
 	readyPath := filepath.Join(c.StateDir, "ready.json")
 	defer os.Remove(readyPath)
 
@@ -203,6 +208,7 @@ func Run(ctx context.Context, c config.Config) error {
 				s.TLSConfig = &tls.Config{
 					MinVersion: tls.VersionTLS12,
 					GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+						// Pick up projected Secret rotation on each handshake.
 						cert, err := certificates.Load(
 							captureConfig.TLSCert,
 							captureConfig.TLSKey,

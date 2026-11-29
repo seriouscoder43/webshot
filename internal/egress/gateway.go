@@ -34,6 +34,8 @@ import (
 	sql "github.com/seriouscoder43/webshot/sql"
 )
 
+// Gateway authorizes each capture against the shared attempt record and
+// enforces destination policy on both HTTP and inspected HTTPS requests.
 type Gateway struct {
 	Config   config.Config
 	DB       *store.Store
@@ -70,7 +72,8 @@ func (g *Gateway) authorize(
 	}
 
 	a.token = token
-	// First use pins the attempt to this process generation. Restart never resets a budget.
+	// First use binds the capability to this gateway instance. A replacement
+	// process has a new identity and rejects attempts bound to the old one.
 	err = g.DB.Shared.QueryRow(
 		ctx,
 		sql.Query("bind_capture_gateway"),
@@ -103,8 +106,9 @@ func (g *Gateway) alive(ctx context.Context, a attempt) error {
 	return nil
 }
 
+// charge debits bytes before forwarding them. One conditional update checks
+// authorization and the remaining budget across concurrent connections.
 func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
-	// Charge before forwarding: concurrent connections share one authoritative counter.
 	tag, err := g.DB.Shared.Exec(
 		ctx,
 		sql.Query("charge_capture_traffic"),
@@ -118,6 +122,8 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 	}
 
 	if tag.RowsAffected() != 1 {
+		// A rejected debit can mean authorization expired. Record a limit
+		// failure only if the attempt is still live.
 		if err := g.alive(ctx, a); err != nil {
 			return err
 		}
@@ -129,7 +135,8 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 			return err
 		}
 
-		// Persist the reason and revoke access together, before closing the stream.
+		// Use the same conditional result write as the worker so the limit
+		// reason and revocation commit together.
 		_, err = g.DB.Shared.Exec(ctx, sql.Query("submit_capture_result"), a.id, result)
 		return errors.Join(failure, err)
 	}
@@ -185,6 +192,8 @@ func (g *Gateway) dial(
 		return nil, err
 	}
 
+	// Dial the validated address directly to avoid a second hostname lookup.
+	// The transport still uses the request hostname for upstream TLS.
 	for _, ip := range ips {
 		if !publicIP(ip) {
 			continue
@@ -246,7 +255,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithDeadline(r.Context(), a.deadline)
 	defer cancel()
 
-	// A compromised worker cannot hold an authorized connection after revocation.
+	// Recheck authorization during long transfers and cancel on revocation or
+	// lookup failure. CONNECT also closes its hijacked socket on cancellation.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -336,6 +346,8 @@ func (g *Gateway) forward(
 		return nil, errors.New("unsupported proxy request")
 	}
 
+	// Use the canonical URL as the input to both policy and transport so
+	// they agree on the destination.
 	canonical, err := whatwg.Parse(r.URL.String())
 	if err != nil {
 		return nil, err
@@ -401,6 +413,8 @@ func stripHopHeaders(h http.Header) {
 	}
 }
 
+// chargedReader debits request bodies and plain HTTP response bodies in bounded
+// chunks. CONNECT response bytes are charged by bufferedConn at the TLS boundary.
 type chargedReader struct {
 	io.Reader
 	g   *Gateway
@@ -470,6 +484,8 @@ func (g *Gateway) certificate(host string) (tls.Certificate, error) {
 	}, err
 }
 
+// connect terminates worker TLS locally so policy sees each HTTPS request URL.
+// The upstream transport establishes and verifies its own TLS connection.
 func (g *Gateway) connect(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -558,6 +574,7 @@ func (g *Gateway) connect(
 			return
 		}
 
+		// Keep every request on the authority established by CONNECT and SNI.
 		if inner.URL.IsAbs() || inner.Method == "CONNECT" || (inner.Host != host && inner.Host != net.JoinHostPort(host, "443")) {
 			inner.Body.Close()
 			return
@@ -591,6 +608,8 @@ func (g *Gateway) connect(
 	}
 }
 
+// bufferedConn preserves bytes read ahead by the HTTP server and charges TLS
+// writes, including encrypted framing, before they reach the worker.
 type bufferedConn struct {
 	net.Conn
 	r   *bufio.Reader

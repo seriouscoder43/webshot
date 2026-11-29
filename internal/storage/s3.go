@@ -69,6 +69,8 @@ type Client struct {
 	sts      *sts.Client
 }
 
+// New builds an S3 client for the configured bucket. In STS mode the initial
+// exchange must succeed before the client is ready to sign object requests.
 func New(
 	ctx context.Context,
 	c config.Config,
@@ -109,7 +111,8 @@ func New(
 	}
 
 	if c.S3.UseSTS {
-		// The signing source is explicitly the configured static key, never the ambient SDK chain.
+		// The mounted static key signs STS requests. S3 requests use the
+		// temporary credentials issued by STS.
 		stsCfg := cfg
 		stsCfg.Credentials = credentials.NewStaticCredentialsProvider(
 			secrets.S3.AccessKey,
@@ -183,6 +186,8 @@ func (c *Client) refresh(ctx context.Context) (err error) {
 		return errors.New("STS response lacks credentials")
 	}
 
+	// Publish the complete credential set together so signing sees matching
+	// keys, session token, and expiry.
 	c.provider.set(
 		aws.Credentials{
 			AccessKeyID:     *v.AccessKeyId,
@@ -196,6 +201,8 @@ func (c *Client) refresh(ctx context.Context) (err error) {
 	return nil
 }
 
+// RefreshLoop renews credentials before expiry and retries on failure. The
+// last grant remains usable until its expiry or the next successful refresh.
 func (c *Client) RefreshLoop(ctx context.Context) {
 	if c.provider == nil {
 		<-ctx.Done()
@@ -293,6 +300,8 @@ func (c *Client) Delete(ctx context.Context, id uuid.UUID) (err error) {
 	return err
 }
 
+// EnsureBucket prepares the bucket and the CORS headers replay needs for
+// direct range reads from object storage.
 func (c *Client) EnsureBucket(ctx context.Context) error {
 	_, err := c.api.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &c.bucket})
 	if err != nil {

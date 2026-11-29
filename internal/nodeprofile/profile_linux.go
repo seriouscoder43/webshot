@@ -69,6 +69,8 @@ func (p Profile) check(fd int) error {
 	return nil
 }
 
+// Check verifies that the content-addressed profile is a read-only file with
+// the expected bytes. The installer uses it for readiness.
 func (p Profile) Check(path string) error {
 	fd, err := directory(path)
 	if err != nil {
@@ -78,7 +80,8 @@ func (p Profile) Check(path string) error {
 	return p.check(fd)
 }
 
-// Install never replaces an existing path, including a symlink or differing file.
+// Install publishes the complete profile at its digest-derived name. An
+// existing file must pass the same mode and content checks as a new file.
 func (p Profile) Install(path string) error {
 	fd, err := directory(path)
 	if err != nil {
@@ -109,6 +112,8 @@ func (p Profile) Install(path string) error {
 	if err = file.Sync(); err != nil {
 		return err
 	}
+	// Publish the synced file in one rename. If another installer won the
+	// race, the check below still verifies the final file's mode and bytes.
 	if err = unix.Renameat2(fd, temp, fd, p.name(), unix.RENAME_NOREPLACE); err != nil && !errors.Is(err, unix.EEXIST) {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 )
 
+// translatedIPv6 covers address forms that can route via embedded IPv4 values.
 var translatedIPv6 = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),

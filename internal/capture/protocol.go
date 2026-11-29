@@ -31,7 +31,8 @@ func Job(ctx context.Context) (uuid.UUID, bool) {
 	return id, ok
 }
 
-// Options deliberately excludes all service credentials and infrastructure settings.
+// OptionsFrom sends only browser settings to the worker. Durations travel as
+// whole seconds and size limits remain in bytes.
 func OptionsFrom(c config.Config) Options {
 	return Options{
 		HTTPSOnly:      c.HTTPSOnly,
@@ -44,6 +45,8 @@ func OptionsFrom(c config.Config) Options {
 	}
 }
 
+// Config converts the assignment's protocol units to the crawler's runtime
+// types and puts browser scratch data on the Pod's mounted work volume.
 func (o Options) Config() config.Config {
 	c := config.Defaults()
 	c.HTTPSOnly = o.HTTPSOnly
@@ -58,6 +61,8 @@ func (o Options) Config() config.Config {
 	return c
 }
 
+// HTTPClient uses the supplied CA for internal TLS and returns redirect
+// responses directly so authenticated requests stay on the configured endpoint.
 func HTTPClient(ca string) (*http.Client, error) {
 	b, err := os.ReadFile(ca)
 	if err != nil {
@@ -89,6 +94,8 @@ type Client struct {
 	Base, Token string
 }
 
+// Request sends a capability-scoped protocol request. The caller owns the
+// response body on success. Non-2xx responses are closed here.
 func (c Client) Request(
 	ctx context.Context,
 	method, path string,
@@ -114,6 +121,8 @@ func (c Client) Request(
 	return resp, nil
 }
 
+// Policy asks the trusted daemon to check a normalized prefix. Allowlist mode
+// comes from the daemon's configuration.
 func (c Client) Policy(
 	ctx context.Context,
 	prefix string,
@@ -146,7 +155,8 @@ func (c Client) Policy(
 	return result.Reason, err
 }
 
-// Validate bounds untrusted worker data before hashing/compression/persistence.
+// Validate bounds untrusted payloads before storage and archive construction.
+// Failure results carry a recognized code and bounded diagnostic text.
 func Validate(r Result, c config.Config) error {
 	if len(r.Error) > 4096 {
 		return fmt.Errorf("worker error too long")
@@ -190,6 +200,8 @@ func Validate(r Result, c config.Config) error {
 			return &Failure{Code: "invalid_url", Cause: err}
 		}
 
+		// Status and header fields become WARC text. Reject line breaks and NUL
+		// before these values can become part of the record framing.
 		if strings.ContainsAny(
 			v.Method+v.StatusText+v.ResourceType,
 			"\r\n\x00",
@@ -211,6 +223,7 @@ func Validate(r Result, c config.Config) error {
 			return &Failure{Code: "metadata_limit"}
 		}
 
+		// This budget counts decoded bodies and header bytes before compression.
 		size += int64(len(v.Body) + headers)
 		if size > c.Crawler.SizeLimitBytes {
 			return ErrSizeLimit

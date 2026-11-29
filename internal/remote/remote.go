@@ -32,6 +32,8 @@ type Runner struct {
 	submitting    map[uuid.UUID]bool
 }
 
+// Capture uses the attempt ID carried by ctx. It resumes an existing Pod or
+// processes a stored worker result so recovery can reuse the original attempt.
 func (r *Runner) Capture(
 	ctx context.Context,
 	l link.Link,
@@ -74,6 +76,8 @@ func (r *Runner) Capture(
 			}
 
 			p, err = r.Kube.Create(ctx, a)
+			// Clearing the intent is safe only when the create is known to have
+			// failed before Kubernetes could start this worker.
 			if kube.CreationRejected(err) {
 				if _, resetErr := r.DB.Shared.Exec(
 					ctx,
@@ -95,6 +99,8 @@ func (r *Runner) Capture(
 		}
 
 		if a.PodUID == "" {
+			// Names are derived from the attempt. The UID pins the specific Pod
+			// for later termination checks and deletion.
 			_, err = r.DB.Shared.Exec(
 				ctx,
 				sql.Query("set_capture_pod_uid"),
@@ -117,6 +123,8 @@ func (r *Runner) Capture(
 		}
 
 		if len(a.Result) > 0 {
+			// A stored result takes precedence over revocation and Pod exit since
+			// submitting the result itself revokes the capability.
 			var result capture.Result
 
 			if err = json.Unmarshal(
@@ -165,6 +173,8 @@ func (r *Runner) Capture(
 				return archive.Result{}, capture.ErrSizeLimit
 			}
 
+			// The gateway charges against the configured upper bound during the
+			// crawl. The final ratio uses the actual compressed archive size.
 			if a.Downloaded > int64(len(out.WACZ))*r.Config.Crawler.NetworkRatio {
 				return archive.Result{}, &capture.Failure{Code: "network_limit"}
 			}
@@ -193,6 +203,9 @@ func (r *Runner) Capture(
 	}
 }
 
+// Cleanup retires a revoked attempt's Pod and Secret. A true result with nil
+// error allows the caller to release the reservation. A false result with nil
+// error leaves the attempt available for another cleanup pass.
 func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	a, err := r.DB.Attempt(ctx, id)
 	if err != nil {
@@ -201,7 +214,8 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 
 	p, err := r.Kube.Get(ctx, a)
 	if errors.Is(err, kube.ErrNotFound) {
-		// A missing API object is NOT evidence that an observed process stopped.
+		// A Pod may be gone from the API while its node still runs it. An
+		// earlier POST can also still be in flight when this GET returns 404.
 		if (a.PodUID != "" || a.CreationRequested) && !a.Terminated {
 			return false, nil
 		}
@@ -231,7 +245,8 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	}
 
 	if p.Terminated() {
-		// Persist termination evidence before deleting the API object.
+		// Persist the evidence before removing the finalizer so a retry can
+		// release capacity even after the Pod disappears.
 		if _, err = r.DB.Shared.Exec(
 			ctx,
 			sql.Query("confirm_capture_termination"),
@@ -258,6 +273,8 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	return false, err
 }
 
+// Handler serves the worker protocol on its dedicated listener. Request slots
+// bound the number of concurrent protocol requests per webshotd replica.
 func (r *Runner) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/assignment", r.assignment)
@@ -328,6 +345,8 @@ func (r *Runner) assignment(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Resolve the Service from the trusted process. Workers receive one IPv4
+	// address because direct DNS is unavailable in the capture namespace.
 	addresses, err := net.DefaultResolver.LookupNetIP(
 		req.Context(),
 		"ip4",
@@ -389,6 +408,7 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Limit concurrent decoding of the same attempt's payload on this replica.
 	r.mu.Lock()
 
 	if r.submitting == nil {
@@ -414,6 +434,8 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 	}()
 
 	var result capture.Result
+	// Cap the encoded payload separately from the decoded capture limit.
+	// JSON and base64 framing can make the wire payload larger.
 	limit := r.Config.Crawler.SizeLimitBytes*2 + 2<<20
 
 	if err := json.UnmarshalRead(
@@ -436,6 +458,8 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// The conditional write arbitrates submissions across replicas and revokes
+	// the capability in the same update that stores the result.
 	tag, err := r.DB.Shared.Exec(
 		req.Context(),
 		sql.Query("submit_capture_result"),

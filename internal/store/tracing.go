@@ -14,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// queryTracer maps embedded SQL to stable statement names for span naming.
+// Spans carry the database and statement name while arguments stay in the driver.
 type queryTracer struct {
 	tracer   trace.Tracer
 	database string

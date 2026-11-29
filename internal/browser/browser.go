@@ -25,6 +25,8 @@ type Browser struct {
 	done      chan error
 }
 
+// Start launches Chromium with a per-capture profile and gateway trust store.
+// It returns after confirming a loopback DevTools endpoint. The caller owns Close.
 func Start(
 	ctx context.Context,
 	c config.Config,
@@ -71,6 +73,8 @@ func Start(
 		}
 	}
 
+	// The startup context bounds readiness checks. Chromium stays tied to the
+	// capture context after DevTools becomes ready.
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(
 		ctx,
@@ -167,6 +171,7 @@ func Start(
 	}
 }
 
+// Close cancels Chromium and waits for its exit before profile cleanup. Call it once.
 func (b *Browser) Close() {
 	b.cancel()
 	<-b.done

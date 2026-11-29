@@ -112,6 +112,8 @@ func resolve(ctx context.Context, endpoint string) (string, error) {
 	return net.JoinHostPort(ips[0].String(), port), nil
 }
 
+// probe reuses the worker manifest's restrictions and runs directly on the
+// candidate node before that node is eligible to receive captures.
 func (c client) probe(
 	ctx context.Context,
 	s Config,
@@ -136,6 +138,8 @@ func (c client) probe(
 	if deadline {
 		stage = "termination"
 	}
+	// Restarting the coordinator can find the same probe and observe its
+	// outcome. The node identity, generation, and stage scope that reuse.
 	name := fmt.Sprintf("isolation-%x", sha256.Sum256([]byte(n.identity()+s.Generation+stage)))[:42]
 	meta["name"] = name
 	meta["labels"] = map[string]string{"program": "captured", "webshot-probe": "true"}
@@ -143,6 +147,7 @@ func (c client) probe(
 	spec["nodeName"] = n.Metadata.Name
 	delete(spec, "nodeSelector")
 	delete(spec, "affinity")
+	// Probes run without the attempt Secret or any mounted worker data.
 	delete(spec, "volumes")
 	container := spec["containers"].([]any)[0].(map[string]any)
 	delete(container, "volumeMounts")
@@ -175,8 +180,8 @@ func (c client) probe(
 			return err
 		}
 	}
-	// Never remove an unconfirmed probe. Its deadline bounds execution; the
-	// finalizer retains runtime evidence across coordinator restarts and node loss.
+	// The finalizer retains termination evidence through node loss or a
+	// coordinator restart. A timed-out wait leaves the probe available to poll.
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -191,6 +196,7 @@ func (c client) probe(
 			valid := p.Status.Phase == "Succeeded"
 
 			if deadline {
+				// A deadline failure must also report the runtime's SIGKILL exit status.
 				valid = p.Status.Phase == "Failed" && p.Status.Reason == "DeadlineExceeded"
 
 				for _, cs := range p.Status.ContainerStatuses {

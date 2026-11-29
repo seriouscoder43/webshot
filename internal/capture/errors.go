@@ -95,6 +95,7 @@ func FailureMessage(code, detail string) (string, bool) {
 	return message, ok
 }
 
+// SafeFailureMessage checks persisted job text before it is exposed by the API.
 func SafeFailureMessage(message string) bool {
 	if message == "page navigation failed" || safeNavigation(message) {
 		return true
@@ -121,6 +122,8 @@ func PolicyFailure(reason string) error {
 	return &Failure{Code: code, Cause: errors.New(reason)}
 }
 
+// PublicFailure maps an error chain to a stable code and approved message.
+// The original error remains available to callers for diagnostics.
 func PublicFailure(err error) (code, message string) {
 	if failure, ok := errors.AsType[*Failure](err); ok {
 		if message, ok := FailureMessage(failure.Code, failure.Detail); ok {

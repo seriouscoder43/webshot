@@ -100,6 +100,8 @@ func inspectDigest(ctx context.Context, root, policy, reference string) (string,
 	return digest, nil
 }
 
+// publishImage records the registry digest for one image in the current dev
+// bundle. The registry lock keeps the bundle and cleanup inventory stable.
 func publishImage(ctx context.Context, root, name, policy string) error {
 	if _, err := localSkopeo(policy); err != nil {
 		return err
@@ -137,6 +139,8 @@ func publishImage(ctx context.Context, root, name, policy string) error {
 		return err
 	}
 	var digest string
+	// Reuse a manifest only after comparing its digest with the publication
+	// record. A missing manifest or record requires a copy from the bundle.
 	switch {
 	case status == 200 && recorded != "":
 		digest, err = inspectDigest(ctx, root, policy, reference)
@@ -170,6 +174,8 @@ func publishImage(ctx context.Context, root, name, policy string) error {
 	return atomicWrite(filepath.Join(dir, name+".digest"), data, 0600)
 }
 
+// writeImageValues publishes the Helm values atomically after every current
+// bundle image has a matching recorded digest.
 func writeImageValues(ctx context.Context, root string) error {
 	lock, err := lockFile(ctx, filepath.Join(root, "build/dev/registry.lock"))
 	if err != nil {
@@ -212,6 +218,8 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+// publishImages builds one multi-architecture index per image from the two
+// native bundles, then writes Helm values referencing the verified indexes.
 func publishImages(ctx context.Context, args []string) error {
 	if len(args) != 4 {
 		return fmt.Errorf("usage: go run ./cmd/proj publish-images AMD64_BUNDLE ARM64_BUNDLE REGISTRY_PREFIX OUTPUT_VALUES")
@@ -311,6 +319,8 @@ func publishImages(ctx context.Context, args []string) error {
 	return writeJSON(args[3], values)
 }
 
+// validateIndex confirms that each native registry digest appears under the
+// intended platform before its index can be used in Helm values.
 func validateIndex(data []byte, digests []string) error {
 	var index struct {
 		Manifests []struct {

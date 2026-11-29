@@ -108,6 +108,8 @@ func run() error {
 		}
 
 		if *holdProbe {
+			// Keep both processes alive past the graceful shutdown signal so
+			// the verifier can observe forced termination at the deadline.
 			signal.Ignore(syscall.SIGTERM, syscall.SIGINT)
 
 			if !*probeChild {
@@ -161,6 +163,8 @@ func run() error {
 		return fmt.Errorf("protocol Service IP required")
 	}
 
+	// Dial the controller-supplied Service IP while preserving the URL's
+	// DNS name for certificate verification.
 	h.Transport.(*http.Transport).DialContext = func(
 		ctx context.Context,
 		network, address string,
@@ -227,6 +231,8 @@ func run() error {
 	}
 
 	if err != nil {
+		// Keep detailed crawler errors in the worker log. The protocol
+		// result carries a bounded public reason.
 		fmt.Fprintln(os.Stderr, err)
 		result = capture.Result{}
 		result.ErrorCode, result.Error = capture.PublicFailure(err)

@@ -24,6 +24,8 @@ func stackOutput(ctx context.Context, root, mode string, args ...string) ([]byte
 	return stdout.Bytes(), nil
 }
 
+// stackExecute runs dev commands in the guest. Hosted CI uses local tools
+// with the runner's Docker socket and context selected by the workflow.
 func stackExecute(ctx context.Context, root, mode string, stdout, stderr io.Writer, args ...string) error {
 	if mode == "dev" {
 		vm, err := newVM(root)
@@ -208,6 +210,8 @@ func waitAPI(ctx context.Context, root, kubeContext string) error {
 	})
 }
 
+// waitAddons waits for existing components after a guest reboot. On first
+// boot Helm installs the components that are still absent.
 func waitAddons(ctx context.Context, root, kubeContext string) error {
 	data, err := output(
 		ctx,
@@ -292,6 +296,8 @@ func waitAddons(ctx context.Context, root, kubeContext string) error {
 		); err != nil {
 			return err
 		}
+		// A ready Deployment can precede working API-server admission calls.
+		// Probe the webhook with a server-side dry run before Helm proceeds.
 		issuer := `{"apiVersion":"cert-manager.io/v1","kind":"Issuer","metadata":{"name":"webshot-startup-check","namespace":"cert-manager"},"spec":{"selfSigned":{}}}`
 		return retry(ctx, 120*time.Second, 2*time.Second, func(ctx context.Context) error {
 			cmd := command(
@@ -355,6 +361,8 @@ type clusterKubeconfig struct {
 	} `yaml:"users"`
 }
 
+// installKubeconfig writes a named context that reaches k3s through the local
+// SSH tunnel. It embeds the guest credentials before deleting the temp files.
 func installKubeconfig(ctx context.Context, root string) error {
 	if os.Getenv("KUBECONFIG") != "" {
 		return fmt.Errorf("unset KUBECONFIG before starting dev; the VM context is stored in ~/.kube/config")

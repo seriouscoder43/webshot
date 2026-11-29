@@ -45,6 +45,8 @@ func command(ctx context.Context, root string, args ...string) *exec.Cmd {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	// Signal the whole process group on cancellation so child tools release
+	// inherited pipes and resources too.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if err := unix.Kill(-cmd.Process.Pid, unix.SIGKILL); errors.Is(err, unix.ESRCH) {
@@ -86,6 +88,8 @@ func withoutEnv(cmd *exec.Cmd, names ...string) {
 	}
 }
 
+// atomicWrite replaces a state file with a complete sibling file. Readers
+// see either version even if they open the path while a write is in progress.
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -137,6 +141,8 @@ func readYAML(path string, value any) error {
 	return nil
 }
 
+// lockFile takes an exclusive advisory lock. The caller releases it by
+// closing the returned file. Context cancellation bounds lock contention.
 func lockFile(ctx context.Context, path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -216,6 +222,7 @@ func httpDo(r *http.Request) ([]byte, int, error) {
 	return data, resp.StatusCode, err
 }
 
+// shellQuote preserves argument boundaries when SSH sends a command as text.
 func shellQuote(args ...string) string {
 	quoted := make([]string, len(args))
 	for i, arg := range args {

@@ -20,6 +20,8 @@ import (
 	whatwg "github.com/nlnwa/whatwg-url/url"
 )
 
+// Response holds one captured response for replay. The crawler normalizes
+// header names to lowercase and stores decoded body bytes.
 type Response struct {
 	URL          string
 	Method       string
@@ -31,6 +33,8 @@ type Response struct {
 	ResourceType string
 }
 
+// Exchange keeps the navigation seed, final document, and redirect responses
+// together with the page's subresources.
 type Exchange struct {
 	SeedURL   string
 	PageID    string
@@ -56,14 +60,17 @@ func hexDigest(b []byte) string {
 	return hex.EncodeToString(digest(b))
 }
 
-// ContentHash intentionally excludes timestamps and record IDs. Its byte framing
-// matches the existing database keys, including resource method and type.
+// ContentHash computes the database deduplication key from selected response
+// fields. The main document contributes URL, status, content type, and body.
+// Redirects use URL, status, and Location. Subresources contribute the same
+// fields as the main document plus method and resource type.
 func ContentHash(e Exchange) []byte {
 	item := func(kind string, parts ...string) []byte {
 		var b bytes.Buffer
 		b.WriteString("webshot.capture_hash.item")
 		b.WriteString(kind)
 
+		// Hash each field to give the item fixed-width field boundaries.
 		for _, part := range parts {
 			b.Write(digest([]byte(part)))
 		}
@@ -112,6 +119,8 @@ func ContentHash(e Exchange) []byte {
 		)
 	}
 
+	// Sort item digests so event ordering has no effect on the key. Repeated
+	// responses still contribute one item each.
 	slices.SortFunc(items, bytes.Compare)
 	var b bytes.Buffer
 	b.WriteString("webshot.capture_hash")
@@ -225,11 +234,14 @@ func gzipMember(b []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// Build packages an exchange as a range-readable WACZ. Replay starts at the
+// final document URL, and page metadata retains the navigation seed.
 func Build(e Exchange, stdout, stderr string) (Result, error) {
 	if e.PageID == "" {
 		e.PageID = uuid.New().String()
 	}
 
+	// The page timestamp follows the first hop even when the seed redirects.
 	first := e.Main.Time
 
 	if len(e.Redirects) > 0 {
@@ -253,6 +265,8 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 			return err
 		}
 
+		// CDX offsets, lengths, and record digests describe the gzip member
+		// as stored in data.warc.gz. The payload digest covers the decoded body.
 		index := map[string]any{
 			"url":          r.URL,
 			"digest":       "sha-256:" + hexDigest(r.Body),
@@ -299,6 +313,8 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 
 		slices.Sort(names)
 
+		// The CDP body is already decoded. Drop the upstream encoding and
+		// framing headers so replay can read the stored payload correctly.
 		for _, n := range names {
 			if n == "content-encoding" || n == "content-length" ||
 				n == "transfer-encoding" {
@@ -344,6 +360,8 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 			method = "GET"
 		}
 
+		// Synthesize the request from the URL and method. Its WARC-Concurrent-To
+		// field links it back to the response just written.
 		request := fmt.Appendf(
 			nil,
 			"%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: webshotd\r\n\r\n",
@@ -420,6 +438,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 		return Result{}, err
 	}
 
+	// CDX lookup order is SURT key then timestamp, independent of WARC order.
 	slices.Sort(lines)
 	cdx := []byte(strings.Join(lines, "\n") + "\n")
 	loadState := 0
@@ -527,6 +546,8 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 	var out bytes.Buffer
 	z := zip.NewWriter(&out)
 
+	// Store ZIP entries uncompressed so replay can fetch indexed WARC members
+	// by byte range without inflating the entire archive entry.
 	for _, f := range files {
 		w, err := z.CreateHeader(
 			&zip.FileHeader{

@@ -36,6 +36,8 @@ func main() {
 			panic(err)
 		}
 
+		// Generate data models for the handwritten handlers and protocol.
+		// Keep shared models even if this document's own routes leave them unused.
 		cfg := codegen.Configuration{
 			PackageName: spec.pkg,
 			Generate:    codegen.GenerateOptions{Models: true},

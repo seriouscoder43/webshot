@@ -28,6 +28,8 @@ func main() {
 	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
 	defer stop()
 
+	// Wait for the captured document in the replay iframe before reading
+	// its text and HTML for the test.
 	expression := `(() => {
  const root=document.querySelector("replay-app-main");
  const item=root?.shadowRoot?.querySelector("wr-item");

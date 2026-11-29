@@ -49,6 +49,8 @@ type forwardPID struct {
 	Context   string `json:"context"`
 }
 
+// forwardRunning checks the start time and executable as well as the PID
+// because the host can recycle a PID after the runner exits.
 func forwardRunning(state string) (forwardPID, bool) {
 	var record forwardPID
 	if err := readJSON(filepath.Join(state, "pid.json"), &record); err != nil || record.PID <= 0 {
@@ -82,6 +84,8 @@ func stopForward(ctx context.Context, state string) error {
 	})
 }
 
+// forwardCommand serializes start and stop with the control lock. The detached
+// runner takes a separate lock for its lifetime.
 func forwardCommand(ctx context.Context, root string, args []string) error {
 	if len(args) == 0 || (args[0] == "run" && len(args) != 2) || (args[0] != "run" && len(args) != 1) {
 		return fmt.Errorf("usage: go run ./cmd/proj forward start|stop")
@@ -192,6 +196,8 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 	}
 }
 
+// runForward retries interrupted port-forwards after a successful startup.
+// Before the first ready cycle, failure ends startup so the caller sees it.
 func runForward(ctx context.Context, root, state, kubeContext string) error {
 	lock, err := lockFile(ctx, filepath.Join(state, "run.lock"))
 	if err != nil {
@@ -230,6 +236,8 @@ func runForward(ctx context.Context, root, state, kubeContext string) error {
 	}
 }
 
+// forwardCycle owns one set of kubectl children. Failure of any child cancels
+// the others and waits for them to release their ports before another cycle.
 func forwardCycle(ctx context.Context, root, state, kubeContext string) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
@@ -287,6 +295,8 @@ func forwardCycle(ctx context.Context, root, state, kubeContext string) (bool, e
 	}
 }
 
+// forwardLogsReady uses each child's bind messages to confirm that the
+// forwarding process owns every requested port.
 func forwardLogsReady(state string) bool {
 	for _, forward := range devForwards {
 		data, err := os.ReadFile(filepath.Join(state, forward.log))

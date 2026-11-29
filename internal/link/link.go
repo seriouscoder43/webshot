@@ -18,10 +18,14 @@ var ErrInvalid = errors.New("invalid link")
 
 var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
+// Link holds the capture key and the hostname and path used to derive policy
+// prefixes. Key retains the query and is shared by HTTP and HTTPS captures.
 type Link struct {
 	Key, Host, Path string
 }
 
+// Parse accepts a bare hostname or an HTTP(S) URL and derives a scheme-less
+// capture key. It checks the byte budget before parsing and after serialization.
 func Parse(input string, maxBytes int) (Link, error) {
 	if !utf8.ValidString(input) {
 		return Link{}, ErrInvalid
@@ -83,6 +87,8 @@ func (l Link) URL(https bool) string {
 	return "http://" + l.Key
 }
 
+// Prefix reverses hostname labels so a parent domain and its subdomains
+// share leading labels. It appends the path for policy matching.
 func (l Link) Prefix() string {
 	labels := strings.Split(l.Host, ".")
 	slices.Reverse(labels)
@@ -90,6 +96,9 @@ func (l Link) Prefix() string {
 	return strings.Join(labels, ".") + strings.TrimSuffix(l.Path, "/")
 }
 
+// Tree encodes a policy prefix as PostgreSQL ltree labels for ancestor checks.
+// The p marker separates hostname labels from path segments. Long components
+// span several hex labels to bound the width of each label.
 func Tree(prefix string) string {
 	host, path, hasPath := strings.Cut(prefix, "/")
 	var b strings.Builder
@@ -124,7 +133,8 @@ func Tree(prefix string) string {
 	return b.String()
 }
 
-// PrefixUpper is the exclusive byte boundary used by PostgreSQL's C collation.
+// PrefixUpper returns the exclusive end of a prefix range in PostgreSQL's C
+// collation. A nil result leaves the range without an upper bound.
 func PrefixUpper(prefix string) *string {
 	b := []byte(prefix)
 

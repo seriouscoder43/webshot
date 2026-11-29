@@ -66,6 +66,8 @@ func vmCommand(ctx context.Context, root string, args []string) error {
 		}
 		return vm.guest(ctx, os.Stdout, os.Stderr, args[1:]...)
 	}
+	// Serialize lifecycle changes so startup and shutdown cannot both
+	// manipulate the same persistent disk and runtime directory.
 	lock, err := lockFile(ctx, filepath.Join(vm.state, "control.lock"))
 	if err != nil {
 		return err
@@ -108,6 +110,8 @@ func removeFile(path string) error {
 	return err
 }
 
+// sshArgs uses a pinned guest host key and a dedicated client identity.
+// The connection is independent of the user's SSH config and agent.
 func (vm *devVM) sshArgs() []string {
 	return []string{
 		"-F", "/dev/null", "-p", strconv.Itoa(vm.settings.SSHPort), "-i", filepath.Join(vm.state, "id_ed25519"),
@@ -134,6 +138,8 @@ func (vm *devVM) guest(ctx context.Context, stdout, stderr io.Writer, args ...st
 	return vm.ssh(ctx, stdout, stderr, "root@127.0.0.1", text)
 }
 
+// running checks that the recorded PID belongs to QEMU with this VM's
+// pidfile in its command line.
 func (vm *devVM) running() bool {
 	data, err := os.ReadFile(filepath.Join(vm.state, "qemu.pid"))
 	if err != nil {
@@ -164,6 +170,8 @@ func (vm *devVM) cleanRuntime() error {
 	return os.RemoveAll(vm.runtime())
 }
 
+// stop shuts down the guest before clearing runtime files. The disk and SSH
+// keys survive for the next start.
 func (vm *devVM) stop(ctx context.Context) error {
 	if err := forwardCommand(ctx, vm.root, []string{"stop"}); err != nil {
 		return err
@@ -223,6 +231,7 @@ func (vm *devVM) start(ctx context.Context, path string) error {
 		return err
 	}
 	if vm.running() {
+		// A running guest keeps the definition it booted with until stopped.
 		data, err := os.ReadFile(filepath.Join(vm.state, "generation"))
 		if err != nil {
 			return err
@@ -258,6 +267,7 @@ func (vm *devVM) start(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
+		// Pin the generated host key before the guest's first SSH connection.
 		host := fmt.Sprintf("[127.0.0.1]:%d %s\n", vm.settings.SSHPort, strings.TrimSpace(string(key)))
 		if err := atomicWrite(filepath.Join(vm.state, "known_hosts"), []byte(host), 0600); err != nil {
 			return err

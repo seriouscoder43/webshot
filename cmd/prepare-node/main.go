@@ -38,6 +38,8 @@ func run() error {
 				http.NotFound(w, r)
 				return
 			}
+			// Readiness reflects the profile currently on disk. The
+			// verifier separately checks whether the node is eligible.
 			if err := p.Check(*directory); err != nil {
 				http.Error(w, "profile is not installed correctly", http.StatusServiceUnavailable)
 				return

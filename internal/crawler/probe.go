@@ -36,6 +36,8 @@ func ProbeReplay(
 		return nil, fmt.Errorf("Service IPs required")
 	}
 
+	// Keep the browser's loopback origins for replay and CORS while dialing
+	// the corresponding Service IPs from the probe Pod.
 	allowed := map[string]string{
 		"127.0.0.1:8080": net.JoinHostPort(webIP, "8080"),
 		"127.0.0.1:8333": net.JoinHostPort(s3IP, "8333"),

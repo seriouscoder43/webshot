@@ -17,6 +17,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// New builds a tracer provider for the configured collector. Export is
+// batched when tracing is enabled. The caller owns provider shutdown.
 func New(
 	ctx context.Context,
 	c config.Config,
@@ -54,6 +56,8 @@ func New(
 		return nil, fmt.Errorf("initialize tracing: %w", err)
 	}
 
+	// Inherit a parent's sampling decision across HTTP and background work.
+	// The configured ratio applies to root traces.
 	opts = append(
 		opts,
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(c.Tracing.SampleRatio))),
@@ -100,6 +104,7 @@ func End(span trace.Span, err error) {
 	span.End()
 }
 
+// LogHandler attaches valid trace and span IDs from the context to log records.
 type LogHandler struct {
 	slog.Handler
 }
