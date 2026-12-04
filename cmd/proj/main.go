@@ -103,7 +103,7 @@ func run(ctx context.Context, args []string) error {
 	case "test":
 		return testStack(ctx, root, *mode, *failFast)
 	case "vulncheck":
-		return vulncheck(ctx, root)
+		return vulncheck(ctx, root, *mode == "ci")
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}

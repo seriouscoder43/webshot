@@ -303,6 +303,21 @@ func TestOSVFindings(t *testing.T) {
 	}
 }
 
+func TestVulncheckReportOnly(t *testing.T) {
+	finding := vulnerabilityFindings("unreviewed CVEs: 4 in affected versions")
+	if err := vulncheckResult("image contents", finding, true); err != nil {
+		t.Fatalf("finding failed the CI scan: %v", err)
+	}
+	if err := vulncheckResult("image contents", finding, false); !errors.Is(err, finding) {
+		t.Fatalf("strict scan returned %v, want the finding", err)
+	}
+
+	scanErr := errors.New("NVD download failed")
+	if err := vulncheckResult("image contents", errors.Join(finding, scanErr), true); !errors.Is(err, scanErr) {
+		t.Fatalf("CI scan returned %v, want the scan error", err)
+	}
+}
+
 func TestGovulnReport(t *testing.T) {
 	stream := `{"config":{"scanner_name":"govulncheck"}}
 {"osv":{"id":"GO-2026-6610","summary":"HTTP/2 transport crash"}}

@@ -90,7 +90,7 @@ func vulncheckImages(ctx context.Context, root string) error {
 		counts = append(counts, fmt.Sprintf("%d %s", section.CVEs, section.Summary))
 	}
 	fmt.Println("Details: https://nvd.nist.gov/vuln/detail/<CVE>")
-	return fmt.Errorf("unreviewed CVEs: %s", strings.Join(counts, ", "))
+	return vulnerabilityFindings("unreviewed CVEs: " + strings.Join(counts, ", "))
 }
 
 // runtimePackage is a derivation with a pname and version whose outputs are

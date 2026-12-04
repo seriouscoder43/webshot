@@ -15,29 +15,41 @@ import (
 
 const osvAddress = "https://api.osv.dev"
 
-// vulncheck runs every scan and reports all of their failures together.
-func vulncheck(ctx context.Context, root string) error {
-	var errs []error
+type vulnerabilityFindings string
 
+func (findings vulnerabilityFindings) Error() string {
+	return string(findings)
+}
+
+// vulncheck runs every scan and reports all of their failures together.
+func vulncheck(ctx context.Context, root string, reportOnly bool) error {
 	fmt.Println("== Go modules")
-	if err := vulncheckGo(ctx, root, "-tags", "integration,browserintegration"); err != nil {
-		errs = append(errs, fmt.Errorf("Go modules: %w", err))
-	}
-	if err := vulncheckGo(ctx, filepath.Join(root, "cmd/capture-abi-probe")); err != nil {
-		errs = append(errs, fmt.Errorf("capture-abi-probe module: %w", err))
-	}
+	modulesErr := vulncheckGo(ctx, root, "-tags", "integration,browserintegration")
+	probeErr := vulncheckGo(ctx, filepath.Join(root, "cmd/capture-abi-probe"))
 
 	fmt.Println("== Vendored npm assets")
-	if err := vulncheckNpm(ctx, root, osvAddress); err != nil {
-		errs = append(errs, fmt.Errorf("npm assets: %w", err))
-	}
+	npmErr := vulncheckNpm(ctx, root, osvAddress)
 
 	fmt.Println("== Image contents")
-	if err := vulncheckImages(ctx, root); err != nil {
-		errs = append(errs, fmt.Errorf("image contents: %w", err))
-	}
+	imageErr := vulncheckImages(ctx, root)
 
-	return errors.Join(errs...)
+	return errors.Join(
+		vulncheckResult("Go modules", modulesErr, reportOnly),
+		vulncheckResult("capture-abi-probe module", probeErr, reportOnly),
+		vulncheckResult("npm assets", npmErr, reportOnly),
+		vulncheckResult("image contents", imageErr, reportOnly),
+	)
+}
+
+func vulncheckResult(scan string, err error, reportOnly bool) error {
+	if err == nil {
+		return nil
+	}
+	if _, found := err.(vulnerabilityFindings); reportOnly && found {
+		fmt.Printf("Warning: %s: %v\n", scan, err)
+		return nil
+	}
+	return fmt.Errorf("%s: %w", scan, err)
 }
 
 // vulncheckGo fails on vulnerabilities reachable from the module in dir.
@@ -63,7 +75,7 @@ func reportFindings(findings []string, clean string) error {
 	for _, finding := range findings {
 		fmt.Println(finding)
 	}
-	return fmt.Errorf("%d known vulnerabilities", len(findings))
+	return vulnerabilityFindings(fmt.Sprintf("%d known vulnerabilities", len(findings)))
 }
 
 type npmPackage struct {

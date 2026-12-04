@@ -70,6 +70,11 @@ Its Docker/kind commands use the disposable runner's rootful daemon and require
 the ordinary default Docker context. The amd64/arm64 jobs do not require KVM.
 Their browser fixtures receive the declared CI context explicitly.
 
+GitHub Actions installs devenv from the nixpkgs revision in `devenv.lock`.
+All runs use the public Nix and devenv caches. Pushes to `seriouscoder43/webshot`
+by actors other than Dependabot also use the project Cachix cache with the
+`CACHIX_CACHE_NAME` and `CACHIX_AUTH_TOKEN` secrets.
+
 Helmfile orders these releases:
 
 1. Cilium (dev and hosted CI), then cert-manager when `certManager.install` is true.
@@ -117,16 +122,17 @@ Existing task names remain:
 - `proj:devStatus` / `proj:prodStatus`, and corresponding `Logs`: inspect releases.
 - `proj:devDbMigrate` / `proj:prodDbMigrate`: sync initialization and prerequisites.
 - `proj:check`: formatting, vet and race tests; `proj:generate`: generated API DTOs.
-- `proj:vulncheck`: known vulnerabilities in dependencies; `proj:ci` depends on it.
+- `proj:vulncheck`: scan dependencies and fail on findings.
 - `proj:devTest`: unit, database, browser, WACZ, replay and S3 recovery tests.
 
-`proj:vulncheck` runs every scan and reports all failures together; it needs
-network access. govulncheck checks reachable code in both Go modules, including
-the pinned Go standard library. The npm tarballs pinned in `devenv.yaml` are queried
-by name and version against the OSV API. The image scan checks the runtime
-closure of every image's contents, built as the `imageContents` output and
-rooted at `build/vulncheck/contents`. It leaves out our static binaries, which
-govulncheck covers, so it never waits for a Go build.
+`proj:ci` uses `proj:ciVulncheck`, which reports vulnerability findings as
+warnings. Scan and configuration errors fail either task. Both tasks run every
+scan and need network access. govulncheck checks reachable code in both Go
+modules, including the pinned Go standard library. The npm tarballs pinned in
+`devenv.yaml` are queried by name and version against the OSV API. The image
+scan checks the runtime closure of every image's contents, built as the
+`imageContents` output and rooted at `build/vulncheck/contents`. It leaves out
+our static binaries, which govulncheck covers, so it never waits for a Go build.
 
 The scan maps each runtime derivation of a fresh evaluation to its pname,
 version and the CVEs named by its patches, from the environment or structured
@@ -134,12 +140,11 @@ attributes. Its NVD product comes from nixpkgs' CPE vendor, collected by the
 `imageIdentifiers` output; else from `deploy/security/nvd-products.yaml`; else
 from the only NVD vendor of a product with the package's name. NVD names with
 several vendors fail until they are mapped, and so do stale mappings. Rejected
-records are left out. The report has up to three sections, and each fails the
-task: CVEs whose range or exact version includes the package version; CVEs whose
-criteria give no affected versions (`*` or `-`); and CVEs with a bound that
-cannot be compared with the package version, such as a date or a distribution
-revision of the same release. Lines show the CVSS base score, the bound that
-cannot be compared and NVD's CVE tags, such as `disputed`.
+records are left out. The report covers CVEs whose range or exact version
+includes the package version, CVEs with no affected versions (`*` or `-`), and
+CVEs with a bound that cannot be compared with the package version, such as a
+date or a distribution revision of the same release. Lines show the CVSS base
+score, the bound that cannot be compared and NVD's CVE tags, such as `disputed`.
 
 NVD throttles its own feed downloads to a few KB/s, so the task fetches the
 same records, every year in one file, from the latest

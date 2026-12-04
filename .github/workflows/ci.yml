@@ -2,6 +2,8 @@ name: ci
 on:
   push:
   pull_request:
+permissions:
+  contents: read
 defaults:
   run:
     shell: bash
@@ -17,24 +19,33 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-      - name: Install Nix
-        uses: cachix/install-nix-action@8aa03977d8d733052d78f4e008a241fd1dbf36b3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          enable_kvm: false
           extra_nix_config: |
-            experimental-features = nix-command flakes
             extra-substituters = https://devenv.cachix.org
             extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
       - name: Configure Cachix
-        uses: cachix/cachix-action@5f2d7c5294214f71b873db4b969586b980625e71
+        if: >-
+          github.event_name == 'push' && github.repository == 'seriouscoder43/webshot' && github.actor != 'dependabot[bot]'
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: ${{ secrets.CACHIX_CACHE_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
           useDaemon: false
+      - name: Install devenv
+        id: devenv
+        run: |
+          nixpkgs_rev=$(jq -er '.nodes.nixpkgs.locked.rev | select(test("^[0-9a-f]{40}$"))' devenv.lock)
+          nix profile add "github:NixOS/nixpkgs/$nixpkgs_rev#devenv"
       - name: Build and test in one devenv session
         run: |
           mkdir -p ci-artifacts
-          devenv tasks run proj:ci 2>&1 | tee ci-artifacts/test.log
+          devenv tasks run --show-output proj:ci 2>&1 | tee ci-artifacts/test.log
       - name: Export tested native production images
         run: |
           mkdir -p ci-images
@@ -42,20 +53,27 @@ jobs:
             cp -L "build/images/bundle/$image.tar.gz" "ci-images/$image.tar.gz"
           done
       - name: Upload native production images
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: images-${{ github.sha }}-${{ matrix.arch }}
           path: ci-images
           retention-days: 7
+          if-no-files-found: error
+          overwrite: true
       - name: Collect failure diagnostics
-        if: failure()
+        if: failure() && steps.devenv.outcome == 'success'
+        continue-on-error: true
         run: |
           mkdir -p ci-artifacts
-          kubectl --context kind-webshot-registry get pods -A > ci-artifacts/pods.txt 2>&1 || true
+          {
+            kube_context=$(yq -er '.kubeContext | select(tag == "!!str" and . != "")' deploy/values/ci.yaml)
+            kubectl --context "$kube_context" --request-timeout=15s get pods -A
+          } > ci-artifacts/pods.txt 2>&1
       - name: Upload failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: failure() && steps.devenv.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-tests-${{ matrix.arch }}-${{ github.run_number }}-${{ github.sha }}
           path: ci-artifacts
           retention-days: 7
+          overwrite: true

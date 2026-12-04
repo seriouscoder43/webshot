@@ -299,6 +299,13 @@
   devVM = (linuxPkgs.nixos [./deploy/cluster/vm.nix {virtualisation.host.pkgs = pkgs;}]).vm;
   policyArg = "--policy ${pkgs.skopeo}/etc/containers/default-policy.json";
   buildTask = task "${proj} build";
+  vulncheckTask = mode:
+    (task "${proj} vulncheck --mode ${mode}")
+    // {
+      after = ["proj:goDirs"];
+      wantedBy = [];
+      showOutput = true;
+    };
   publishTasks = mode:
     lib.mapAttrs' (name: image:
       lib.nameValuePair "proj:${mode}Publish-${name}" ((task "${proj} publish --image ${name} ${policyArg}")
@@ -409,7 +416,6 @@ in {
       XDG_CONFIG_HOME = "${config.devenv.root}/build/config";
     };
   enterShell = ''
-    mkdir -p "$GOPATH" "$GOBIN" "$GOMODCACHE" "$GOCACHE" "$GOTMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
     # Nix clears TMPDIR on shell entry; set it after that cleanup.
     export TMPDIR="$GOTMPDIR"
     export PATH="$GOBIN:$PATH"
@@ -423,6 +429,14 @@ in {
     // stackTasks "dev"
     // stackTasks "ci"
     // {
+      "proj:goDirs" =
+        (task ''
+          mkdir -p "$GOPATH" "$GOBIN" "$GOMODCACHE" "$GOCACHE" "$GOTMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
+        '')
+        // {
+          before = ["devenv:enterShell" "proj:ciBuild" "proj:ciDocker" "proj:vet"];
+          wantedBy = [];
+        };
       "proj:ciDocker" = (task "${proj} ci-docker") // {wantedBy = [];};
       "proj:devVMBuild" = (task "${proj} vm-build") // {wantedBy = [];};
       "proj:devVM" =
@@ -461,19 +475,15 @@ in {
         };
       "proj:check" = task "${proj} check";
       "proj:vet" = (task "go vet ./...") // {wantedBy = [];};
-      "proj:vulncheck" =
-        (task "${proj} vulncheck")
-        // {
-          wantedBy = [];
-          showOutput = true;
-        };
+      "proj:vulncheck" = vulncheckTask "dev";
+      "proj:ciVulncheck" = vulncheckTask "ci";
       "proj:generate" = task "go generate ./internal/api";
       "proj:devTest" = (task "${proj} test") // {wantedBy = [];};
       "proj:devTestFailFast" = (task "${proj} test --fail-fast") // {wantedBy = [];};
       "proj:ci" =
         (task "${proj} test --mode ci")
         // {
-          after = ["proj:ciUp" "proj:vet" "proj:vulncheck"];
+          after = ["proj:ciUp" "proj:vet" "proj:ciVulncheck"];
           wantedBy = [];
         };
     };
