@@ -69,8 +69,8 @@ exceptions:
     expires: 2027-02-26
   - package: gnutls
     version: '3.8.13'
-    cves: [CVE-2025-32989, CVE-2025-32990, CVE-2026-1584, CVE-2026-3832, CVE-2026-3833, CVE-2026-33845]
-    reason: The upstream advisories identify fixes in GnuTLS 3.8.10, 3.8.12, and 3.8.13, all included in this release.
+    cves: [CVE-2025-32989, CVE-2025-32990, CVE-2026-3832, CVE-2026-3833, CVE-2026-33845]
+    reason: The upstream advisories identify fixes in GnuTLS 3.8.10 and 3.8.13, all included in this release.
     evidence:
       - https://gnutls.org/security-new.html
     expires: 2027-02-26
