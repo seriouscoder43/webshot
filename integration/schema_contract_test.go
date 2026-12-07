@@ -13,7 +13,7 @@ func TestSchemaContractRefusesIncompatibleDatabase(t *testing.T) {
 
 	if _, err := db.Shared.Exec(
 		t.Context(),
-		"UPDATE webshot_schema_contract SET version=2",
+		"UPDATE webshot_schema_contract SET version=1",
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestSchemaContractRefusesIncompatibleDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.CheckSchema(t.Context(), db.Shared); err == nil {
+	if err := store.CheckSchema(t.Context(), db.Shared, store.SharedSchemaVersion); err == nil {
 		t.Fatal("daemon accepted unmigrated schema")
 	}
 }

@@ -25,9 +25,12 @@ startup deadline, preventing startup network changes from aborting resource load
 Kubernetes owns cgroups and process-tree
 termination. There is no daemon-level cgroup management, bwrap or systemd.
 
-Each attempt persists its capability, absolute deadline, creation intent, pod UID, result and
-resource reservation. PostgreSQL serializes claims across webshotd replicas.
-A session advisory lock serializes execution/recovery of each attempt. Gateway
+Each attempt persists its capability, creation intent, pod UID, deadline and
+result. PostgreSQL coordinates staging across webshotd replicas. A staged job
+stays pending while its pod waits for placement. Once the kubelet acknowledges
+the pod, webshotd records its deadline from the pod start time and supplies the
+required Secret. Scheduling and result collection take advisory locks on the
+attempt while the browser runs independently. Gateway
 generation binding prevents a restarted gateway from adopting an old capability.
 Byte accounting is persisted before forwarding data and survives reconnects.
 
@@ -37,23 +40,23 @@ untrusted: public messages use approved reasons, HTTP status codes and known
 Chromium network errors, excluding arbitrary URLs, paths and page content. Raw
 diagnostics stay in logs. The gateway persists a traffic-limit result while
 revoking access; Kubernetes reports RAM exhaustion through `OOMKilled`. Reporting
-a failure never substitutes for the termination evidence needed to release capacity.
+a failure never substitutes for the termination evidence needed to retire a worker.
 
 A deadline, cancellation or result revokes access. Kubernetes kills the pod;
 no health check is treated as compromise detection. A pod finalizer retains
 termination evidence until the controller observes stopped containers with a
 runtime container identity and completion timestamp. Synthetic unknown-runtime
-states never count as confirmation. A missing
-pod on an unreachable node does not release its reservation. An ambiguous pod
-creation timeout also retains capacity until resolved. Operators must
+states never count as confirmation. A missing pod on an unreachable node or an
+ambiguous pod creation keeps the attempt visible until cleanup. Operators must
 confirm termination or fence the node before manually resolving that reservation.
 Kernel, kubelet, container runtime and network enforcement are trusted.
 
-Defaults allow two concurrent captures, each with one CPU, one GiB RAM, 30 seconds
-of crawl time and 45 seconds of total job overhead. The queue is bounded at 200
-pending jobs. Six captures per minute is a sizing estimate, not a configured
-rate. Namespace quotas also bound aggregate capture resources. Successful and
-failed attempts are never reused for subsequent jobs.
+Each capture defaults to one CPU, one GiB RAM, 30 seconds of crawl time and 45
+seconds of overhead. Kubernetes schedules pods as CPU, memory and scratch space
+become available on verified nodes. The queue holds up to 200 pending jobs,
+including those with unscheduled pods. The capture deadline bounds worker
+execution and result submission. Archive publication takes a separate bounded
+turn in webshotd after it accepts a result.
 
 Development and production use the same capture isolation. Production uses
 external PostgreSQL and S3, with an operator-owned gateway for TLS and public rate
@@ -63,10 +66,10 @@ are introduced.
 
 The private metrics listener exports `capture_queue_pending`,
 `capture_reservations` and `capture_termination_unconfirmed` directly from durable
-state. An unresolved termination remains visible and continues consuming capacity.
+state. An unresolved termination remains visible until worker cleanup.
 
 Helmfile orders foundation, initialization and daemon releases. Shared Helm
-values are the source of capture settings, namespace budgets and probe limits.
+values are the source of per-pod capture and probe limits.
 The continuous verifier has its own trusted coordinator account; worker probes
 have no credentials and a separate one-Pod namespace budget. A read-only Job gates
 deployment on verification. A security/image generation binds both node eligibility
@@ -78,7 +81,8 @@ trusted DaemonSet installs the shared amd64/arm64 seccomp profile atomically und
 its content hash, with root access restricted to the Webshot seccomp directory and
 no Kubernetes token. Installation readiness never grants eligibility. The verifier
 checks each node before admission, revokes eligibility on reboot or readiness loss,
-and renews checks every ten minutes. Unconfirmed probes retain their finalizer and
+and renews checks every ten minutes. The scheduler fits each probe on its target
+node as running captures finish. Unconfirmed probes retain their finalizer and
 quota reservation across verifier restarts.
 
 cert-manager manages internal TLS. The controller resolves Service DNS and places

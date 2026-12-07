@@ -94,7 +94,8 @@ cannot authorize captures with old verification labels. On startup the verifier
 removes eligibility before probing, then grants it only after all designated nodes
 pass. Newly added nodes are prepared and verified automatically. Checks expire
 after ten minutes and repeat after a reboot, readiness loss or installer failure.
-Probes use a separate namespace and one-Pod quota, preserving capture capacity.
+Probes use a separate namespace and one-Pod quota. When the verifier removes
+capture eligibility, the scheduler waits for a slot on the designated node.
 They test seccomp restrictions, compatibility ABI rejection, PID bounds, network
 denials and forced termination of a SIGTERM-ignoring process tree.
 
@@ -105,8 +106,10 @@ must be deliberately recreated; preserve any needed data first. No task deletes
 an existing cluster to make this migration pass.
 
 Configuration lives in `deploy/values/common.yaml`, `dev.yaml` and `prod.yaml`.
-Capture limits and policy are defined once and used for daemon settings, quotas
-and probes. Helm renders the daemon YAML ConfigMap from `daemon` and `capture` values.
+Capture limits and policy are defined once and used for daemon settings and
+per-pod requests and limits. When dev is busy, capture pods wait for the guest's
+available capacity. Helm renders the daemon YAML ConfigMap from `daemon` and
+`capture` values.
 Database credentials use mounted Secret files. S3 credentials use a rotating
 file supplied by a helper or a mounted Secret. cert-manager owns
 internal certificate creation and renewal. See [self-hosting](selfhost.md) for

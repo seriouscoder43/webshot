@@ -1,7 +1,6 @@
 package kube
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,9 +11,14 @@ import (
 func TestManifestResources(t *testing.T) {
 	pod := Manifest(
 		capture.Config{ScratchMiB: 64},
-		store.Attempt{Deadline: time.Now().Add(time.Minute)},
+		store.Attempt{},
+		time.Minute,
 	)
-	container := pod["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	spec := pod["spec"].(map[string]any)
+	if spec["activeDeadlineSeconds"] != int64(60) {
+		t.Fatalf("pod lifetime = %v, want 60 seconds from kubelet start", spec["activeDeadlineSeconds"])
+	}
+	container := spec["containers"].([]any)[0].(map[string]any)
 	resources := container["resources"].(map[string]any)
 
 	for _, name := range []string{"requests", "limits"} {
@@ -26,7 +30,7 @@ func TestManifestResources(t *testing.T) {
 }
 
 func TestManifestSupportedNodes(t *testing.T) {
-	pod := Manifest(capture.Config{Generation: "generation"}, store.Attempt{})
+	pod := Manifest(capture.Config{Generation: "generation"}, store.Attempt{}, time.Minute)
 	spec := pod["spec"].(map[string]any)
 	selector := spec["nodeSelector"].(map[string]string)
 	if selector["kubernetes.io/os"] != "linux" || selector["webshot.io/capture-node"] != "true" || selector["webshot.io/capture-isolation"] != "generation" {
@@ -45,12 +49,11 @@ func TestManifestSupportedNodes(t *testing.T) {
 }
 
 func TestPreparationFailureIsDefinitive(t *testing.T) {
-	// No API client: missing trust must fail before any Pod creation can be attempted.
+	// An invalid protocol address fails before the controller contacts Kubernetes.
 	client := Client{Config: capture.Config{
-		ProtocolURL: "https://127.0.0.1:8443",
-		ProtocolCA:  filepath.Join(t.TempDir(), "missing-ca"),
+		ProtocolURL: "://",
 	}}
-	_, err := client.Create(t.Context(), store.Attempt{})
+	_, err := client.Create(t.Context(), store.Attempt{}, time.Minute)
 	if err == nil || !CreationRejected(err) {
 		t.Fatalf(
 			"preparation failure retained ambiguous creation: %v",

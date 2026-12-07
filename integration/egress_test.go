@@ -74,9 +74,12 @@ func gatewayAttempt(t *testing.T, db *store.Store) store.Attempt {
 		t.Fatal(err)
 	}
 
-	claimed, err := db.Claim(t.Context(), 10, time.Minute)
-	if err != nil || claimed == nil {
-		t.Fatalf("claim: %v", err)
+	staged, err := db.Stage(t.Context())
+	if err != nil || staged != j.ID {
+		t.Fatalf("stage: %v %v", staged, err)
+	}
+	if err := startTestAttempt(t.Context(), db, j.ID, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
 	}
 
 	a, err := db.Attempt(t.Context(), j.ID)

@@ -97,7 +97,8 @@ func TestAsyncJobTracing(t *testing.T) {
 						ReplayURL: "https://example.com/private-page",
 					}, nil
 				})
-				svc := service.New(t.Context(), c, db, objects, crawl, tracer)
+				worker := testCrawler{crawl, db, c.Crawler.RunTimeout + c.Crawler.Overhead}
+				svc := service.New(t.Context(), c, db, objects, worker, tracer)
 				defer svc.Stop()
 
 				public, _ := svc.Handlers()

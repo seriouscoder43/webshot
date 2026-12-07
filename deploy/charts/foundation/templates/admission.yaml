@@ -18,7 +18,13 @@ spec:
         (request.operation == 'UPDATE' && object.spec == oldObject.spec) ||
         (request.namespace == 'webshot-probe' &&
          request.userInfo.username == 'system:serviceaccount:webshot:isolation-verifier' &&
-         has(object.spec.nodeName) && object.spec.nodeName != '') ||
+         (!has(object.spec.nodeName) || object.spec.nodeName == '') &&
+         has(object.spec.affinity) && has(object.spec.affinity.nodeAffinity) &&
+         has(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution) &&
+         object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.size() == 1 &&
+         object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.all(t,
+           has(t.matchFields) && t.matchFields.size() == 1 && t.matchFields.all(f,
+             f.key == 'metadata.name' && f.operator == 'In' && has(f.values) && f.values.size() == 1))) ||
         (request.namespace == 'webshot-capture' && has(object.spec.nodeSelector) &&
          'webshot.io/capture-isolation' in object.spec.nodeSelector &&
          object.spec.nodeSelector['webshot.io/capture-isolation'] == '{{ include "webshot.generation" . }}' &&

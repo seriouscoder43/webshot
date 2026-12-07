@@ -32,8 +32,7 @@ type Runner struct {
 	submitting    map[uuid.UUID]bool
 }
 
-// Capture uses the attempt ID carried by ctx. It resumes an existing Pod or
-// processes a stored worker result so recovery can reuse the original attempt.
+// Capture processes the saved outcome of a worker ready for collection.
 func (r *Runner) Capture(
 	ctx context.Context,
 	l link.Link,
@@ -48,159 +47,76 @@ func (r *Runner) Capture(
 		return archive.Result{}, err
 	}
 
-	if len(a.Result) == 0 && (a.Revoked || !time.Now().Before(a.Deadline)) {
+	if len(a.Result) == 0 {
 		if !time.Now().Before(a.Deadline) {
 			return archive.Result{}, context.DeadlineExceeded
 		}
-
-		return archive.Result{}, &capture.Failure{Code: "canceled"}
-	}
-
-	var p kube.Pod
-
-	if len(a.Result) == 0 {
-		p, err = r.Kube.Get(ctx, a)
-		if errors.Is(err, kube.ErrNotFound) && a.PodUID == "" {
-			if a.CreationRequested {
-				return archive.Result{}, fmt.Errorf("capture creation is unconfirmed")
-			}
-
-			// A timed-out POST may still create a pod. Persist intent before sending it.
-			if _, err = r.DB.Shared.Exec(
-				ctx,
-				sql.Query("set_capture_creation_intent"),
-				id,
-				true,
-			); err != nil {
-				return archive.Result{}, err
-			}
-
-			p, err = r.Kube.Create(ctx, a)
-			// Clearing the intent is safe only when the create is known to have
-			// failed before Kubernetes could start this worker.
-			if kube.CreationRejected(err) {
-				if _, resetErr := r.DB.Shared.Exec(
-					ctx,
-					sql.Query("set_capture_creation_intent"),
-					id,
-					false,
-				); resetErr != nil {
-					return archive.Result{}, errors.Join(err, resetErr)
-				}
-			}
-		}
-
-		if err != nil {
-			return archive.Result{}, err
-		}
-
-		if a.PodUID != "" && p.Metadata.UID != a.PodUID {
-			return archive.Result{}, fmt.Errorf("capture pod identity mismatch")
-		}
-
-		if a.PodUID == "" {
-			// Names are derived from the attempt. The UID pins the specific Pod
-			// for later termination checks and deletion.
-			_, err = r.DB.Shared.Exec(
-				ctx,
-				sql.Query("set_capture_pod_uid"),
-				id,
-				p.Metadata.UID,
-			)
-			if err != nil {
-				return archive.Result{}, err
-			}
-		}
-	}
-
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		a, err = r.DB.Attempt(ctx, id)
-		if err != nil {
-			return archive.Result{}, err
-		}
-
-		if len(a.Result) > 0 {
-			// A stored result takes precedence over revocation and Pod exit since
-			// submitting the result itself revokes the capability.
-			var result capture.Result
-
-			if err = json.Unmarshal(
-				a.Result,
-				&result,
-				json.RejectUnknownMembers(true),
-			); err != nil {
-				return archive.Result{}, err
-			}
-
-			if err = capture.Validate(result, r.Config); err != nil {
-				return archive.Result{}, err
-			}
-
-			if result.Error != "" {
-				if result.ErrorCode == "size_limit" {
-					return archive.Result{}, capture.ErrSizeLimit
-				}
-
-				return archive.Result{}, &capture.Failure{
-					Code:   result.ErrorCode,
-					Detail: result.Error,
-					Cause:  errors.New(result.Error),
-				}
-			}
-
-			if result.Exchange.SeedURL != l.URL(true) && (r.Config.HTTPSOnly || result.Exchange.SeedURL != l.URL(false)) {
-				return archive.Result{}, fmt.Errorf("capture seed identity mismatch")
-			}
-
-			if err = r.DB.Revoke(ctx, id); err != nil {
-				return archive.Result{}, err
-			}
-
-			// The archive and its identity are generated in the trusted process.
-			out, err := archive.Build(
-				result.Exchange,
-				"seed_url="+result.Exchange.SeedURL+"\nfinal_url="+result.Exchange.Main.URL+"\n",
-				"",
-			)
-			if err != nil {
-				return out, err
-			}
-
-			if int64(len(out.WACZ)) > r.Config.Crawler.SizeLimitBytes {
-				return archive.Result{}, capture.ErrSizeLimit
-			}
-
-			// The gateway charges against the configured upper bound during the
-			// crawl. The final ratio uses the actual compressed archive size.
-			if a.Downloaded > int64(len(out.WACZ))*r.Config.Crawler.NetworkRatio {
-				return archive.Result{}, &capture.Failure{Code: "network_limit"}
-			}
-
-			return out, nil
-		}
-
 		if a.Revoked {
 			return archive.Result{}, &capture.Failure{Code: "canceled"}
 		}
 
-		p, err = r.Kube.Get(ctx, a)
+		p, err := r.Kube.Get(ctx, a)
 		if err != nil {
 			return archive.Result{}, err
 		}
+		if p.Metadata.UID == "" || p.Metadata.UID != a.PodUID {
+			return archive.Result{}, fmt.Errorf("capture pod identity mismatch")
+		}
 
-		if p.Terminated() || p.Status.Reason == "Evicted" || p.Status.Reason == "DeadlineExceeded" {
+		// A result may have landed between the first read and observing pod exit.
+		a, err = r.DB.Attempt(ctx, id)
+		if err != nil {
+			return archive.Result{}, err
+		}
+		if len(a.Result) == 0 {
 			return archive.Result{}, p.CaptureFailure()
 		}
+	}
 
-		select {
-		case <-ctx.Done():
-			return archive.Result{}, ctx.Err()
-		case <-ticker.C:
+	// Submitting the result revokes the capability and validates its deadline.
+	var result capture.Result
+	if err = json.Unmarshal(a.Result, &result, json.RejectUnknownMembers(true)); err != nil {
+		return archive.Result{}, err
+	}
+	if err = capture.Validate(result, r.Config); err != nil {
+		return archive.Result{}, err
+	}
+	if result.Error != "" {
+		if result.ErrorCode == "size_limit" {
+			return archive.Result{}, capture.ErrSizeLimit
+		}
+		return archive.Result{}, &capture.Failure{
+			Code:   result.ErrorCode,
+			Detail: result.Error,
+			Cause:  errors.New(result.Error),
 		}
 	}
+
+	if result.Exchange.SeedURL != l.URL(true) && (r.Config.HTTPSOnly || result.Exchange.SeedURL != l.URL(false)) {
+		return archive.Result{}, fmt.Errorf("capture seed identity mismatch")
+	}
+	if err = r.DB.Revoke(ctx, id); err != nil {
+		return archive.Result{}, err
+	}
+
+	// The archive and its identity are generated in the trusted process.
+	out, err := archive.Build(
+		result.Exchange,
+		"seed_url="+result.Exchange.SeedURL+"\nfinal_url="+result.Exchange.Main.URL+"\n",
+		"",
+	)
+	if err != nil {
+		return out, err
+	}
+	if int64(len(out.WACZ)) > r.Config.Crawler.SizeLimitBytes {
+		return archive.Result{}, capture.ErrSizeLimit
+	}
+	// The gateway charges against the configured upper bound during the
+	// crawl. The final ratio uses the actual compressed archive size.
+	if a.Downloaded > int64(len(out.WACZ))*r.Config.Crawler.NetworkRatio {
+		return archive.Result{}, &capture.Failure{Code: "network_limit"}
+	}
+	return out, nil
 }
 
 // Cleanup retires a revoked attempt's Pod and Secret. A true result with nil
@@ -211,12 +127,15 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// Only activated attempts may receive the Secret required to start a
+	// container. Revocation prevents a queued attempt from activating later.
+	neverStarted := a.Revoked && a.Deadline.IsZero()
 
 	p, err := r.Kube.Get(ctx, a)
 	if errors.Is(err, kube.ErrNotFound) {
 		// A Pod may be gone from the API while its node still runs it. An
 		// earlier POST can also still be in flight when this GET returns 404.
-		if (a.PodUID != "" || a.CreationRequested) && !a.Terminated {
+		if (a.PodUID != "" || a.CreationRequested) && !a.Terminated && !(neverStarted && a.PodUID != "") {
 			return false, nil
 		}
 
@@ -227,24 +146,15 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 		return false, err
 	}
 
-	if a.PodUID == "" {
-		a.PodUID = p.Metadata.UID
-
-		if _, err = r.DB.Shared.Exec(
-			ctx,
-			sql.Query("set_capture_pod_uid"),
-			id,
-			a.PodUID,
-		); err != nil {
-			return false, err
-		}
-	}
-
-	if p.Metadata.UID != a.PodUID {
+	if a.PodUID != "" && p.Metadata.UID != a.PodUID {
 		return false, fmt.Errorf("capture pod identity mismatch")
 	}
+	if err := r.recordPod(ctx, a, p); err != nil {
+		return false, err
+	}
+	a.PodUID = p.Metadata.UID
 
-	if p.Terminated() {
+	if neverStarted || p.Terminated() {
 		// Persist the evidence before removing the finalizer so a retry can
 		// release capacity even after the Pod disappears.
 		if _, err = r.DB.Shared.Exec(
@@ -280,7 +190,7 @@ func (r *Runner) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/assignment", r.assignment)
 	mux.HandleFunc("POST /v1/policy", r.policy)
 	mux.HandleFunc("PUT /v1/result", r.result)
-	slots := make(chan struct{}, r.Config.Crawler.Concurrency*4)
+	slots := make(chan struct{}, 8)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		select {

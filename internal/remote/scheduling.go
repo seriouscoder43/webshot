@@ -1,0 +1,195 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+	"uuid"
+
+	"github.com/seriouscoder43/webshot/internal/capture"
+	"github.com/seriouscoder43/webshot/internal/kube"
+	"github.com/seriouscoder43/webshot/internal/link"
+	"github.com/seriouscoder43/webshot/internal/store"
+	sql "github.com/seriouscoder43/webshot/sql"
+)
+
+// Reconcile advances scheduling and returns attempts ready for result handling
+// or cleanup. Waiting and running pods hold no PostgreSQL session lock.
+func (r *Runner) Reconcile(ctx context.Context, reservations []store.Reservation) ([]uuid.UUID, error) {
+	var ready []uuid.UUID
+	var live []store.Reservation
+	now := time.Now()
+	for _, a := range reservations {
+		if a.Status == "failed" || a.Status == "succeeded" || a.HasResult ||
+			(a.Deadline != nil && !now.Before(*a.Deadline)) {
+			ready = append(ready, a.ID)
+		} else {
+			live = append(live, a)
+		}
+	}
+	if len(live) == 0 {
+		return ready, nil
+	}
+
+	pods, err := r.Kube.Pods(ctx)
+	if err != nil {
+		return ready, err
+	}
+
+	var failures []error
+	for _, a := range live {
+		if ctx.Err() != nil {
+			return ready, errors.Join(append(failures, ctx.Err())...)
+		}
+		p, found := pods[kube.Name(store.Attempt{ID: a.ID})]
+		if a.Status == "running" {
+			if !found || p.Metadata.UID != a.PodUID || podStopped(p) {
+				ready = append(ready, a.ID)
+				continue
+			}
+			if p.Status.Phase != "Pending" {
+				continue
+			}
+		} else if found && a.PodUID == p.Metadata.UID && a.PodUID != "" &&
+			!podStarted(p) && !podStopped(p) {
+			continue
+		}
+
+		if err := r.advance(ctx, a.ID); err != nil {
+			failures = append(failures, fmt.Errorf("schedule capture %s: %w", a.ID, err))
+		}
+	}
+
+	return ready, errors.Join(failures...)
+}
+
+func podStarted(p kube.Pod) bool {
+	return p.Spec.NodeName != "" && p.Status.StartTime != nil
+}
+
+func podStopped(p kube.Pod) bool {
+	return p.Metadata.DeletionTimestamp != nil || p.Status.Phase == "Failed" || p.Status.Phase == "Succeeded"
+}
+
+// advance owns only one bounded reconciliation step. A replica can resume it
+// using the recorded UID, creation intent and deadline after an interruption.
+func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
+	lock, err := r.DB.LockAttempt(ctx, id)
+	if err != nil || lock == nil {
+		return err
+	}
+	defer store.UnlockAttempt(lock, id)
+
+	a, err := r.DB.Attempt(ctx, id)
+	if err != nil || !a.Reserved || a.Revoked {
+		return err
+	}
+	if !a.Deadline.IsZero() && !time.Now().Before(a.Deadline) {
+		return nil
+	}
+
+	p, err := r.Kube.Get(ctx, a)
+	if errors.Is(err, kube.ErrNotFound) {
+		if !a.Deadline.IsZero() {
+			return nil // Result handling will revoke this worker on the next pass.
+		}
+		if a.PodUID != "" || a.CreationRequested {
+			return r.failBeforeStart(ctx, a.ID, fmt.Errorf("capture pod creation or existence is unconfirmed"))
+		}
+		return r.createPod(ctx, a)
+	}
+	if err != nil {
+		return err
+	}
+	if p.Metadata.UID == "" || (a.PodUID != "" && a.PodUID != p.Metadata.UID) {
+		return r.failBeforeStart(ctx, a.ID, fmt.Errorf("capture pod identity mismatch"))
+	}
+	if err = r.recordPod(ctx, a, p); err != nil {
+		return err
+	}
+	a.PodUID = p.Metadata.UID
+	if podStopped(p) {
+		if a.Deadline.IsZero() {
+			return r.failBeforeStart(ctx, a.ID, p.CaptureFailure())
+		}
+		return nil
+	}
+	if !podStarted(p) {
+		return nil
+	}
+
+	if a.Deadline.IsZero() {
+		if err = r.checkPolicy(ctx, a); err != nil {
+			return err
+		}
+		deadline := p.Status.StartTime.Add(r.Config.Crawler.RunTimeout + r.Config.Crawler.Overhead)
+		if !time.Now().Before(deadline) {
+			return r.failBeforeStart(ctx, a.ID, context.DeadlineExceeded)
+		}
+		// Persist activation before the required Secret can exist. A canceled
+		// unactivated attempt can never have started a container.
+		started, err := r.DB.StartAttempt(ctx, a, deadline)
+		if err != nil || !started {
+			return err
+		}
+	}
+	return r.Kube.Grant(ctx, a)
+}
+
+func (r *Runner) createPod(ctx context.Context, a store.Attempt) error {
+	if err := r.checkPolicy(ctx, a); err != nil {
+		return err
+	}
+
+	// An API timeout may conceal a successful create. Only a definitive
+	// rejection makes it safe to clear the intent and release the attempt.
+	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.ID, true)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	p, err := r.Kube.Create(ctx, a, r.Config.Crawler.RunTimeout+r.Config.Crawler.Overhead)
+	if err != nil {
+		if kube.CreationRejected(err) {
+			if _, resetErr := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.ID, false); resetErr != nil {
+				return errors.Join(err, resetErr)
+			}
+		}
+		return r.failBeforeStart(ctx, a.ID, err)
+	}
+	return r.recordPod(ctx, a, p)
+}
+
+func (r *Runner) recordPod(ctx context.Context, a store.Attempt, p kube.Pod) error {
+	if a.PodUID == p.Metadata.UID && a.PodUID != "" {
+		return nil
+	}
+	if p.Metadata.UID == "" {
+		return fmt.Errorf("capture pod has no UID")
+	}
+	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_pod_uid"), a.ID, p.Metadata.UID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return fmt.Errorf("capture pod identity mismatch")
+	}
+	return err
+}
+
+func (r *Runner) checkPolicy(ctx context.Context, a store.Attempt) error {
+	l, err := link.Parse(a.Link)
+	if err != nil {
+		return r.failBeforeStart(ctx, a.ID, err)
+	}
+	reason, err := r.DB.Policy(ctx, l.Prefix(), r.Config.AllowlistOnly)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return r.failBeforeStart(ctx, a.ID, capture.PolicyFailure(reason))
+	}
+	return nil
+}
+
+func (r *Runner) failBeforeStart(ctx context.Context, id uuid.UUID, cause error) error {
+	_, message := capture.PublicFailure(cause)
+	return errors.Join(cause, r.DB.Finish(ctx, id, nil, "crawler_failed", message))
+}

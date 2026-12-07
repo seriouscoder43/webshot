@@ -5,11 +5,13 @@ package integration
 import (
 	"context"
 	"encoding/json/v2"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +23,134 @@ import (
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/remote"
 )
+
+func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
+	db, c := database(t)
+	job, _, err := db.CreateJob(t.Context(), "example.com", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := db.Stage(t.Context()); err != nil || id != job.ID {
+		t.Fatalf("stage: %v %v", id, err)
+	}
+
+	var mu sync.Mutex
+	var pod kube.Pod
+	var secretToken string
+	var secretWrites int
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case req.Method == "GET" && filepath.Base(req.URL.Path) == "pods":
+			var pods []kube.Pod
+			if pod.Metadata.UID != "" {
+				pods = append(pods, pod)
+			}
+			_ = json.MarshalWrite(w, map[string][]kube.Pod{"items": pods})
+		case req.Method == "POST" && filepath.Base(req.URL.Path) == "pods":
+			if err := json.UnmarshalRead(req.Body, &pod); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			pod.Metadata.UID = "scheduled-worker"
+			pod.Status.Phase = "Pending"
+			_ = json.MarshalWrite(w, pod)
+		case req.Method == "GET" && filepath.Base(filepath.Dir(req.URL.Path)) == "pods" && pod.Metadata.UID != "":
+			_ = json.MarshalWrite(w, pod)
+		case req.Method == "POST" && filepath.Base(req.URL.Path) == "secrets":
+			var secret struct {
+				StringData map[string]string `json:"stringData"`
+			}
+			if err := json.UnmarshalRead(req.Body, &secret); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			secretToken = secret.StringData["token"]
+			secretWrites++
+			w.WriteHeader(http.StatusCreated)
+		case req.Method == "GET" && filepath.Base(filepath.Dir(req.URL.Path)) == "secrets" && secretToken != "":
+			_ = json.MarshalWrite(w, map[string]map[string][]byte{"data": {"token": []byte(secretToken)}})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(api.Close)
+
+	dir := t.TempDir()
+	tokenPath, caPath := filepath.Join(dir, "token"), filepath.Join(dir, "ca.crt")
+	ca, _ := gatewayCertificate(t)
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Certificate[0]}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenPath, []byte("controller-test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &remote.Runner{
+		Config: c,
+		DB:     db,
+		Kube: &kube.Client{
+			HTTP: api.Client(),
+			Config: capture.Config{
+				API:         api.URL,
+				Namespace:   "captures",
+				TokenFile:   tokenPath,
+				ProtocolURL: "https://127.0.0.1:8443",
+				ProtocolCA:  caPath,
+				EgressCA:    caPath,
+			},
+		},
+	}
+	step := func() {
+		t.Helper()
+		active, err := db.Active(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready, err := runner.Reconcile(t.Context(), active); err != nil || len(ready) != 0 {
+			t.Fatalf("reconcile: %v %v", ready, err)
+		}
+	}
+	step() // Create a pod on a full node.
+	step() // It is still unscheduled.
+
+	before, err := db.Attempt(t.Context(), job.ID)
+	if err != nil || before.PodUID != "scheduled-worker" || !before.Deadline.IsZero() {
+		t.Fatalf("unscheduled pod: %v %v", before.PodUID, err)
+	}
+	if acquired := db.Shared.Stat().AcquiredConns(); acquired != 0 {
+		t.Fatalf("unscheduled pod held %d database connections", acquired)
+	}
+
+	mu.Lock()
+	writesWhileWaiting := secretWrites
+	startedAt := time.Now().UTC().Truncate(time.Second)
+	pod.Spec.NodeName = "capture-worker"
+	pod.Status.StartTime = &startedAt
+	mu.Unlock()
+	if writesWhileWaiting != 0 {
+		t.Fatal("unscheduled pod received its capability")
+	}
+	step() // The kubelet acknowledges the pod and the controller grants its Secret.
+	step() // A retry must reuse the deadline and Secret.
+
+	after, err := db.Attempt(t.Context(), job.ID)
+	want := startedAt.Add(c.Crawler.RunTimeout + c.Crawler.Overhead)
+	if err != nil || !after.Deadline.Equal(want) {
+		t.Fatalf("deadline = %s, want %s: %v", after.Deadline, want, err)
+	}
+	mu.Lock()
+	granted := secretWrites == 1 && secretToken == after.Token
+	mu.Unlock()
+	if !granted {
+		t.Fatal("expected one grant of the scheduled attempt's capability")
+	}
+	if job, err := db.Job(t.Context(), job.ID); err != nil || job.Status != "running" {
+		t.Fatalf("scheduled job: %v %v", job, err)
+	}
+}
 
 func TestPersistedCaptureResultRecovery(t *testing.T) {
 	db, c := database(t)
@@ -133,6 +263,8 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 				)
 			case 2:
 				_, _ = w.Write([]byte(`{"metadata":{"uid":"original"},"status":{"phase":"Running"}}`))
+			case 9:
+				_, _ = w.Write([]byte(`{"metadata":{"uid":"original"},"status":{"phase":"Pending"}}`))
 			case 4:
 				_, _ = w.Write([]byte(`{"metadata":{"uid":"original"},"status":{"phase":"Failed","containerStatuses":[{"state":{"terminated":{"exitCode":137,"containerID":"containerd://original","finishedAt":"2026-01-01T00:00:00Z","reason":"ContainerStatusUnknown"}}}]}}`))
 			case 3:
@@ -277,5 +409,23 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 
 	if stopped, err := r.Cleanup(context.Background(), a.ID); err != nil || !stopped {
 		t.Fatalf("lost durable termination evidence: %v %v", stopped, err)
+	}
+
+	queued, _, err := db.CreateJob(t.Context(), "test-target/queued", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := db.Stage(t.Context()); err != nil || id != queued.ID {
+		t.Fatalf("stage waiting worker: %v %v", id, err)
+	}
+	if _, err := db.Shared.Exec(t.Context(), "update capture_attempt set pod_uid='original' where job_id=$1", queued.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Revoke(t.Context(), queued.ID); err != nil {
+		t.Fatal(err)
+	}
+	phase.Store(9)
+	if stopped, err := r.Cleanup(t.Context(), queued.ID); err != nil || !stopped {
+		t.Fatalf("canceled pod with no activation could not be retired: %v %v", stopped, err)
 	}
 }

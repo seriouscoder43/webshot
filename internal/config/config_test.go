@@ -95,7 +95,7 @@ crawler:
 			false,
 		},
 		{
-			"zero concurrency",
+			"removed concurrency",
 			valid + "  concurrency: 0\n",
 			false,
 		},

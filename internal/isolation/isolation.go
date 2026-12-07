@@ -112,8 +112,8 @@ func resolve(ctx context.Context, endpoint string) (string, error) {
 	return net.JoinHostPort(ips[0].String(), port), nil
 }
 
-// probe reuses the worker manifest's restrictions and runs directly on the
-// candidate node before that node is eligible to receive captures.
+// probe lets the scheduler fit the worker's resource requests on the candidate
+// node. Pods already running there can finish before the probe needs the slot.
 func (c client) probe(
 	ctx context.Context,
 	s Config,
@@ -121,9 +121,6 @@ func (c client) probe(
 	args []string,
 	deadline bool,
 ) error {
-	a := store.Attempt{
-		Deadline: time.Now().Add(60 * time.Second),
-	}
 	pod := kube.Manifest(
 		capture.Config{
 			Image:          s.Image,
@@ -131,7 +128,8 @@ func (c client) probe(
 			SeccompProfile: s.SeccompProfile,
 			ScratchMiB:     s.ScratchMiB,
 		},
-		a,
+		store.Attempt{},
+		60*time.Second,
 	)
 	meta := pod["metadata"].(map[string]any)
 	stage := "restrictions"
@@ -144,9 +142,13 @@ func (c client) probe(
 	meta["name"] = name
 	meta["labels"] = map[string]string{"program": "captured", "webshot-probe": "true"}
 	spec := pod["spec"].(map[string]any)
-	spec["nodeName"] = n.Metadata.Name
-	delete(spec, "nodeSelector")
-	delete(spec, "affinity")
+	delete(spec["nodeSelector"].(map[string]string), "webshot.io/capture-isolation")
+	affinity := spec["affinity"].(map[string]any)["nodeAffinity"].(map[string]any)
+	required := affinity["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any)
+	terms := required["nodeSelectorTerms"].([]any)
+	terms[0].(map[string]any)["matchFields"] = []any{map[string]any{
+		"key": "metadata.name", "operator": "In", "values": []string{n.Metadata.Name},
+	}}
 	// Probes run without the attempt Secret or any mounted worker data.
 	delete(spec, "volumes")
 	container := spec["containers"].([]any)[0].(map[string]any)

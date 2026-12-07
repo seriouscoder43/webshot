@@ -80,7 +80,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 		c,
 		db,
 		faulted,
-		crawl,
+		testCrawler{crawl, db, c.Crawler.RunTimeout + c.Crawler.Overhead},
 		noop.NewTracerProvider().Tracer("test"),
 	)
 	t.Cleanup(s.Stop)

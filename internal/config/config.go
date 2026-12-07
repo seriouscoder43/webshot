@@ -80,7 +80,6 @@ type Purge struct {
 // Crawler holds browser limits and timings in runtime units. NetworkRatio is
 // the number of traffic bytes allowed per byte of compressed archive.
 type Crawler struct {
-	Concurrency     int           `yaml:"concurrency"`
 	RunTimeout      time.Duration `yaml:"-"`
 	Overhead        time.Duration `yaml:"-"`
 	Settle          time.Duration `yaml:"-"`
@@ -206,7 +205,6 @@ func Defaults() Config {
 			DeleteBatchSize: 1000,
 		},
 		Crawler: Crawler{
-			Concurrency:     2,
 			RunTimeout:      30 * time.Second,
 			Overhead:        45 * time.Second,
 			Settle:          3 * time.Second,
@@ -303,7 +301,6 @@ func (c Config) Validate() error {
 		"captures.per_link_max":                int64(c.Captures.PerLinkMax),
 		"captures.links_per_page_max":          int64(c.Captures.LinksPerPageMax),
 		"purge.delete_batch_size":              int64(c.Purge.DeleteBatchSize),
-		"crawler.concurrency":                  int64(c.Crawler.Concurrency),
 		"crawler.size_limit_mib":               c.Crawler.SizeLimitBytes,
 		"crawler.network_down_bytes_ratio_max": c.Crawler.NetworkRatio,
 	} {

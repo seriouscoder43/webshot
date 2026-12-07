@@ -63,7 +63,7 @@ func Open(
 	c config.Config,
 	tracer trace.Tracer,
 ) (*Store, error) {
-	open := func(dsn, database string) (*pgxpool.Pool, error) {
+	open := func(dsn, database string, schemaVersion int) (*pgxpool.Pool, error) {
 		cfg, err := pgxpool.ParseConfig(dsn)
 		if err != nil {
 			return nil, err
@@ -98,19 +98,19 @@ func Open(
 			return nil, err
 		}
 
-		if err := CheckSchema(ctx, pool); err != nil {
+		if err := CheckSchema(ctx, pool, schemaVersion); err != nil {
 			pool.Close()
 			return nil, err
 		}
 
 		return pool, nil
 	}
-	a, err := open(c.PG.CaptureDSN, "capture_meta_db")
+	a, err := open(c.PG.CaptureDSN, "capture_meta_db", 1)
 	if err != nil {
 		return nil, fmt.Errorf("capture database: %w", err)
 	}
 
-	b, err := open(c.PG.SharedDSN, "shared_state_db")
+	b, err := open(c.PG.SharedDSN, "shared_state_db", SharedSchemaVersion)
 	if err != nil {
 		a.Close()
 
@@ -368,19 +368,6 @@ func (s *Store) CreateJob(
 	return j, true, tx.Commit(ctx)
 }
 
-func (s *Store) Running(ctx context.Context, id uuid.UUID) error {
-	var got uuid.UUID
-
-	return s.Shared.QueryRow(
-		ctx,
-		sql.Query("update_crawl_job_running"),
-		id,
-	).
-		Scan(
-			&got,
-		)
-}
-
 // Finish records a terminal result or failure on the job row. The attempt's
 // reservation is released by the separate worker cleanup path.
 func (s *Store) Finish(
@@ -530,8 +517,10 @@ func (s *Store) DeleteCaptures(ctx context.Context, ids []uuid.UUID) error {
 	return err
 }
 
+const SharedSchemaVersion = 2
+
 // CheckSchema rejects absent and incompatible schemas before a daemon serves work.
-func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
+func CheckSchema(ctx context.Context, pool *pgxpool.Pool, want int) error {
 	var version int
 
 	if err := pool.QueryRow(
@@ -541,7 +530,7 @@ func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("database schema contract unavailable: %w", err)
 	}
 
-	if version != 1 {
+	if version != want {
 		return fmt.Errorf("incompatible database schema contract %d", version)
 	}
 

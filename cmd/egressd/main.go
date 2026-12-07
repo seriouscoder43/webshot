@@ -125,7 +125,7 @@ func run() error {
 		return err
 	}
 
-	if err := store.CheckSchema(ctx, db); err != nil {
+	if err := store.CheckSchema(ctx, db, store.SharedSchemaVersion); err != nil {
 		return err
 	}
 

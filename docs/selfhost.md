@@ -82,9 +82,10 @@ node read/patch and node-proxy read permissions, plus isolated probe Pod creatio
 Kubernetes node-proxy access is powerful; restrict who can edit/run that image and
 controller. Neither daemon accounts nor probe/browser Pods receive these privileges.
 Probe Pods have no service-account token and use the same security/resource
-constraints as captured. Probes have a separate one-Pod quota in `webshot-probe`,
-so verification can run when capture capacity is full. Their termination finalizer
-preserves unresolved probes across coordinator restarts and node loss.
+constraints as captured. Probes have a separate one-Pod quota in `webshot-probe`.
+The scheduler places them on their designated node once resources are available.
+Their termination finalizer preserves unresolved probes across coordinator
+restarts and node loss.
 
 The verifier observes nodes every 15 seconds. A new designated node becomes eligible
 automatically after profile installation and successful isolation, PID, network and
@@ -167,6 +168,8 @@ failure requires repair and an explicit retry (delete the failed initialization
 Job, then sync); completed Jobs are not rerun on an unchanged apply. There is no
 automatic database rollback or claim of zero-downtime incompatible migrations.
 Production teardown likewise requires an explicit drained maintenance operation.
+Remove `capture.concurrency` from instance values when upgrading to scheduling
+based on per-pod resource requests.
 
 Kubernetes deadlines assume a functioning node runtime. For unconfirmed termination,
 identify the persisted attempt, pod UID and node; recover the kubelet or fence the

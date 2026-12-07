@@ -132,7 +132,6 @@
     "capture": {
       "type": "object",
       "required": [
-        "concurrency",
         "cpu",
         "memoryGiB",
         "scratchMiB",
@@ -144,11 +143,6 @@
         "httpsOnly"
       ],
       "properties": {
-        "concurrency": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 64
-        },
         "cpu": {
           "type": "integer",
           "minimum": 1,

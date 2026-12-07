@@ -4,7 +4,6 @@ certManager:
   install: true
 images: {}
 capture:
-  concurrency: 2
   cpu: 1
   memoryGiB: 1
   scratchMiB: 512

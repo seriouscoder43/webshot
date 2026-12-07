@@ -1,3 +1,9 @@
-select job_id from capture_attempt
-where reserved
-order by created_at;
+select
+    a.job_id,
+    j.status,
+    a.deadline,
+    coalesce(a.pod_uid, ''),
+    a.result is not null
+from capture_attempt a join crawl_job j on j.id = a.job_id
+where a.reserved
+order by a.created_at, a.job_id;

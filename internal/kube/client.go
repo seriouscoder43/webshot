@@ -68,9 +68,13 @@ type Pod struct {
 		UID               string     `json:"uid"`
 		DeletionTimestamp *time.Time `json:"deletionTimestamp"`
 	} `json:"metadata"`
+	Spec struct {
+		NodeName string `json:"nodeName"`
+	} `json:"spec"`
 	Status struct {
-		Phase             string `json:"phase"`
-		Reason            string `json:"reason"`
+		Phase             string     `json:"phase"`
+		Reason            string     `json:"reason"`
+		StartTime         *time.Time `json:"startTime"`
 		ContainerStatuses []struct {
 			State struct {
 				Terminated *struct {
@@ -212,11 +216,37 @@ func (c *Client) Get(ctx context.Context, a store.Attempt) (Pod, error) {
 	return p, err
 }
 
-// Create prepares a Pod's immutable capability and public CA snapshot before
-// posting the Pod. The worker receives a resolved protocol IP for DNS-free dialing.
+// Pods takes a paginated snapshot so dispatch can observe a whole queue with
+// one list instead of polling each unscheduled pod independently.
+func (c *Client) Pods(ctx context.Context) (map[string]Pod, error) {
+	pods := make(map[string]Pod)
+	query := url.Values{"labelSelector": {"program=captured"}, "limit": {"100"}}
+	for {
+		var page struct {
+			Metadata struct {
+				Continue string `json:"continue"`
+			} `json:"metadata"`
+			Items []Pod `json:"items"`
+		}
+		if err := c.request(ctx, "GET", "pods?"+query.Encode(), nil, &page); err != nil {
+			return nil, err
+		}
+		for _, pod := range page.Items {
+			pods[pod.Metadata.Name] = pod
+		}
+		if page.Metadata.Continue == "" {
+			return pods, nil
+		}
+		query.Set("continue", page.Metadata.Continue)
+	}
+}
+
+// Create submits the pod to the scheduler. Its required Secret is supplied
+// after the kubelet acknowledges the pod and the attempt can start.
 func (c *Client) Create(
 	ctx context.Context,
 	a store.Attempt,
+	lifetime time.Duration,
 ) (Pod, error) {
 	cfg := c.Config
 	protocol, err := url.Parse(cfg.ProtocolURL)
@@ -234,14 +264,37 @@ func (c *Client) Create(
 	}
 
 	cfg.ProtocolIP = addresses[0].String()
-	ca, err := certificates.PublicCA(cfg.ProtocolCA)
-	if err != nil {
-		return Pod{}, preparationError{err}
+	var p Pod
+	err = c.request(ctx, "POST", "pods", Manifest(cfg, a, lifetime), &p)
+
+	return p, err
+}
+
+// Grant prepares the immutable capability and public CA snapshot for a pod on
+// which the attempt clock has already started.
+func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
+	var old struct {
+		Data map[string][]byte `json:"data"`
+	}
+	err := c.request(ctx, "GET", "secrets/"+Name(a), nil, &old)
+	if err == nil {
+		if string(old.Data["token"]) != a.Token {
+			return fmt.Errorf("capture secret identity mismatch")
+		}
+		return nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return err
 	}
 
-	egressCA, err := certificates.PublicCA(cfg.EgressCA)
+	ca, err := certificates.PublicCA(c.Config.ProtocolCA)
 	if err != nil {
-		return Pod{}, preparationError{err}
+		return err
+	}
+
+	egressCA, err := certificates.PublicCA(c.Config.EgressCA)
+	if err != nil {
+		return err
 	}
 
 	secret := map[string]any{
@@ -256,25 +309,7 @@ func (c *Client) Create(
 			"egress-ca.crt": string(egressCA),
 		},
 	}
-	// Existing secret is accepted only if it contains this attempt's capability.
-	var old struct {
-		Data map[string][]byte `json:"data"`
-	}
-	err = c.request(ctx, "GET", "secrets/"+Name(a), nil, &old)
-	if errors.Is(err, ErrNotFound) {
-		err = c.request(ctx, "POST", "secrets", secret, nil)
-	} else if err == nil && string(old.Data["token"]) != a.Token {
-		err = fmt.Errorf("capture secret identity mismatch")
-	}
-
-	if err != nil {
-		return Pod{}, preparationError{err}
-	}
-
-	var p Pod
-	err = c.request(ctx, "POST", "pods", Manifest(cfg, a), &p)
-
-	return p, err
+	return c.request(ctx, "POST", "secrets", secret, nil)
 }
 
 // Delete requests termination with a UID precondition so a reused name cannot
@@ -322,10 +357,11 @@ func (c *Client) DeleteSecret(ctx context.Context, a store.Attempt) error {
 func Manifest(
 	s capture.Config,
 	a store.Attempt,
+	lifetime time.Duration,
 ) map[string]any {
 	// Kubelet measures this duration from Pod start. The protocol and gateway
 	// enforce the absolute deadline from the attempt record.
-	seconds := max(int64(time.Until(a.Deadline).Seconds()), 1)
+	seconds := max(int64(lifetime/time.Second), 1)
 	// CPU and memory come from the namespace LimitRange.
 	resources := map[string]string{
 		"ephemeral-storage": fmt.Sprintf("%dMi", s.ScratchMiB),

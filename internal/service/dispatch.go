@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"sync"
 	"time"
 	"uuid"
 
@@ -11,10 +10,6 @@ import (
 	sql "github.com/seriouscoder43/webshot/sql"
 	"go.opentelemetry.io/otel/propagation"
 )
-
-type disposable interface {
-	Cleanup(context.Context, uuid.UUID) (bool, error)
-}
 
 // reap revokes access before asking Kubernetes to stop the worker. If cleanup
 // is unconfirmed, the reservation stays visible to the next reconciliation.
@@ -27,16 +22,13 @@ func (s *Service) reap(id uuid.UUID) {
 		return
 	}
 
-	if d, ok := s.Crawler.(disposable); ok {
-		stopped, err := d.Cleanup(ctx, id)
-		if err != nil {
-			s.Error(ctx, "capture", "termination", err)
-			return
-		}
-
-		if !stopped {
-			return
-		}
+	stopped, err := s.Crawler.Cleanup(ctx, id)
+	if err != nil {
+		s.Error(ctx, "capture", "termination", err)
+		return
+	}
+	if !stopped {
+		return
 	}
 
 	if err := s.DB.Release(ctx, id); err != nil {
@@ -44,15 +36,24 @@ func (s *Service) reap(id uuid.UUID) {
 	}
 }
 
-// dispatch claims pending work and reconciles all durable reservations on each
-// tick, including attempts left behind by a replica that exited.
+// dispatch submits queued work and observes workers in batches. The completion
+// loop handles one archive at a time per replica, outside pod scheduling.
 func (s *Service) dispatch() {
+	complete := make(chan []uuid.UUID)
+	s.wg.Go(func() {
+		for batch := range complete {
+			for _, id := range batch {
+				if s.ctx.Err() != nil {
+					return
+				}
+				s.complete(id)
+			}
+		}
+	})
+	defer close(complete)
+
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
-
-	// Track local goroutines before they try to take the cross-replica lock.
-	var mu sync.Mutex
-	running := map[uuid.UUID]bool{}
 
 	for {
 		select {
@@ -62,130 +63,101 @@ func (s *Service) dispatch() {
 		}
 
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-		_, err := s.DB.Claim(
-			ctx,
-			s.Config.Crawler.Concurrency,
-			s.Config.Crawler.RunTimeout+s.Config.Crawler.Overhead,
-		)
+		if _, err := s.DB.Stage(ctx); err != nil {
+			s.Error(ctx, "capture", "stage", err)
+		}
+		active, err := s.DB.Active(ctx)
 		if err != nil {
-			s.Error(ctx, "capture", "claim", err)
 			cancel()
+			s.Error(s.ctx, "capture", "reservations", err)
 			continue
 		}
 
-		ids, err := s.DB.Active(ctx)
+		ready, err := s.Crawler.Reconcile(ctx, active)
 		cancel()
 		if err != nil {
 			s.Error(s.ctx, "capture", "reconcile", err)
+		}
+		if len(ready) == 0 {
 			continue
 		}
 
-		for _, id := range ids {
-			mu.Lock()
-			busy := running[id]
-			if !busy {
-				running[id] = true
-			}
-
-			mu.Unlock()
-
-			if busy {
-				continue
-			}
-
-			s.wg.Go(func() {
-				defer func() {
-					mu.Lock()
-					delete(running, id)
-					mu.Unlock()
-				}()
-
-				lock, err := s.DB.LockAttempt(s.ctx, id)
-				if err != nil {
-					s.Error(s.ctx, "capture", "lock", err)
-					return
-				}
-
-				if lock == nil {
-					return
-				}
-
-				defer store.UnlockAttempt(lock, id)
-
-				// Loss of the PostgreSQL session can release the lock. Stop work
-				// on a failed ping and join the monitor before reusing the connection.
-				ctx, cancel := context.WithCancel(s.ctx)
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-
-					t := time.NewTicker(time.Second)
-					defer t.Stop()
-
-					for {
-						select {
-						case <-ctx.Done():
-							return
-						case <-t.C:
-							ping, stop := context.WithTimeout(ctx, time.Second)
-							err := lock.Ping(ping)
-							stop()
-							if err != nil {
-								cancel()
-								return
-							}
-						}
-					}
-				}()
-				defer func() {
-					cancel()
-					<-done
-				}()
-
-				j, err := s.DB.Job(ctx, id)
-				if err != nil {
-					s.Error(ctx, "capture", "job", err)
-					return
-				}
-
-				if j == nil {
-					return
-				}
-
-				if j.Status == "running" {
-					// The submitting HTTP request may have ended on another replica.
-					// Recover its trace identity from the job's durable traceparent.
-					var parent string
-
-					if err := s.DB.Shared.QueryRow(
-						ctx,
-						sql.Query("select_capture_trace"),
-						id,
-					).Scan(&parent); err != nil {
-						s.Error(ctx, "capture", "trace", err)
-						return
-					}
-
-					jobCtx := (propagation.TraceContext{}).Extract(
-						ctx,
-						propagation.MapCarrier{"traceparent": parent},
-					)
-					l, err := link.Parse(j.Link)
-					if err != nil {
-						_ = s.DB.Finish(
-							ctx,
-							id,
-							nil,
-							"crawler_failed",
-							"invalid queued link",
-						)
-					} else {
-						s.run(jobCtx, id, l)
-					}
-				}
-
-				s.reap(id)
-			})
+		select {
+		case complete <- ready:
+		default:
+			// A busy finisher will pick up the durable results on a later pass.
 		}
 	}
+}
+
+func (s *Service) complete(id uuid.UUID) {
+	lock, err := s.DB.LockAttempt(s.ctx, id)
+	if err != nil {
+		s.Error(s.ctx, "capture", "lock", err)
+		return
+	}
+	if lock == nil {
+		return
+	}
+	defer store.UnlockAttempt(lock, id)
+
+	// If the PostgreSQL session is lost, another replica can take the lock.
+	// Cancel publication and join the monitor before reusing the connection.
+	ctx, cancel := context.WithCancel(s.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				ping, stop := context.WithTimeout(ctx, time.Second)
+				err := lock.Ping(ping)
+				stop()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	j, err := s.DB.Job(ctx, id)
+	if err != nil {
+		s.Error(ctx, "capture", "job", err)
+		return
+	}
+	if j == nil || j.Status == "pending" {
+		return
+	}
+
+	if j.Status == "running" {
+		// The submitting HTTP request may have ended on another replica.
+		var parent string
+		if err := s.DB.Shared.QueryRow(ctx, sql.Query("select_capture_trace"), id).Scan(&parent); err != nil {
+			s.Error(ctx, "capture", "trace", err)
+			return
+		}
+
+		jobCtx := (propagation.TraceContext{}).Extract(ctx, propagation.MapCarrier{"traceparent": parent})
+		l, err := link.Parse(j.Link)
+		if err != nil {
+			if err = s.DB.Finish(jobCtx, id, nil, "crawler_failed", "invalid queued link"); err != nil {
+				s.Error(jobCtx, "capture", "finish", err)
+				return
+			}
+		} else if !s.run(jobCtx, j, l) {
+			return
+		}
+	}
+
+	s.reap(id)
 }

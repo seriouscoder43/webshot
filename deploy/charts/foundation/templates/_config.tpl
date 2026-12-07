@@ -12,7 +12,6 @@
     "capture_meta_db_dsn_file" "/credentials/capture-dsn"
     "shared_state_db_dsn_file" "/credentials/shared-dsn")
   "crawler" (dict
-    "concurrency" .Values.capture.concurrency
     "run_timeout_sec" .Values.capture.timeoutSeconds
     "job_overhead_timeout_sec" .Values.capture.overheadSeconds
     "size_limit_mib" .Values.capture.sizeMiB

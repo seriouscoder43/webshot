@@ -37,6 +37,29 @@ func (f captureFunc) Capture(
 	return f(ctx, l)
 }
 
+type testCrawler struct {
+	captureFunc
+	db       *store.Store
+	lifetime time.Duration
+}
+
+func (c testCrawler) Reconcile(ctx context.Context, reservations []store.Reservation) ([]uuid.UUID, error) {
+	ids := make([]uuid.UUID, 0, len(reservations))
+	for _, a := range reservations {
+		if a.Status == "pending" {
+			if err := startTestAttempt(ctx, c.db, a.ID, time.Now().Add(c.lifetime)); err != nil {
+				return ids, err
+			}
+		}
+		ids = append(ids, a.ID)
+	}
+	return ids, nil
+}
+
+func (testCrawler) Cleanup(context.Context, uuid.UUID) (bool, error) {
+	return true, nil
+}
+
 type objects struct {
 	mu   sync.Mutex
 	data map[uuid.UUID][]byte
@@ -105,7 +128,7 @@ func newFixture(t *testing.T, crawl captureFunc) *fixture {
 		c,
 		db,
 		obj,
-		crawl,
+		testCrawler{crawl, db, c.Crawler.RunTimeout + c.Crawler.Overhead},
 		noop.NewTracerProvider().Tracer("test"),
 	)
 	t.Cleanup(s.Stop)

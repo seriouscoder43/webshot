@@ -24,7 +24,9 @@ import (
 var ErrStopping = errors.New("service is stopping")
 
 type Crawler interface {
+	Reconcile(context.Context, []store.Reservation) ([]uuid.UUID, error)
 	Capture(context.Context, link.Link) (archive.Result, error)
+	Cleanup(context.Context, uuid.UUID) (bool, error)
 }
 
 type Objects interface {
@@ -47,7 +49,6 @@ type Service struct {
 	mu        sync.Mutex
 	stopping  bool
 	wg        sync.WaitGroup
-	slots     chan struct{}
 	Registry  *prometheus.Registry
 	jobs      prometheus.Counter
 	captures  *prometheus.CounterVec
@@ -74,7 +75,6 @@ func New(
 		Crawler:  crawler,
 		ctx:      ctx,
 		cancel:   cancel,
-		slots:    make(chan struct{}, c.Crawler.Concurrency),
 		Registry: prometheus.NewRegistry(),
 	}
 	s.jobs = prometheus.NewCounter(
@@ -180,15 +180,19 @@ func (s *Service) Create(
 
 // run completes one claimed job under its attempt lock. The dispatcher reaps
 // the worker separately because recording an outcome can precede termination.
-func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
+func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finished bool) {
+	id := job.ID
 	ctx, span := s.tracer.Start(
 		ctx,
 		"capture.job",
+		trace.WithTimestamp(job.CreatedAt),
 		trace.WithAttributes(attribute.String("webshot.job.id", id.String())),
 	)
 	defer span.End()
 
-	started := time.Now()
+	started := *job.StartedAt
+	_, wait := s.tracer.Start(ctx, "capture.wait", trace.WithTimestamp(job.CreatedAt))
+	wait.End(trace.WithTimestamp(started))
 	var result *store.Capture
 	var runErr error
 	category := "crawler_failed"
@@ -255,39 +259,16 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 		s.durations.WithLabelValues(outcome).Add(
 			float64(time.Since(started).Milliseconds()),
 		)
+		finished = true
 	}()
 
+	// An accepted result can wait for archive processing after the pod has
+	// finished. The worker's original deadline still bounds capability use.
 	ctx, cancel := context.WithTimeout(
-		ctx,
+		capture.WithJob(ctx, id),
 		s.Config.Crawler.RunTimeout+s.Config.Crawler.Overhead,
 	)
 	defer cancel()
-
-	attempt, e := s.DB.Attempt(ctx, id)
-	if e != nil {
-		runErr = e
-		return
-	}
-
-	var stop context.CancelFunc
-	// Recovered work gets only the time remaining on its original reservation.
-	ctx, stop = context.WithDeadline(capture.WithJob(ctx, id), attempt.Deadline)
-	defer stop()
-
-	_, queueSpan := s.tracer.Start(ctx, "capture.wait")
-
-	select {
-	case s.slots <- struct{}{}:
-		defer func() {
-			<-s.slots
-		}()
-	case <-ctx.Done():
-		runErr = ctx.Err()
-		telemetry.End(queueSpan, runErr)
-		return
-	}
-
-	queueSpan.End()
 
 	var reason string
 	reason, runErr = s.DB.Policy(
@@ -397,6 +378,7 @@ func (s *Service) run(ctx context.Context, id uuid.UUID, l link.Link) {
 			)
 		}
 	}
+	return
 }
 
 // Deny records the policy change synchronously and schedules a bounded purge

@@ -338,6 +338,11 @@ func TestDeploymentBoundaries(t *testing.T) {
 				if probeQuota["metadata"].(object)["namespace"] != "webshot-probe" || probeQuota["spec"].(object)["hard"].(object)["pods"] != "1" {
 					t.Fatal("isolation probes do not have an independent bounded budget")
 				}
+				for _, item := range foundation {
+					if item["kind"] == "ResourceQuota" && item["metadata"].(object)["namespace"] == "webshot-capture" {
+						t.Fatal("capture quota blocks pods from waiting for the scheduler")
+					}
+				}
 				verifier := named(t, daemons, "Deployment", "isolation-verifier")["spec"].(object)
 				if verifier["replicas"] != 1 || verifier["strategy"].(object)["type"] != "Recreate" {
 					t.Fatal("verifier rollout can overlap controllers")

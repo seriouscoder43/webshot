@@ -21,6 +21,9 @@ rules:
       - create
       - delete
       - patch
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

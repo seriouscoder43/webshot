@@ -15,8 +15,8 @@ import (
 
 var ErrQueueFull = errors.New("capture queue is full")
 
-// Attempt holds a job's durable worker identity and capacity reservation.
-// Revoked ends capability access, while Reserved keeps a slot charged until cleanup.
+// Attempt holds a job's durable worker identity. A zero deadline means the
+// worker has yet to start. Reserved keeps the attempt visible until cleanup.
 type Attempt struct {
 	ID                            uuid.UUID
 	Link, Token, PodUID           string
@@ -29,10 +29,11 @@ type Attempt struct {
 
 func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
 	a := Attempt{ID: id}
+	var deadline *time.Time
 	err := s.Shared.QueryRow(ctx, sql.Query("select_attempt"), id).Scan(
 		&a.Link,
 		&a.Token,
-		&a.Deadline,
+		&deadline,
 		&a.PodUID,
 		&a.Revoked,
 		&a.Reserved,
@@ -41,76 +42,73 @@ func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
 		&a.Terminated,
 		&a.CreationRequested,
 	)
+	if deadline != nil {
+		a.Deadline = *deadline
+	}
 
 	return a, err
 }
 
-// Claim reserves capacity for the oldest available pending job and marks it running
-// in the same transaction. A nil job with no error means no capacity or pending work.
-func (s *Store) Claim(
-	ctx context.Context,
-	limit int,
-	lifetime time.Duration,
-) (*Job, error) {
+// Stage creates a durable attempt for the oldest pending job without a pod.
+// The job stays pending until StartAttempt records the worker's deadline.
+func (s *Store) Stage(ctx context.Context) (uuid.UUID, error) {
 	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return uuid.Nil(), err
 	}
 
 	defer tx.Rollback(ctx)
 
-	// Enqueue and claim take the same transaction lock. All replicas observe a
-	// consistent pending count and serialize the check against reserved capacity.
-	if _, err = tx.Exec(ctx, sql.Query("capture_queue_lock")); err != nil {
-		return nil, err
-	}
-
-	var count int
-
-	if err = tx.QueryRow(ctx, sql.Query("count_reserved_attempts")).Scan(&count); err != nil {
-		return nil, err
-	}
-
-	if count >= limit {
-		return nil, nil
-	}
-
 	var id uuid.UUID
 	err = tx.QueryRow(ctx, sql.Query("select_pending_capture_job")).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return uuid.Nil(), nil
 	}
 
 	if err != nil {
-		return nil, err
+		return uuid.Nil(), err
 	}
 
 	token := make([]byte, 32)
 
 	if _, err = rand.Read(token); err != nil {
-		return nil, err
+		return uuid.Nil(), err
 	}
 
-	if _, err = tx.Exec(
+	tag, err := tx.Exec(
 		ctx,
 		sql.Query("insert_attempt"),
 		id,
 		hex.EncodeToString(token),
-		time.Now().Add(lifetime),
-	); err != nil {
-		return nil, err
+	)
+	if err != nil || tag.RowsAffected() == 0 {
+		return uuid.Nil(), err
 	}
 
-	if _, err = tx.Exec(ctx, sql.Query("update_crawl_job_running"), id); err != nil {
-		return nil, err
-	}
+	return id, tx.Commit(ctx)
+}
 
-	j, err := scanJob(tx.QueryRow(ctx, sql.Query("select_crawl_job"), id))
+// StartAttempt arms the capability and marks the job running together.
+func (s *Store) StartAttempt(ctx context.Context, a Attempt, deadline time.Time) (bool, error) {
+	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 
-	return j, tx.Commit(ctx)
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx, sql.Query("start_capture_attempt"), a.ID, a.PodUID, deadline)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+
+	var id uuid.UUID
+	if err = tx.QueryRow(ctx, sql.Query("update_crawl_job_running"), a.ID).Scan(&id); err != nil {
+		return false, err
+	}
+
+	err = tx.Commit(ctx)
+	return err == nil, err
 }
 
 // LockAttempt acquires the session lock for execution and recovery across replicas.
@@ -148,14 +146,26 @@ func UnlockAttempt(c *pgxpool.Conn, id uuid.UUID) {
 	c.Release()
 }
 
+// Reservation is the small snapshot used to reconcile live and retiring workers.
+type Reservation struct {
+	ID             uuid.UUID
+	Status, PodUID string
+	Deadline       *time.Time
+	HasResult      bool
+}
+
 // Active lists reservations, including terminal jobs still awaiting worker cleanup.
-func (s *Store) Active(ctx context.Context) ([]uuid.UUID, error) {
+func (s *Store) Active(ctx context.Context) ([]Reservation, error) {
 	rows, err := s.Shared.Query(ctx, sql.Query("select_reserved_attempts"))
 	if err != nil {
 		return nil, err
 	}
 
-	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Reservation, error) {
+		var r Reservation
+		err := row.Scan(&r.ID, &r.Status, &r.Deadline, &r.PodUID, &r.HasResult)
+		return r, err
+	})
 }
 
 func (s *Store) Revoke(ctx context.Context, id uuid.UUID) error {

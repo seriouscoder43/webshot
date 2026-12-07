@@ -22,13 +22,13 @@ func newCaptureMetrics(db *store.Store) *captureMetrics {
 		descriptors: [3]*prometheus.Desc{
 			prometheus.NewDesc(
 				"capture_queue_pending",
-				"Queued captures waiting for a global reservation.",
+				"Queued captures waiting to start on a worker.",
 				nil,
 				nil,
 			),
 			prometheus.NewDesc(
 				"capture_reservations",
-				"Capture reservations including unconfirmed terminations.",
+				"Staged or running attempts, including unconfirmed terminations.",
 				nil,
 				nil,
 			),
