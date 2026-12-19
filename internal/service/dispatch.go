@@ -122,7 +122,7 @@ func (s *Service) complete(id uuid.UUID) {
 		jobCtx := telemetry.WithTraceparent(ctx, parent)
 		l, err := link.Parse(j.Link)
 		if err != nil {
-			if err = lock.Finish(jobCtx, nil, "crawler_failed", "invalid queued link"); err != nil {
+			if _, err := lock.Finish(jobCtx, nil, "crawler_failed", "invalid queued link"); err != nil {
 				s.Error(jobCtx, "capture", "finish", err)
 				return
 			}

@@ -191,5 +191,6 @@ func (r *Runner) checkPolicy(ctx context.Context, a store.Attempt, lock *store.A
 
 func failBeforeStart(ctx context.Context, lock *store.AttemptLock, cause error) error {
 	_, message := capture.PublicFailure(cause)
-	return errors.Join(cause, lock.Finish(ctx, nil, "crawler_failed", message))
+	_, err := lock.Finish(ctx, nil, "crawler_failed", message)
+	return errors.Join(cause, err)
 }

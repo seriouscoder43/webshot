@@ -205,9 +205,8 @@ func (s *Service) run(
 	)
 	defer span.End()
 
-	started := *job.StartedAt
 	_, wait := s.tracer.Start(ctx, "capture.wait", trace.WithTimestamp(job.CreatedAt))
-	wait.End(trace.WithTimestamp(started))
+	wait.End(trace.WithTimestamp(*job.StartedAt))
 	var result *store.Capture
 	var runErr error
 	var discardUpload bool
@@ -260,12 +259,13 @@ func (s *Service) run(
 		telemetry.Fail(span, runErr)
 		span.SetAttributes(attribute.String("webshot.job.outcome", outcome))
 
-		if err := lock.Finish(
+		durationMS, err := lock.Finish(
 			ctx,
 			result,
 			category,
 			message,
-		); err != nil {
+		)
+		if err != nil {
 			s.Error(
 				ctx,
 				"db",
@@ -286,10 +286,21 @@ func (s *Service) run(
 			}
 		}
 
+		// The database clock can move backwards, but counters cannot decrease.
+		if durationMS < 0 {
+			slog.WarnContext(
+				ctx,
+				"capture finished before its recorded start",
+				"id",
+				id,
+				"duration_ms",
+				durationMS,
+			)
+			durationMS = 0
+		}
+
 		s.captures.WithLabelValues(outcome).Inc()
-		s.durations.WithLabelValues(outcome).Add(
-			float64(time.Since(started).Milliseconds()),
-		)
+		s.durations.WithLabelValues(outcome).Add(float64(durationMS))
 		finished = true
 	}()
 

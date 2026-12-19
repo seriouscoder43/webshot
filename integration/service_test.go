@@ -426,6 +426,55 @@ func TestConcurrentRateLimit(t *testing.T) {
 	}
 }
 
+func TestCaptureDurationWithClockSkew(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+
+	// Both jobs start an hour ahead of the daemon. Only the failed job
+	// sees the database clock move back before it finishes.
+	_, err := f.db.Shared.Exec(t.Context(), `
+		create function skew_job_clock() returns trigger language plpgsql as $$
+		begin
+			if new.status = 'running' then
+				new.started_at := now() + interval '1 hour';
+			elsif new.status = 'succeeded' then
+				new.finished_at := new.started_at + interval '1234 milliseconds';
+			end if;
+			return new;
+		end $$;
+		create trigger skew_job_clock before update of status on crawl_job
+		for each row execute function skew_job_clock();
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if j := terminal(t, f, create(t, f, "example.com/first").ID); j.Status != "succeeded" {
+		t.Fatalf("first job: %+v", j)
+	}
+
+	f.objects.mu.Lock()
+	f.objects.fail = true
+	f.objects.mu.Unlock()
+	if j := terminal(t, f, create(t, f, "example.com/second").ID); j.Status != "failed" {
+		t.Fatalf("second job: %+v", j)
+	}
+
+	// The terminal row is visible before the worker records its metrics.
+	f.svc.Stop()
+	metrics := request(t, f.admin.URL, "GET", "/service/monitor", nil, http.StatusOK)
+	for _, sample := range []string{
+		`capture_captures_total{result="succeeded"} 1`,
+		`capture_duration_ms_sum{result="succeeded"} 1234`,
+		`capture_captures_total{result="failed"} 1`,
+		`capture_duration_ms_sum{result="failed"} 0`,
+	} {
+		if !bytes.Contains(metrics, []byte(sample+"\n")) {
+			t.Errorf("missing metric %s", sample)
+		}
+	}
+}
+
 func TestJobFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

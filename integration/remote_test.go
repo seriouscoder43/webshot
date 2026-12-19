@@ -277,11 +277,11 @@ func TestAttemptWritesAfterDisconnect(t *testing.T) {
 	gate.Disconnect()
 	second := acquireAttemptLock(t, openTestStore(t, c), a.ID)
 	defer second.Unlock()
-	if err := first.Finish(ctx, nil, "crawler_failed", "capture failed"); err == nil {
+	if _, err := first.Finish(ctx, nil, "crawler_failed", "capture failed"); err == nil {
 		t.Fatal("disconnected coordinator finalized the job")
 	}
 
-	if err := second.Finish(ctx, nil, "crawler_failed", "capture failed"); err != nil {
+	if _, err := second.Finish(ctx, nil, "crawler_failed", "capture failed"); err != nil {
 		t.Fatal(err)
 	}
 	if err := second.Revoke(ctx); err != nil {

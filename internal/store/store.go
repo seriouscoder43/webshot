@@ -374,13 +374,13 @@ func (s *Store) CreateJob(
 	return j, true, tx.Commit(ctx)
 }
 
-// Finish records a terminal result or failure on the job row. The attempt's
-// reservation is released by the separate worker cleanup path.
+// Finish records a terminal result or failure and returns the job duration
+// in milliseconds measured by PostgreSQL. Worker cleanup releases the reservation.
 func (l *AttemptLock) Finish(
 	ctx context.Context,
 	result *Capture,
 	category, message string,
-) error {
+) (int64, error) {
 	name := "update_crawl_job_failed"
 	args := []any{
 		l.id,
@@ -398,16 +398,18 @@ func (l *AttemptLock) Finish(
 	}
 
 	var got uuid.UUID
-	var duration int64
+	var durationMS int64
 
-	return l.conn.QueryRow(
+	err := l.conn.QueryRow(
 		ctx,
 		sql.Query(name),
 		args...,
 	).Scan(
 		&got,
-		&duration,
+		&durationMS,
 	)
+
+	return durationMS, err
 }
 
 // CleanupJobs removes expired terminal jobs and preserves any job whose
