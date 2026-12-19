@@ -1,4 +1,4 @@
-// Package config loads the service's explicit YAML configuration.
+// Package config loads and validates the YAML settings for webshotd.
 package config
 
 import (
@@ -331,15 +331,15 @@ func (c Config) Validate() error {
 		}
 	}
 
-	// Result and CDP readers expand the body limit for framing. The gateway
-	// multiplies that limit by NetworkRatio to bound traffic during capture.
+	// The capture protocol and CDP readers need room for framing. egressd
+	// multiplies the capture size limit by NetworkRatio to set the traffic limit.
 	if c.Crawler.SizeLimitBytes > (math.MaxInt64-(2<<20))/2 ||
 		c.Crawler.NetworkRatio > math.MaxInt64/c.Crawler.SizeLimitBytes {
 		return fmt.Errorf("browser resource limits are too large")
 	}
 
 	if c.Crawler.RunTimeout > time.Duration(math.MaxInt64)-c.Crawler.Overhead {
-		return fmt.Errorf("combined crawl deadline is too large")
+		return fmt.Errorf("capture attempt timeout is too large")
 	}
 
 	if c.PG.CaptureDSN == "" || c.PG.SharedDSN == "" {

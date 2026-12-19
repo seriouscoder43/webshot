@@ -33,7 +33,7 @@ type Response struct {
 	ResourceType string
 }
 
-// Exchange keeps the navigation seed, final document, and redirect responses
+// Exchange keeps the initial URL, final document, and redirect responses
 // together with the page's subresources.
 type Exchange struct {
 	SeedURL   string
@@ -235,13 +235,13 @@ func gzipMember(b []byte) ([]byte, error) {
 }
 
 // Build packages an exchange as a range-readable WACZ. Replay starts at the
-// final document URL, and page metadata retains the navigation seed.
+// final document URL, and page metadata retains the initial URL.
 func Build(e Exchange, stdout, stderr string) (Result, error) {
 	if e.PageID == "" {
 		e.PageID = uuid.New().String()
 	}
 
-	// The page timestamp follows the first hop even when the seed redirects.
+	// The page timestamp follows the first hop even when the initial URL redirects.
 	first := e.Main.Time
 
 	if len(e.Redirects) > 0 {

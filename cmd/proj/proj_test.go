@@ -183,7 +183,7 @@ func TestIncompletePublicationPreservesValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(data, original) {
-		t.Fatal("incomplete publication replaced the Helm values")
+		t.Fatal("incomplete image push replaced the Helm values")
 	}
 }
 
@@ -304,7 +304,7 @@ func TestOSVFindings(t *testing.T) {
 }
 
 func TestVulncheckReportOnly(t *testing.T) {
-	finding := vulnerabilityFindings("unreviewed CVEs: 4 in affected versions")
+	finding := vulnerabilityFindings("unreviewed CVEs: 4 with matching versions")
 	if err := vulncheckResult("image contents", finding, true); err != nil {
 		t.Fatalf("finding failed the CI scan: %v", err)
 	}
@@ -609,8 +609,8 @@ func TestResolveAndMatchProducts(t *testing.T) {
 	sections := imageReport(findings, index.cves)
 	want := []reportSection{
 		{
-			Title:   "Affected versions",
-			Summary: "in affected versions",
+			Title:   "Package version matches the NVD criterion",
+			Summary: "with matching versions",
 			Lines: []string{
 				"cups-2.4.19 (openprinting:cups): CVE-2026-0005 3.3",
 				"glibc-2.44-57 (gnu:glibc): CVE-2026-0001 7.5",
@@ -619,14 +619,14 @@ func TestResolveAndMatchProducts(t *testing.T) {
 			CVEs: 3,
 		},
 		{
-			Title:   "NVD gives no affected versions",
-			Summary: "without affected versions",
+			Title:   "NVD specifies no version or range",
+			Summary: "without a specified version or range",
 			Lines:   []string{"glibc-2.44-57 (gnu:glibc): CVE-2019-0008 9.8 disputed"},
 			CVEs:    1,
 		},
 		{
-			Title:   "NVD versions not comparable with the package version",
-			Summary: "with incomparable versions",
+			Title:   "Cannot compare NVD and package versions",
+			Summary: "with versions the scanner cannot compare",
 			Lines:   []string{"jq-1.8.2 (jqlang:jq): CVE-2025-0009 - (< 2025-01-13)"},
 			CVEs:    1,
 		},

@@ -214,7 +214,7 @@ func TestPurgeResumesAfterRestart(t *testing.T) {
 	defer provider.Shutdown(context.Background())
 	tracer := provider.Tracer("test")
 
-	// Simulate a replica disappearing just after claiming the prefix.
+	// Simulate a webshotd replica stopping just after it claims a purge request.
 	request, span := tracer.Start(ctx, "deny")
 	err := db.RequestPurge(request, l.Prefix())
 	span.End()
@@ -353,8 +353,8 @@ func testPurgeDuringPublication(t *testing.T, target, prefix string, atCommit bo
 	db, c := database(t)
 	f := newFixtureWithStore(t, db, c, nil)
 
-	// Stop publication either before INSERT can run or during COMMIT,
-	// after the writer has made its last policy decision.
+	// Pause the capture insert either before INSERT runs or during COMMIT,
+	// after webshotd has checked policy for the last time.
 	block := "lock table capture in share mode"
 	if atCommit {
 		_, err := db.Capture.Exec(ctx, `
@@ -432,10 +432,10 @@ func testPurgeDuringPublication(t *testing.T, target, prefix string, atCommit bo
 		t.Fatalf("capture survived purge: job=%s stored=%v objects=%d", done.Status, stored != nil, f.objects.count())
 	}
 	if atCommit && done.Status != "succeeded" {
-		t.Fatalf("publication did not commit: %+v", done)
+		t.Fatalf("capture metadata did not commit: %+v", done)
 	}
-	if !atCommit && (done.Error == nil || done.Error.Error.Message != "link prefix in denylist") {
-		t.Fatalf("expected the new policy to prevent publication: %+v", done)
+	if !atCommit && (done.Error == nil || done.Error.Error.Message != "link matches a denylist rule") {
+		t.Fatalf("expected the new policy to block the capture insert: %+v", done)
 	}
 }
 
@@ -459,8 +459,8 @@ func waitForBlockedSession(t *testing.T, db *store.Store, blocker uint32) uint32
 	return 0
 }
 
-// Either replica can claim work. Check the prefix queue first because an
-// empty archive queue alone could mean the scan has yet to start.
+// Either replica can claim work. Check purge requests first because the
+// archive deletion queue can be empty before a purge scan starts.
 func waitForPurge(t *testing.T, db *store.Store) {
 	t.Helper()
 	ctx := t.Context()

@@ -1,4 +1,4 @@
-// Package service owns capture jobs and their service lifetime.
+// Package service handles webshotd API requests, capture jobs and purges.
 package service
 
 import (
@@ -21,7 +21,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-var ErrStopping = errors.New("service is stopping")
+var ErrStopping = errors.New("webshotd is stopping")
 
 type Crawler interface {
 	Reconcile(context.Context, []store.Reservation) ([]uuid.UUID, error)
@@ -84,20 +84,20 @@ func New(
 	s.jobs = prometheus.NewCounter(
 		prometheus.CounterOpts{
 			Name: "capture_jobs_created_total",
-			Help: "Capture jobs created.",
+			Help: "New capture jobs queued by this webshotd replica.",
 		},
 	)
 	s.captures = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "capture_captures_total",
-			Help: "Completed capture jobs.",
+			Help: "Capture jobs this replica moved from running to succeeded or failed.",
 		},
 		[]string{"result"},
 	)
 	s.durations = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "capture_duration_ms_sum",
-			Help: "Total capture job duration in milliseconds.",
+			Help: "Total milliseconds from job start to finish, excluding queue time, by final status.",
 		},
 		[]string{"result"},
 	)
@@ -188,8 +188,8 @@ func (s *Service) Create(
 	return j, nil
 }
 
-// run completes one claimed job under its attempt lock. The dispatcher reaps
-// the worker separately because recording an outcome can precede termination.
+// run finishes one job under its attempt lock. webshotd cleans up the Pod
+// separately because the job can finish before the container stops.
 func (s *Service) run(
 	ctx context.Context,
 	job *store.Job,
@@ -230,8 +230,8 @@ func (s *Service) run(
 			return
 		}
 
-		// Use a fresh deadline for the terminal write, keeping the locked
-		// session even when the browser deadline or service lifetime expired.
+		// Record the final job status using the session that holds the lock.
+		// Give this write its own timeout even during shutdown.
 		ctx, cancel := context.WithTimeout(
 			telemetry.Continue(context.Background(), ctx),
 			5*time.Second,
@@ -278,8 +278,8 @@ func (s *Service) run(
 			return
 		}
 
-		// A replacement coordinator uses the same object key. Only discard
-		// an unpublished upload once this session has recorded the failure.
+		// Another webshotd replica may reuse this S3 key. Delete the upload
+		// only after this session records the job failure.
 		if discardUpload {
 			if err := s.Objects.Delete(ctx, id); err != nil {
 				s.Error(ctx, "s3", "delete_object", err)
@@ -304,8 +304,8 @@ func (s *Service) run(
 		finished = true
 	}()
 
-	// An accepted result can wait for archive processing after the pod has
-	// finished. The worker's original deadline still bounds capability use.
+	// webshotd can process a saved result after the capture Pod stops.
+	// This separate timeout does not extend the attempt token's validity.
 	ctx, cancel := context.WithTimeout(
 		capture.WithJob(ctx, id),
 		s.Config.Crawler.RunTimeout+s.Config.Crawler.Overhead,
@@ -330,6 +330,7 @@ func (s *Service) run(
 
 	var a archive.Result
 	a, runErr = func() (result archive.Result, err error) {
+		// In webshotd this span covers reading the attempt result and building the WACZ.
 		crawlCtx, crawlSpan := s.tracer.Start(ctx, "capture.browser")
 		defer func() {
 			telemetry.End(crawlSpan, err)
@@ -368,7 +369,7 @@ func (s *Service) run(
 		return
 	}
 
-	// Write the archive before publishing the metadata that exposes its URL.
+	// Upload the WACZ before committing the metadata that makes its URL public.
 	if runErr = s.Objects.Put(
 		ctx,
 		id,
@@ -414,7 +415,7 @@ func (s *Service) run(
 	if err != nil {
 		slog.ErrorContext(
 			cleanup,
-			"retaining archive with unverified metadata",
+			"keeping WACZ because the metadata commit could not be confirmed",
 			"id",
 			id,
 			"error",

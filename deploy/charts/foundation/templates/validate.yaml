@@ -1,5 +1,5 @@
 {{- if or (eq .Values.credentials.daemon .Values.credentials.egress) (eq .Values.credentials.daemon .Values.credentials.migration) (eq .Values.credentials.egress .Values.credentials.migration) -}}
-{{- fail "daemon, egress and migration must use separate credential Secrets" -}}
+{{- fail "webshotd, egressd and the migration Job must use separate credential Secrets" -}}
 {{- end -}}
 {{- if not .Values.dev -}}
 {{- $sources := .Values.s3Credentials | default dict -}}

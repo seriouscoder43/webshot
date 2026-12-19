@@ -5,27 +5,30 @@
 the Kubernetes context, immutable image digests, archive bucket settings, Secret
 names, public hostname, database and storage endpoints for the isolation
 verifier, and the [telemetry endpoint](observability.md).
-Install Helm and Helmfile. Deploy with **`helmfile -e prod sync`**; no Nix,
-locally generated certificates or generated `build/prod` directory is required.
+Install Helm and Helmfile. Deploy with `helmfile -e prod sync`. This needs
+no Nix, locally generated certificates or generated `build/prod` directory.
 Use `helmfile -e prod template` to review the manifests first.
 
 The cluster must provide Cilium enforcement including node traffic, Kubernetes
 ValidatingAdmissionPolicy support, resource quotas, and Linux amd64 or arm64 capture
-nodes. A single deployment can use both architectures. Configure kubelet
-`podPidsLimit` between 1 and 256 and label each permitted node:
+nodes. A single deployment can use both architectures. Set the kubelet's
+`podPidsLimit` within the range accepted by the
+[isolation verifier](../internal/isolation/controller.go). See the
+[development kubelet settings](../deploy/cluster/vm.nix) for an example.
+Designate each capture node with this label.
 
 ```sh
 kubectl --context YOUR_CONTEXT label node YOUR_NODE webshot.io/capture-node=true
 ```
 
-The foundation installs a trusted profile-preparation DaemonSet only on designated
-supported nodes. It writes `deploy/security/captured.json` under a filename containing
-its SHA-256 digest in `/var/lib/kubelet/seccomp/webshot`. The host mount is limited
-to that directory. The installer runs as root with dropped capabilities, without
-privileged mode or a Kubernetes token; it receives no credentials. Its separate
-namespace permits this host mount. Nodes must permit these writes at the standard
-kubelet location. A differing existing file or symlink fails installation rather
-than being overwritten. Older profiles remain installed during upgrades.
+The `foundation` release installs the `webshot-profile` DaemonSet on designated
+Linux amd64 and arm64 nodes. `prepare-node` installs `deploy/security/captured.json`
+under a filename containing its SHA-256 digest. The host mount is limited to
+`/var/lib/kubelet/seccomp/webshot`. The namespace must permit this mount and
+nodes must permit writes there. `prepare-node` runs as root with all Linux
+capabilities dropped, privileged mode disabled and no credentials. It rejects
+a symlink or an existing file with different contents. Older profiles remain
+installed during upgrades.
 
 Production images must cover both platforms through immutable OCI index references.
 CI exports tested native image bundles for each architecture. Publish matching
@@ -35,89 +38,122 @@ bundles built from the same source revision.
 go run ./cmd/proj publish-images ./images-amd64 ./images-arm64 registry.example/webshot ./images.yaml
 ```
 
-Run this from the repository with Go 1.27, Skopeo and Crane, with registry
-authentication already configured. It validates both native image sets, publishes
-seven production images, checks each index and replaces the output values after
-all succeed.
+Run this from the repository with the [pinned Go toolchain](go.md), Skopeo
+and Crane. Configure registry authentication first. The command validates
+both native image sets, publishes the production images, checks each index
+and replaces the output values after all checks succeed.
 Copy the resulting `images` mapping into `instance.yaml`. Building from source uses
-Nix; deploying published images still requires only Helm and Helmfile.
+Nix. Deploying published images requires only Helm and Helmfile.
 
-Set `certManager.install` explicitly: true installs the pinned chart; false uses
-your existing cert-manager installation. There is no autodetection or resource
-adoption. Foundation, initialization and daemon are separate ordered Helm
-releases. Failed migrations, missing credentials/certificates or failed verification
-make apply fail. Captures require the exact current verification generation in
-both admission and scheduling. Never remove these gates to make a deployment pass.
+Set `certManager.install` explicitly. Enable it to install the pinned chart
+or disable it to use your existing cert-manager installation. Helmfile
+does not detect or adopt existing resources. It syncs the `foundation`,
+`initialization` and `daemon` releases in that order. Missing credentials
+or certificates, a failed migration or failed isolation checks stop the sync.
+Kubernetes Pod admission and scheduling both require the current
+[verification generation](architecture.md#node-verification-and-deployment).
+Keep both checks in place when troubleshooting.
+
+## Credentials and internal TLS
 
 Create credential Secrets in namespace `webshot` using your secret-management
-service. The namespace may be created by the foundation release first; existing
-manually owned stack resources require a deliberate migration, not Helm adoption.
+service. You can sync `foundation` first to create the namespace.
+Plan a migration for any resources you already manage outside Helm.
 
 | Secret reference | Required keys | Mounted into |
 | --- | --- | --- |
-| `credentials.daemon` | `capture-dsn`, `shared-dsn` | webshotd |
-| `credentials.egress` | `shared-dsn` | egressd |
+| `credentials.daemon` | `capture-dsn`, `shared-dsn` | `webshotd` |
+| `credentials.egress` | `shared-dsn` | `egressd` |
 | `credentials.migration` | `capture-dsn`, `shared-dsn` | migration Job |
 
-Both databases must exist and be writable primaries.
-The separate migration role owns DDL; daemons check the schema contract and never
-migrate. Give the egress role only the grants in
-`deploy/postgres/egress-grants.sql`; it must own no schema/tables. It receives no
-capture metadata, S3 credentials or Kubernetes token. Do not put credential values
-in Helm values or release history. Credential changes requiring new DB connections
-need a planned daemon restart; Secret file projection alone does not replace pools.
+Both databases must exist and accept writes on their primary endpoints.
+Only the migration role changes schemas. `webshotd` checks both schema
+versions on startup. `egressd` checks only the shared state database.
+The [`egressd` database role](../deploy/postgres/egress-grants.sql) must own
+no schemas or tables. `egressd` has no access to the capture metadata database,
+S3 credentials or a Kubernetes token.
 
-cert-manager owns separate internal protocol and egress inspection CAs. Protocol
-leaf certificates rotate automatically. CA renewal retains its key. Daemons read
-complete projected cert/key revisions; invalid replacements fail readiness and
-new TLS operations instead of silently using old material. Each worker gets only
-public CA snapshots and its attempt capability. No CA private key enters a worker.
-Replacing a CA key or trust root is a drained maintenance operation: stop admission,
-finish/terminate attempts, replace trust, wait for all projections and reapply.
-The dev nginx fixture certificates are test infrastructure; restart its deployment
-after manually renewing those fixture leaves to make nginx reload them.
+Keep credential values out of Helm values and release history. If a change
+requires new database connections, plan to restart the affected Deployments.
+Updating Secret files leaves the existing connection pools open.
 
-The verifier has a dedicated privileged **trusted coordinator** account with
-node read/patch and node-proxy read permissions, plus isolated probe Pod creation.
-Kubernetes node-proxy access is powerful; restrict who can edit/run that image and
-controller. Neither daemon accounts nor probe/browser Pods receive these privileges.
-Probe Pods have no service-account token and use the same security/resource
-constraints as captured. Probes have a separate one-Pod quota in `webshot-probe`.
-The scheduler places them on their designated node once resources are available.
-Their termination finalizer preserves unresolved probes across coordinator
-restarts and node loss.
+cert-manager maintains separate CAs for the `webshotd` capture protocol and
+`egressd` HTTPS inspection. Protocol leaf certificates rotate automatically.
+CA renewal retains the key. `webshotd` and `egressd` read each certificate
+and key from the same projected Secret revision. An invalid replacement fails
+readiness and new TLS operations. Each capture Pod receives its attempt token
+and both CA certificates. CA private keys stay outside capture Pods.
 
-The verifier observes nodes every 15 seconds. A new designated node becomes eligible
-automatically after profile installation and successful isolation, PID, network and
-termination checks. Reboots, readiness loss, installer failure and ten-minute
-verification expiry revoke eligibility until checks pass again. Coordinator startup
-and a new security generation require the whole designated pool to pass first.
-A separate read-only gate Job makes deployment wait for verification. Inspect
-`isolation-verifier` logs and preparation Pod readiness when a node remains ineligible.
-Node/kernel administrators remain inside the trusted computing base; policy or
-kubelet changes still require reviewed maintenance and deployment as described below.
+Before replacing a CA key or trust root, stop accepting `POST /v1/capture`
+requests and let outstanding attempts finish or terminate them. Replace the
+certificates, wait for the projected files to update and run
+`helmfile -e prod sync` again. Follow the [rollout procedure](#rollout-and-maintenance)
+before accepting new capture jobs.
 
-Production uses external PostgreSQL and S3. Configure `route` for an operator-owned
-Gateway API controller, HTTPS listener, redirects, client-IP trust and rate limits.
-Label its namespace `webshot.io/public-gateway=true`. Only the public port 8080 is
-routed; admin remains private. `deploy/gateway` contains an Envoy example. S3 must
-provide direct public/presigned access and replay CORS. No service relays downloads.
+In development, restart the nginx fixture Deployment after manually renewing
+its leaf certificates so nginx loads the new files.
+
+## Node verification
+
+The `isolation-verifier` Deployment runs `verify-isolation --mode controller`.
+Its `isolation-verifier` ServiceAccount can read and patch nodes, read through
+the Kubernetes node proxy and create probe Pods in `webshot-probe`. Restrict
+who can change or run this image and edit the Deployment. Only the verifier
+needs these privileges. `webshotd`, `egressd`, capture Pods and probe Pods
+do not receive them.
+
+Probe Pods run `captured --probe` with the same resource and isolation limits
+as capture Pods. They receive no ServiceAccount token and have a separate
+[quota](../deploy/charts/foundation/templates/quota.yaml). The scheduler
+waits for resources on the designated node.
+A finalizer keeps the probe Pod available for termination checks across
+verifier restarts and node loss.
+
+After `prepare-node` installs the profile, each node must pass isolation, PID,
+network and termination checks. The [verifier](../internal/isolation/controller.go)
+periodically checks node eligibility. A reboot, loss of readiness, profile
+installation failure or expired verification removes eligibility until checks
+pass again. On verifier startup or a change of verification generation, all
+designated nodes must pass before any becomes eligible. The verifier then
+checks newly designated nodes individually.
+
+The `webshot-verify-<generation>-<revision>` Job runs `verify-isolation --mode wait`
+under the read-only `verification-gate` ServiceAccount. Helm waits for this Job to
+succeed. For an ineligible node, check `isolation-verifier` logs and readiness
+of the node's `webshot-profile` Pod. Isolation depends on node and kernel
+administrators. Follow the maintenance procedure below when changing policy
+or kubelet settings.
+
+## Public traffic and replay
+
+Configure `route` for the operator's public Gateway. Configure its Gateway API
+controller, HTTPS listener, redirects, trusted proxy hops and client rate
+limits. Label its namespace `webshot.io/public-gateway=true`. Route traffic
+only to the `public` port of `webshotd`. Keep the admin API and capture
+protocol private. See the [Gateway guide](../deploy/gateway/README.md).
+
+Set `daemon.s3.public_base_url` to the public base URL for WACZ downloads.
+`webshotd` appends `<capture UUID>.wacz` to this URL. Replay clients fetch
+it directly, so enable anonymous reads and replay CORS. `webshotd` uses
+`daemon.s3.endpoint` for signed uploads and deletes.
 
 ## S3 credential rotation
 
-Webshot uses the current `/s3-credentials/credentials.json` for every signed
-request. The file uses the AWS process credential format with `Version` set
-to `1`, `AccessKeyId`, `SecretAccessKey`, and a future RFC 3339 `Expiration`.
-Include `SessionToken` when the issuer provides one. Webshot waits up to one
-minute for the first valid file. After startup, unusable credentials fail
-readiness and signing, and a valid replacement restores both. [Credential format](https://docs.aws.amazon.com/sdkref/latest/guide/feature-process-credentials.html)
+`webshotd` reads `/s3-credentials/credentials.json` for every signed request.
+Use the [AWS process credential format](https://docs.aws.amazon.com/sdkref/latest/guide/feature-process-credentials.html).
+The [credential reader](../internal/storage/credentialfile/file.go) checks
+`Version`, `AccessKeyId`, `SecretAccessKey` and a future RFC 3339 `Expiration`.
+Include `SessionToken` when the issuer provides one. The first valid file must
+arrive before the [startup deadline](../internal/daemon/readiness.go).
+After startup, unusable credentials fail readiness and signing, and a valid
+replacement restores both.
 
 Set one credential source in `instance.yaml`.
 
-- `s3Credentials.writer` runs a helper in each Webshot Pod. Pick its
+- `s3Credentials.writer` runs an S3 credential writer in each `webshotd` Pod. Pick its
   digest-pinned image in `images` with `writer.imageKey` and supply any
-  `writer.args`. The helper must replace the file atomically before expiry.
-  `writer.tokenAudience` gives only the helper a projected identity token
+  `writer.args`. The writer must replace the file atomically before expiry.
+  `writer.tokenAudience` gives only the writer a projected ServiceAccount token
   at `/s3-identity/token`. Optional `writer.config` is mounted read-only as
   `/s3-writer/writer.yaml`. Put issuer settings and identifiers there.
 - `s3Credentials.existingSecret` names a separate Secret in the `webshot`
@@ -126,7 +162,7 @@ Set one credential source in `instance.yaml`.
   [Secret volume updates](https://kubernetes.io/docs/concepts/configuration/secret/#using-secrets-as-files-from-a-pod)
 
 The bundled `s3-credential-writer` uses `token_exchange` for an HTTPS POST
-form and fills in `subject_token` from the mounted Pod token. It sends the
+form and fills in `subject_token` from the projected ServiceAccount token. It sends the
 returned `access_token` as a bearer token to `mint.url`, posts `mint.body`
 as JSON, and reads the returned credentials by the names in `mint.fields`.
 `mint.session_name_field` can name a field to fill with a generated session
@@ -136,75 +172,95 @@ name. The Yandex example configures these requests.
 
 1. Create a dedicated Yandex IAM service account and register the cluster's
    Kubernetes OIDC issuer and JWKS URL with Yandex workload identity federation.
-   Bind the `webshotd` service account in namespace `webshot` to the Yandex
-   account and use `urn:webshot:s3:yandex` as the allowed token audience.
+   Bind the `webshotd` ServiceAccount in namespace `webshot` to the Yandex
+   account. Match the allowed token audience to `s3Credentials.writer.tokenAudience`
+   in the [Yandex example](../deploy/values/yandex.example.yaml).
    [Yandex workload identity setup](https://yandex.cloud/en/docs/iam/operations/wlif/setup-wlif)
 2. Grant the dedicated account `iam.serviceAccounts.ephemeralAccessKeyAdmin`
    in its dedicated IAM folder and `storage.editor` on the archive bucket.
    Configure the bucket to accept ephemeral key authentication and provide
-   browser reads with replay CORS.
-   [Ephemeral key permissions](https://yandex.cloud/en/docs/iam/operations/authentication/manage-ephemeral-keys) · [S3 authentication options](https://yandex.cloud/en/docs/storage/s3/)
+   browser reads with replay CORS. See
+   [ephemeral key permissions](https://yandex.cloud/en/docs/iam/operations/authentication/manage-ephemeral-keys)
+   and [S3 authentication options](https://yandex.cloud/en/docs/storage/s3/).
 3. Copy the `daemon.s3` and `s3Credentials` blocks from
    [the Yandex example](../deploy/values/yandex.example.yaml) into `instance.yaml`.
    Replace all bucket and service account placeholders and supply the published
-   `images.s3-credential-writer` digest. The helper exchanges the Pod token
-   for an IAM token and requests a one-hour key scoped to uploads and deletes
+   `images.s3-credential-writer` digest. The writer exchanges the ServiceAccount token
+   for an IAM token and requests a temporary key scoped to uploads and deletes
    in that bucket. It schedules renewal from the expiry returned by Yandex.
    [Ephemeral key API](https://yandex.cloud/en/docs/iam/awscompatibility/api-ref/TemporaryAccessKey/createEphemeral)
 4. Test upload, deletion, and browser replay across a renewal in staging.
    The `s3-credential-writer` logs show the next expiry after replacement.
-   Drain capture admission for the production cutover below. Retire the old
+   Stop accepting new capture jobs for the production cutover below. Retire the old
    static S3 key once the new deployment renews successfully and the key has
    no other consumers.
 
 ## Rollout and maintenance
 
-Before changing capture images, security policy, or incompatible schema/configuration,
-stop public capture admission,
-drain/fail outstanding jobs, and scale the trusted daemons down. Then sync the
-reviewed stack and restore admission only after verification succeeds. Kubernetes does not apply a multi-resource security change atomically; draining is
-required before applying it. A migration
-failure requires repair and an explicit retry (delete the failed initialization
-Job, then sync); completed Jobs are not rerun on an unchanged apply. There is no
-automatic database rollback or claim of zero-downtime incompatible migrations.
-Production teardown likewise requires an explicit drained maintenance operation.
-Remove `capture.concurrency` from instance values when upgrading to scheduling
-based on per-pod resource requests.
+Use this procedure for changes to capture images or security policy and
+for incompatible schema or configuration changes.
 
-Capture metadata migration V0003 and shared state migration V0006 rebuild
-affected prefix trees from the stored keys. Keep `webshotd` and `egressd`
+1. Stop accepting new `POST /v1/capture` requests. Let outstanding jobs
+   finish or fail them and confirm Pod termination.
+2. Scale down `webshotd` and `egressd`. Kubernetes updates these resources
+   separately, so drain jobs before changing the security policy.
+3. Run `helmfile -e prod sync` with the reviewed values. Resume accepting
+   capture jobs only after verification succeeds.
+
+If a migration fails, repair the cause, delete the failed `webshot-migrate-<hash>`
+Job and run the sync again. Completed initialization Jobs with unchanged
+inputs do not run again. Plan for downtime during incompatible migrations.
+Migrations have no automatic rollback. Drain capture jobs before removing a
+production deployment.
+Remove `capture.concurrency` from instance values when upgrading to scheduling
+based on per-Pod resource requests.
+
+The prefix tree migrations for
+[capture metadata](../sql/schema/capture_meta_db/migrations/V0003__prefix_tree.sql)
+and [shared state](../sql/schema/shared_state_db/migrations/V0006__prefix_tree.sql)
+rebuild affected trees from the stored keys. Keep `webshotd` and `egressd`
 stopped until both migrations finish. Older binaries encode long URL
 components differently and can match unrelated paths.
 
-Capture metadata migration V0004 adds `archive_deletion` and shared state
-migration V0007 adds `purge_request`. Give the `webshotd` role select, insert,
-update and delete access to both tables before restarting the daemons.
+The purge migrations add
+[`archive_deletion`](../sql/schema/capture_meta_db/migrations/V0004__archive_deletions.sql)
+to capture metadata and
+[`purge_request`](../sql/schema/shared_state_db/migrations/V0007__purge_requests.sql)
+to shared state. Give the `webshotd` role select, insert,
+update and delete access to both tables before restarting `webshotd` and `egressd`.
 Resubmit any unfinished purges from older releases through the admin endpoint.
 The migrations leave existing deny rules alone.
 
-After the upgrade, `deny-and-purge` returns 202 once the deny rule and purge
-request commit together. Each scan moves up to `purge.delete_batch_size`
-capture IDs at a time from visible metadata to the deletion queue.
-`purge.job_timeout_sec` bounds each scan attempt and each individual archive
-delete. A timeout or restart leaves unfinished work available for retry.
-An archive can remain accessible through its direct S3 URL until deletion
-succeeds.
+After the upgrade, [`deny-and-purge`](../schema/admin/webshot.yaml) accepts
+the request once the deny rule and purge request commit together.
+`webshotd` scans for captures matching the policy prefix. Each batch removes
+up to `daemon.purge.delete_batch_size` capture rows
+and queues their UUIDs for WACZ deletion. `daemon.purge.job_timeout_sec` sets
+a timeout for each scan attempt and each S3 deletion. A timeout or restart
+leaves unfinished work available for retry. A WACZ can remain accessible at
+its public URL until S3 deletion succeeds.
 
 Kubernetes deadlines assume a functioning node runtime. For unconfirmed termination,
-identify the persisted attempt, pod UID and node; recover the kubelet or fence the
-node and prove the processes cannot run before an audited reservation release.
+identify the attempt in PostgreSQL, the Pod UID and the node. Recover the
+kubelet or fence the node. Prove that the processes cannot run before releasing
+the reservation and record the evidence for audit.
 Never force-delete a finalizer just to recover capacity on an unreachable node.
 Alert on `capture_termination_unconfirmed` and inspect `capture_reservations`.
-The gateway Cilium deny policy reserves cluster/node ports 80 and 443 against
-browser requests; keep database and DNS connectivity on their separate ports.
+The [`egressd-cluster-destinations` policy](../deploy/charts/foundation/templates/network.yaml)
+blocks browser requests to cluster and node addresses on the standard HTTP
+and HTTPS ports. Keep database and DNS traffic on separate ports.
 
-Deployment identities are `foundation`, `initialization`, and `daemon` in
-`webshot-infra`; the daemon chart is `deploy/charts/daemon` (`webshot-daemon`).
-Daemon settings live under `daemon`, and its credential reference is
-`credentials.daemon`, defaulting to `dev-daemon` in development and
-`webshot-daemon` in production. Workload labels and selectors use `program`.
-These identities require a fresh deployment: deliberately recreate existing
-releases and resources rather than upgrading them under renamed identities.
-Set `route.namespace` to match your Gateway; its default is `gateway-infra`.
-Operation failure metrics and logs attribute errors with the `component` label
-and field.
+## Helm release names and settings
+
+The `foundation`, `initialization` and `daemon` Helm releases use the
+`webshot-infra` namespace. The `daemon` release uses the `webshot-daemon`
+chart in `deploy/charts/daemon`. Configure `webshotd` under `daemon`.
+The [development](../deploy/values/dev.yaml) and [production](../deploy/values/prod.yaml)
+values set its database Secret reference in `credentials.daemon`. Workload
+labels and selectors use `program`. If an older deployment uses other names,
+recreate the releases and resources under the current names. Renaming them
+requires a fresh deployment.
+
+Set `route.namespace` to the public Gateway's namespace. See
+[observability](observability.md) for the `component`
+field in operation failure logs and metrics.

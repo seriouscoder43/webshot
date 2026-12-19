@@ -271,7 +271,7 @@ func (s *Store) PrefixPage(
 	morePrev, moreNext := false, false
 
 	if c != nil && c.Direction == "previous" {
-		// Give the boundary link a slot only if it has rows before the cursor.
+		// Count the boundary link only if it has captures before the cursor.
 		// Earlier links are filled from their newest captures.
 		include := false
 
@@ -323,7 +323,7 @@ func (s *Store) PrefixPage(
 		if c != nil {
 			from, dir = *c.Link, "next"
 
-			// A within-link continuation occupies one slot in the link budget.
+			// If this page continues the previous link, count it toward the page limit.
 			if c.T != nil {
 				links = append(links, *c.Link)
 				n--

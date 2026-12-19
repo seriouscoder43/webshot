@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// A pod can start while IPv6 duplicate-address detection is still in progress.
+// A Pod can start while IPv6 duplicate-address detection is still in progress.
 // Launching Chromium then races its first requests against an address change,
 // which aborts those requests with ERR_NETWORK_CHANGED, including IPv4 traffic.
 func waitForNetwork(ctx context.Context, path string) error {
@@ -19,7 +19,7 @@ func waitForNetwork(ctx context.Context, path string) error {
 	for {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return fmt.Errorf("read pod address state: %w", err)
+			return fmt.Errorf("read Pod address state: %w", err)
 		}
 
 		ready := true
@@ -27,16 +27,16 @@ func waitForNetwork(ctx context.Context, path string) error {
 		for line := range strings.Lines(string(data)) {
 			fields := strings.Fields(line)
 			if len(fields) != 6 {
-				return fmt.Errorf("invalid pod address state")
+				return fmt.Errorf("invalid Pod address state")
 			}
 
 			flags, err := strconv.ParseUint(fields[4], 16, 32)
 			if err != nil {
-				return fmt.Errorf("invalid pod address flags: %w", err)
+				return fmt.Errorf("invalid Pod address flags: %w", err)
 			}
 
 			if flags&0x08 != 0 { // IFA_F_DADFAILED
-				return fmt.Errorf("pod address initialization failed")
+				return fmt.Errorf("Pod address initialization failed")
 			}
 
 			if flags&0x40 != 0 { // IFA_F_TENTATIVE

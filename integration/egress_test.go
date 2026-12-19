@@ -90,7 +90,7 @@ func gatewayAttempt(t *testing.T, db *store.Store) store.Attempt {
 	return a
 }
 
-func TestHTTPSPolicyOutsideWorker(t *testing.T) {
+func TestEgressdEnforcesHTTPSPolicy(t *testing.T) {
 	db, c := database(t)
 	ca, roots := gatewayCertificate(t)
 	var hits atomic.Int64
@@ -175,7 +175,7 @@ func TestHTTPSPolicyOutsideWorker(t *testing.T) {
 
 	if resp, err := client.Get("https://test-target/public"); err == nil {
 		resp.Body.Close()
-		t.Fatal("revoked capability accepted")
+		t.Fatal("egressd accepted a revoked attempt token")
 	}
 
 	if hits.Load() != 1 {
@@ -183,7 +183,7 @@ func TestHTTPSPolicyOutsideWorker(t *testing.T) {
 	}
 }
 
-func TestGatewayBudgetAndGeneration(t *testing.T) {
+func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 	db, c := database(t)
 	c.Crawler.SizeLimitBytes = 1 << 20
 	c.Crawler.NetworkRatio = 1
@@ -270,7 +270,7 @@ func TestGatewayBudgetAndGeneration(t *testing.T) {
 
 	if resp, err = client.Get("https://test-target/large"); err == nil {
 		resp.Body.Close()
-		t.Fatal("new process adopted old gateway capability")
+		t.Fatal("restarted egressd accepted a token bound to the previous instance")
 	}
 }
 

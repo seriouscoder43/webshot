@@ -1,4 +1,4 @@
-// s3-credential-writer exchanges a pod identity for expiring S3 credentials.
+// s3-credential-writer exchanges a projected ServiceAccount token for expiring S3 credentials.
 package main
 
 import (
@@ -20,7 +20,7 @@ import (
 
 func main() {
 	path := flag.String("config", "/s3-writer/writer.yaml", "credential issuer configuration file")
-	identity := flag.String("identity-file", "/s3-identity/token", "projected identity token file")
+	identity := flag.String("identity-file", "/s3-identity/token", "projected ServiceAccount token file")
 	output := flag.String("output", credentialfile.Path, "S3 credential file to replace")
 	flag.Parse()
 
@@ -32,7 +32,7 @@ func main() {
 
 func run(path, identityPath, outputPath string) error {
 	if !filepath.IsAbs(identityPath) || !filepath.IsAbs(outputPath) {
-		return errors.New("identity and output file paths must be absolute")
+		return errors.New("token and credential file paths must be absolute")
 	}
 	var settings issuerConfig
 	if err := config.DecodeFile(path, &settings); err != nil {

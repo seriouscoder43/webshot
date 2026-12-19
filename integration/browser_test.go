@@ -75,7 +75,7 @@ func clusterCapture(t *testing.T, path string) store.Job {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	t.Fatal("capture did not complete before its enforced deadline")
+	t.Fatal("capture job did not finish within the 90-second polling timeout")
 
 	return j
 }

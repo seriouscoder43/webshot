@@ -1,5 +1,5 @@
--- The first label is the common root. Lock the possible deny prefixes
--- from the first host label through the bounded depth used by purges.
+-- Skip the common root. Lock ancestor policy prefixes from the first
+-- hostname label through the maximum lock depth ($2).
 with target as (select text2ltree($1) as tree)
 
 select pg_advisory_xact_lock_shared(735494, hashtext(subpath(tree, 0, depth)::text))

@@ -1,4 +1,4 @@
-// Package link preserves Webshot's normalized URL and PostgreSQL prefix keys.
+// Package link normalizes links for search and derives policy prefixes.
 package link
 
 import (
@@ -20,8 +20,8 @@ var ErrInvalid = errors.New("invalid link")
 var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 var urlBytesMax atomic.Int64
 
-// Link holds the capture key and the hostname and path used to derive policy
-// prefixes. Key retains the query and is shared by HTTP and HTTPS captures.
+// Link holds the normalized link in Key, including the query but without the
+// scheme. Policy checks use only Host and Path.
 type Link struct {
 	Key, Host, Path string
 }
@@ -39,8 +39,8 @@ func Init(maxBytes int) error {
 	return nil
 }
 
-// Parse accepts a bare hostname or an HTTP(S) URL and derives a scheme-less
-// capture key. It checks the byte budget before parsing and after serialization.
+// Parse normalizes a submitted link with or without an HTTP or HTTPS scheme.
+// It checks the byte limit before parsing and after serialization.
 func Parse(input string) (Link, error) {
 	maxBytes := int(urlBytesMax.Load())
 
@@ -148,7 +148,7 @@ func Tree(prefix string) string {
 	return b.String()
 }
 
-// PrefixUpper returns the exclusive end of a prefix range in PostgreSQL's C
+// PrefixUpper returns the exclusive end of a search prefix range in PostgreSQL's C
 // collation. A nil result leaves the range without an upper bound.
 func PrefixUpper(prefix string) *string {
 	b := []byte(prefix)

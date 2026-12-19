@@ -9,7 +9,7 @@ import (
 )
 
 // CheckIsolation verifies process privileges and expected kernel denials
-// before the worker can fetch an assignment.
+// before captured can fetch an assignment.
 func CheckIsolation() error {
 	if os.Getuid() == 0 {
 		return fmt.Errorf("capture must run as non-root")

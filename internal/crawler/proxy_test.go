@@ -45,7 +45,7 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 				string,
 				bool,
 			) (string, error) {
-				return "link prefix in denylist", nil
+				return "link matches a denylist rule", nil
 			},
 		),
 	}
@@ -86,7 +86,7 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 		detail, message string
 	}{
 		{"net::ERR_CONNECTION_REFUSED", "navigation: net::ERR_CONNECTION_REFUSED"},
-		{"seed returned HTTP 404", "navigation: seed returned HTTP 404"},
+		{"HTTP 404", "navigation: HTTP 404"},
 		{"https://user:password@private.internal/?token=secret", "page navigation failed"},
 	} {
 		err := &navigationError{detail: tc.detail, noResponse: true}

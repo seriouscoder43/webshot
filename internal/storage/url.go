@@ -8,8 +8,8 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 )
 
-// DownloadURL combines the configured public origin with the capture's object
-// key. Replay clients fetch the WACZ directly from this origin.
+// DownloadURL appends the WACZ object key to the public base URL.
+// Replay clients fetch this URL directly without a signature.
 func DownloadURL(
 	c config.Config,
 	_ *http.Request,

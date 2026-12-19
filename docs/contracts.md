@@ -1,40 +1,39 @@
-# Contracts: API, schemas, SQL
+# API and SQL contracts
 
-Use this when changing HTTP APIs, schema, SQL, or when preparing commits.
+Use this guide when changing an HTTP API, schema or SQL query and when
+preparing a commit.
 
 ## HTTP API and DTO schemas
 
-Source-of-truth schemas live under `schema/`:
+| Contract | OpenAPI source |
+| --- | --- |
+| Public API | `schema/public/webshot.yaml` |
+| Admin API | `schema/admin/webshot.yaml` |
+| Capture protocol | `schema/internal/capture.yaml` |
+| Shared request and error types | `schema/common/common.yaml` |
 
-- Public API: `schema/public/webshot.yaml`
-- Admin API: `schema/admin/webshot.yaml`
-- Internal capture protocol: `schema/internal/capture.yaml`
-- Shared DTOs: `schema/common/common.yaml`
+Run `go generate ./internal/api` to generate Go types from the public,
+shared and capture protocol schemas. The generator uses oapi-codegen and
+`uuid.UUID`. `webshotd` uses standard JSON v2 and rejects unknown request
+fields.
 
-Public DTOs are generated into `internal/api/` by `go generate ./internal/api`.
-The generator uses oapi-codegen with the standard `uuid.UUID` type. The service
-uses standard JSON v2 and rejects unknown request fields. OpenAPI remains YAML
-because that is its native source format; service and runtime settings are YAML.
-
-When a schema changes, keep these aligned in the same change:
-
-- schema source files
-- handler and business logic
-- SQL shapes, when relevant
-- service tests
+Update each schema together with the affected handlers and queries. Check
+query parameters and returned columns. Update the tests in the relevant Go
+packages and `integration/` in the same change.
 
 ## SQL contracts
 
-- Database bootstrap schemas live under:
-  - `sql/schema/capture_meta_db/`
-  - `sql/schema/shared_state_db/`
-- Query contracts live in `sql/query/*.sql`.
+Database migrations live in `sql/schema/capture_meta_db/` and
+`sql/schema/shared_state_db/`. Query contracts live in `sql/query/*.sql`.
 
-SQL is embedded directly into the Go service. Both pgx pools connect to primary
-endpoints; replica routing and failover belong to the database infrastructure.
-pgmigrate still owns migration history and its native YAML settings.
+The Go commands embed SQL queries. Both `webshotd` connection pools use
+primary endpoints. The database infrastructure handles failover and replica
+routing. The migration Job runs pgmigrate with its native YAML settings.
+pgmigrate tracks migration history.
 
-The `webshot_schema_contract` singleton is checked by both daemons at startup.
-Increase its version in a migration when changing incompatible runtime contracts,
-and update the daemon's expected version in the same change. pgmigrate still owns
-migration history; the singleton is a compatibility guard, not a migration runner.
+Each database has a `webshot_schema_contract` row with the schema version
+expected by the Go commands. At startup `webshotd` checks the capture metadata
+database (`capture_meta_db`) and the shared state database (`shared_state_db`).
+`egressd` checks only shared state. For an incompatible change, increase the
+affected database's version in a migration and update `captureSchemaVersion`
+or `SharedSchemaVersion` in `internal/store` in the same change.

@@ -1,4 +1,4 @@
-# Replace the storage and s3Credentials blocks in instance.yaml with these values.
+# Replace the daemon.s3 and s3Credentials blocks in instance.yaml with these values.
 daemon:
   s3:
     endpoint: https://storage.yandexcloud.net

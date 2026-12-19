@@ -35,7 +35,7 @@ func stackExecute(ctx context.Context, root, mode string, stdout, stderr io.Writ
 		return vm.guest(ctx, stdout, stderr, args...)
 	}
 	if mode != "ci" {
-		return fmt.Errorf("local Docker and kind require dev or ci mode")
+		return fmt.Errorf("cluster commands require dev or ci mode")
 	}
 	cmd := command(ctx, root, args...)
 	withoutEnv(cmd, "DOCKER_HOST", "DOCKER_CONTEXT")
@@ -44,7 +44,7 @@ func stackExecute(ctx context.Context, root, mode string, stdout, stderr io.Writ
 	return cmd.Run()
 }
 
-// compose manages the CI registry on the runner's Docker daemon. The dev guest
+// compose manages the CI registry on the GitHub Actions runner's Docker daemon. The dev guest
 // runs its registry as a service instead.
 func compose(ctx context.Context, root string, args ...string) error {
 	return stackExecute(ctx, root, "ci", os.Stdout, os.Stderr,

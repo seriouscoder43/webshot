@@ -1,6 +1,15 @@
 openapi: 3.0.3
 info:
   title: Webshot Admin API
+  description: |
+    A policy prefix matches whole hostname labels and path segments. A host
+    rule for `example.com` covers its subdomains. A rule for `example.com/news`
+    matches `example.com/news/today` but excludes `example.com/newsletter`.
+    The scheme, port, query and fragment do not affect policy matching.
+
+    Each check looks at one list. In ordinary mode an allowlist match takes
+    precedence over a denylist match. In allowlist-only mode a link needs an
+    allowlist match and a denylist match blocks it.
   version: unversioned
 servers:
   - url: /
@@ -8,12 +17,8 @@ paths:
   /v1/allowlist/check:
     post:
       operationId: checkAllowlist
-      summary: Check whether a link is allowlisted
-      description: |
-        Checks whether the provided link matches the current allowlist.
-
-        The service normalizes the link
-        scheme-insensitively and checks the derived allowlist prefix.
+      summary: Check for an allowlist match
+      description: Checks the link against allowlist policy prefixes only.
       requestBody:
         required: true
         content:
@@ -29,7 +34,7 @@ paths:
                   link: example.com/a?b=1
       responses:
         '204':
-          description: Link is allowlisted.
+          description: An allowlist rule matched.
         '400':
           description: Missing or invalid request body.
           content:
@@ -37,7 +42,7 @@ paths:
               schema:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
         '403':
-          description: Link is not allowlisted.
+          description: No allowlist rule matched.
         '500':
           description: Internal server error.
           content:
@@ -47,12 +52,8 @@ paths:
   /v1/allowlist/add:
     post:
       operationId: addAllowlistPrefix
-      summary: Allow a link prefix
-      description: |
-        Normalizes the provided link, derives a host+path prefix, and inserts it into
-        the allowlist. The operation is idempotent.
-
-        Port and query are ignored for allowlisting; only the normalized link prefix is used.
+      summary: Add a policy prefix to the allowlist
+      description: Adds the policy prefix derived from the link if it is absent.
       requestBody:
         required: true
         content:
@@ -68,7 +69,7 @@ paths:
                   link: bucher.de
       responses:
         '204':
-          description: Prefix is present in the allowlist.
+          description: The policy prefix is present in the allowlist.
         '400':
           description: Missing or invalid request body.
           content:
@@ -84,12 +85,8 @@ paths:
   /v1/allowlist/remove:
     post:
       operationId: removeAllowlistPrefix
-      summary: Remove a link prefix from the allowlist
-      description: |
-        Normalizes the provided link, derives a host+path prefix, and removes it from
-        the allowlist. The operation is idempotent.
-
-        Port and query are ignored for allowlisting; only the normalized link prefix is used.
+      summary: Remove a policy prefix from the allowlist
+      description: Removes the exact rule derived from the link if present. Broader rules can still match.
       requestBody:
         required: true
         content:
@@ -105,7 +102,7 @@ paths:
                   link: bucher.de
       responses:
         '204':
-          description: Prefix is absent from the allowlist.
+          description: The policy prefix is absent from the allowlist.
         '400':
           description: Missing or invalid request body.
           content:
@@ -121,12 +118,8 @@ paths:
   /v1/denylist/check:
     post:
       operationId: checkDenylist
-      summary: Check whether a link is denylisted
-      description: |
-        Checks whether the provided link is allowed under the current denylist.
-
-        The service normalizes the link
-        scheme-insensitively and checks the derived denylist prefix.
+      summary: Check for a denylist match
+      description: Checks the link against denylist policy prefixes only.
       requestBody:
         required: true
         content:
@@ -142,7 +135,7 @@ paths:
                   link: example.com/a?b=1
       responses:
         '204':
-          description: Link is allowed (not denylisted).
+          description: No denylist rule matched.
         '400':
           description: Missing or invalid request body.
           content:
@@ -150,7 +143,7 @@ paths:
               schema:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
         '403':
-          description: Link is denylisted.
+          description: A denylist rule matched.
         '500':
           description: Internal server error.
           content:
@@ -160,12 +153,12 @@ paths:
   /v1/denylist/deny-and-purge:
     post:
       operationId: denyAndPurgePrefix
-      summary: Deny a link prefix and enqueue purge
+      summary: Add a denylist rule and queue a purge
       description: |
-        Normalizes the provided link, derives a link prefix, inserts it into the
-        denylist, and enqueues background purge of all captures matching that prefix.
-
-        Port and query are ignored for denylisting; only the normalized link prefix is used.
+        Commits the deny rule and the purge request for the link's policy
+        prefix together. A background scan removes matching capture metadata
+        and queues the WACZ files for deletion. Direct download URLs can still
+        work until S3 deletion succeeds.
       requestBody:
         required: true
         content:
@@ -181,7 +174,7 @@ paths:
                   link: bucher.de
       responses:
         '202':
-          description: Purge successfully enqueued for the normalized prefix.
+          description: Deny rule saved and purge queued.
         '400':
           description: Missing or invalid request body.
           content:

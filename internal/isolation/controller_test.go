@@ -99,11 +99,11 @@ func TestNodeLifecycle(t *testing.T) {
 	}
 	v.passed["intel"] = verified{nodes[0].identity(), time.Now()}
 	if step() || nodes[0].Metadata.Labels[eligibility] != "" {
-		t.Fatal("initial verification granted before the full mixed set passed")
+		t.Fatal("nodes became eligible before both architectures passed verification")
 	}
 	v.passed["arm"] = verified{nodes[1].identity(), time.Now()}
 	if !step() || nodes[0].Metadata.Labels[eligibility] != s.Generation || nodes[1].Metadata.Labels[eligibility] != s.Generation {
-		t.Fatal("mixed verified nodes were not admitted")
+		t.Fatal("verified nodes of both architectures should be eligible")
 	}
 	nodes[1].Status.NodeInfo.BootID = "boot-2"
 	if step() || nodes[1].Metadata.Labels[eligibility] != "" || nodes[0].Metadata.Labels[eligibility] != s.Generation {
@@ -111,11 +111,11 @@ func TestNodeLifecycle(t *testing.T) {
 	}
 	v.passed["arm"] = verified{nodes[1].identity(), time.Now()}
 	if !step() || nodes[1].Metadata.Labels[eligibility] != s.Generation {
-		t.Fatal("reverified new boot was not admitted automatically")
+		t.Fatal("rebooted node did not regain eligibility after verification")
 	}
 	installed["arm"] = false
 	if step() || nodes[1].Metadata.Labels[eligibility] != "" {
-		t.Fatal("installer failure did not revoke eligibility")
+		t.Fatal("prepare-node failure did not revoke eligibility")
 	}
 	installed["arm"] = true
 	v.passed["arm"] = verified{nodes[1].identity(), time.Now().Add(-11 * time.Minute)}

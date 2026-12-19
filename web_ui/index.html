@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Webshot UI</title>
+    <title>Webshot</title>
     <link rel="stylesheet" href="/style.css" />
     <script src="/vendor/htmx.min.js"></script>
     <script src="/vendor/response-targets.min.js"></script>
@@ -17,9 +17,9 @@
   </head>
   <body hx-ext="response-targets, client-side-templates">
     <header class="topbar">
-      <h1>Webshot UI</h1>
+      <h1>Webshot</h1>
       <nav class="links">
-        <a href="/rapidoc">API Docs</a>
+        <a href="/rapidoc">Public API</a>
         <a href="/openapi/public/webshot.yaml">OpenAPI</a>
       </nav>
     </header>
@@ -48,7 +48,7 @@
       </section>
 
       <section class="card">
-        <h2>Search (Exact)</h2>
+        <h2>Search by exact link</h2>
         <form
           id="search-url-form"
           hx-get="/v1/capture"
@@ -70,7 +70,7 @@
       </section>
 
       <section class="card">
-        <h2>Search (Prefix)</h2>
+        <h2>Search by link prefix</h2>
         <form
           id="search-prefix-form"
           hx-get="/v1/capture/prefix"
@@ -81,7 +81,7 @@
           hx-swap="innerHTML"
         >
           <label>
-            Prefix
+            Link prefix
             <input name="prefix" type="text" placeholder="example.com/a" required />
           </label>
           <div class="row">
@@ -92,7 +92,7 @@
       </section>
     </main>
 
-    <!-- Capture job response: start polling job status -->
+    <!-- Poll with the job UUID returned by POST /v1/capture. -->
     <template id="tpl_capture_job">
       {% if error and error.message %}
       <div class="error">
@@ -101,9 +101,9 @@
       {% else %}
       <div class="job">
         <div class="job-meta">
-          <div><span class="k">Job</span> <span class="v mono">{{ uuid }}</span></div>
+          <div><span class="k">Job UUID</span> <span class="v mono">{{ uuid }}</span></div>
           <div><span class="k">Link</span> <span class="v">{{ link }}</span></div>
-          <div><span class="k">Status</span> <span class="v">{{ status }}</span></div>
+          <div><span class="k">Initial status</span> <span class="v">{{ status }}</span></div>
         </div>
         <div
           class="job-status"
@@ -115,36 +115,17 @@
           nunjucks-template="tpl_job_status"
           hx-target-error="this"
         >
-          Polling...
+          Checking job status...
         </div>
       </div>
       {% endif %}
     </template>
 
-    <!-- Job status response (CaptureJob): keep polling while pending/running -->
+    <!-- Poll pending and running jobs. A failed job carries an error inside CaptureJob. -->
     <template id="tpl_job_status">
-      {% if retry_after_sec and uuid %}
-      <div
-        class="job-status"
-        hx-get="/v1/capture/jobs/{{ uuid }}"
-        hx-trigger="load delay:{{ retry_after_sec }}s"
-        hx-target="this"
-        hx-swap="outerHTML"
-        hx-ext="response-targets, client-side-templates"
-        nunjucks-template="tpl_job_status"
-        hx-target-error="this"
-      >
-        <span class="badge pending">retrying</span>
-        <span class="mono">{{ uuid }}</span>
-        {% if error and error.message %}
-        <pre class="pre">{{ error.message }}; retrying in {{ retry_after_sec }}s</pre>
-        {% else %}
-        <pre class="pre">retrying in {{ retry_after_sec }}s</pre>
-        {% endif %}
-      </div>
-      {% elif error and error.message %}
+      {% if error and error.message %}
       <div class="job-status terminal">
-        <span class="badge failed">error</span>
+        <span class="badge failed">Could not check job status</span>
         <pre class="pre">{{ error.message }}</pre>
       </div>
       {% elif status == "pending" or status == "running" %}
@@ -165,7 +146,7 @@
       <div class="job-status terminal">
         <span class="badge {{ status }}">{{ status }}</span>
         {% if result and result.uuid %}
-        <a class="mono" href="/vendor/replaywebpage/replay/{{ result.uuid }}">capture {{ result.uuid }}</a>
+        <a class="mono" href="/vendor/replaywebpage/replay/{{ result.uuid }}">Replay capture {{ result.uuid }}</a>
         {% else %}
         <span class="mono">{{ uuid }}</span>
         {% endif %}
@@ -181,7 +162,7 @@
       {% endif %}
     </template>
 
-    <!-- Exact search response: PagedFindCapturesByUrlResponse -->
+    <!-- PagedFindCapturesByLinkResponse lists captures of one normalized link. -->
     <template id="tpl_search_url">
       {% if error and error.message %}
       <div class="error">
@@ -190,7 +171,7 @@
       {% else %}
       <div class="table">
         <div class="thead">
-          <div>UUID</div>
+          <div>Capture UUID</div>
           <div>Created</div>
         </div>
         {% for item in items %}
@@ -238,7 +219,7 @@
       {% endif %}
     </template>
 
-    <!-- Prefix search response: PagedFindCapturesByPrefixResponse -->
+    <!-- Group PagedFindCapturesByPrefixResponse items by normalized link. -->
     <template id="tpl_search_prefix">
       {% if error and error.message %}
       <div class="error">
@@ -247,7 +228,7 @@
       {% else %}
       <div class="prefix-groups">
         <div class="prefix-capture-head">
-          <div>UUID</div>
+          <div>Capture UUID</div>
           <div>Created</div>
         </div>
         {% for item in items %}

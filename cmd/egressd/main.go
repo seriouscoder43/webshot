@@ -39,7 +39,7 @@ func run() error {
 	path := flag.String(
 		"config",
 		"/config/egress.yaml",
-		"gateway YAML configuration",
+		"egressd YAML configuration file",
 	)
 	flag.Parse()
 	var s Config
@@ -48,7 +48,7 @@ func run() error {
 	}
 
 	if s.Listen == "" || s.DSNFile == "" || s.SizeMiB <= 0 || s.SizeMiB > 1024 || s.NetworkRatio <= 0 || s.NetworkRatio > 1000 {
-		return fmt.Errorf("invalid gateway limits or endpoints")
+		return fmt.Errorf("invalid egressd limits or endpoints")
 	}
 
 	if err := link.Init(s.URLBytesMax); err != nil {
@@ -79,7 +79,7 @@ func run() error {
 
 	if s.UpstreamCA != "" {
 		// Extend trust for upstream HTTPS independently of the CA used to
-		// present certificates to capture workers.
+		// issue certificates for Chromium.
 		roots, err = x509.SystemCertPool()
 		if err != nil {
 			return err

@@ -15,7 +15,7 @@ import (
 )
 
 // Reconcile advances scheduling and returns attempts ready for result handling
-// or cleanup. Waiting and running pods hold no PostgreSQL session lock.
+// or cleanup. Neither waiting for a Pod nor running Chromium holds a session lock.
 func (r *Runner) Reconcile(ctx context.Context, reservations []store.Reservation) ([]uuid.UUID, error) {
 	var ready []uuid.UUID
 	var live []store.Reservation
@@ -72,8 +72,8 @@ func podStopped(p kube.Pod) bool {
 	return p.Metadata.DeletionTimestamp != nil || p.Status.Phase == "Failed" || p.Status.Phase == "Succeeded"
 }
 
-// advance owns only one bounded reconciliation step. A replica can resume it
-// using the recorded UID, creation intent and deadline after an interruption.
+// advance handles one scheduling step. Another webshotd replica can resume
+// from the saved Pod UID, creation_requested flag and attempt deadline.
 func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 	lock, err := r.DB.LockAttempt(ctx, id)
 	if err != nil || lock == nil {
@@ -92,10 +92,10 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 	p, err := r.Kube.Get(ctx, a)
 	if errors.Is(err, kube.ErrNotFound) {
 		if !a.Deadline.IsZero() {
-			return nil // Result handling will revoke this worker on the next pass.
+			return nil // webshotd revokes the attempt token when it processes the result.
 		}
 		if a.PodUID != "" || a.CreationRequested {
-			return failBeforeStart(ctx, lock, fmt.Errorf("capture pod creation or existence is unconfirmed"))
+			return failBeforeStart(ctx, lock, fmt.Errorf("cannot confirm whether Kubernetes created the capture Pod"))
 		}
 		return r.createPod(ctx, a, lock)
 	}
@@ -103,7 +103,7 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	if p.Metadata.UID == "" || (a.PodUID != "" && a.PodUID != p.Metadata.UID) {
-		return failBeforeStart(ctx, lock, fmt.Errorf("capture pod identity mismatch"))
+		return failBeforeStart(ctx, lock, fmt.Errorf("capture Pod UID differs from the recorded UID"))
 	}
 	if err = r.recordPod(ctx, a, p); err != nil {
 		return err
@@ -127,8 +127,8 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 		if !time.Now().Before(deadline) {
 			return failBeforeStart(ctx, lock, context.DeadlineExceeded)
 		}
-		// Persist activation before the required Secret can exist. A canceled
-		// unactivated attempt can never have started a container.
+		// Record the deadline before creating the Secret. Without the Secret
+		// Kubernetes cannot start the container.
 		started, err := r.DB.StartAttempt(ctx, a, deadline)
 		if err != nil || !started {
 			return err
@@ -143,7 +143,7 @@ func (r *Runner) createPod(ctx context.Context, a store.Attempt, lock *store.Att
 	}
 
 	// An API timeout may conceal a successful create. Only a definitive
-	// rejection makes it safe to clear the intent and release the attempt.
+	// rejection lets us clear creation_requested and release the reservation.
 	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.ID, true)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
@@ -165,11 +165,11 @@ func (r *Runner) recordPod(ctx context.Context, a store.Attempt, p kube.Pod) err
 		return nil
 	}
 	if p.Metadata.UID == "" {
-		return fmt.Errorf("capture pod has no UID")
+		return fmt.Errorf("capture Pod has no UID")
 	}
 	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_pod_uid"), a.ID, p.Metadata.UID)
 	if err == nil && tag.RowsAffected() != 1 {
-		return fmt.Errorf("capture pod identity mismatch")
+		return fmt.Errorf("capture Pod UID differs from the recorded UID")
 	}
 	return err
 }

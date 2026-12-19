@@ -15,8 +15,9 @@ import (
 
 var ErrQueueFull = errors.New("capture queue is full")
 
-// Attempt holds a job's durable worker identity. A zero deadline means the
-// worker has yet to start. Reserved keeps the attempt visible until cleanup.
+// Attempt records the token, Pod and result for one capture job. A zero
+// deadline means webshotd has not issued the Secret needed to start captured.
+// Reserved keeps the attempt visible to webshotd until cleanup completes.
 type Attempt struct {
 	ID                            uuid.UUID
 	Link, Token, PodUID           string
@@ -49,8 +50,8 @@ func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
 	return a, err
 }
 
-// Stage creates a durable attempt for the oldest pending job without a pod.
-// The job stays pending until StartAttempt records the worker's deadline.
+// Stage records an attempt for the oldest pending job without an attempt row.
+// The job stays pending until StartAttempt records its deadline.
 func (s *Store) Stage(ctx context.Context) (uuid.UUID, error) {
 	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
@@ -88,7 +89,7 @@ func (s *Store) Stage(ctx context.Context) (uuid.UUID, error) {
 	return id, tx.Commit(ctx)
 }
 
-// StartAttempt arms the capability and marks the job running together.
+// StartAttempt sets the attempt deadline and marks the job running in one transaction.
 func (s *Store) StartAttempt(ctx context.Context, a Attempt, deadline time.Time) (bool, error) {
 	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
@@ -188,7 +189,7 @@ func (l *AttemptLock) Monitor(ctx context.Context) (context.Context, func() erro
 	}
 }
 
-// Reservation is the small snapshot used to reconcile live and retiring workers.
+// Reservation holds the fields webshotd needs to schedule or clean up a capture Pod.
 type Reservation struct {
 	ID             uuid.UUID
 	Status, PodUID string
@@ -196,7 +197,7 @@ type Reservation struct {
 	HasResult      bool
 }
 
-// Active lists reservations, including terminal jobs still awaiting worker cleanup.
+// Active lists reserved attempts, including finished jobs awaiting Pod cleanup.
 func (s *Store) Active(ctx context.Context) ([]Reservation, error) {
 	rows, err := s.Shared.Query(ctx, sql.Query("select_reserved_attempts"))
 	if err != nil {
@@ -215,14 +216,14 @@ func (s *Store) Revoke(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-// Revoke confirms ownership before worker cleanup starts.
+// Revoke disables the attempt token using the session that holds the lock.
 func (l *AttemptLock) Revoke(ctx context.Context) error {
 	_, err := l.conn.Exec(ctx, sql.Query("revoke_capture_attempt"), l.id)
 	return err
 }
 
-// Release returns the reservation and discards the worker result. The caller
-// must establish that worker cleanup is complete before releasing capacity.
+// Release clears the reservation and discards the saved attempt result.
+// Call it only after confirming Pod cleanup.
 func (l *AttemptLock) Release(ctx context.Context) error {
 	_, err := l.conn.Exec(ctx, sql.Query("release_capture_attempt"), l.id)
 	return err

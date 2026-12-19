@@ -122,7 +122,7 @@ func (c *cdpClient) read() {
 				ch <- m
 			}
 		} else {
-			// The collector can be waiting on a command while processing an event.
+			// The browser event loop can be waiting for a command reply while handling an event.
 			// Fail the capture on overflow so the reader never waits on that queue.
 			select {
 			case c.events <- m:

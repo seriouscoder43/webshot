@@ -58,7 +58,7 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			pod.Metadata.UID = "scheduled-worker"
+			pod.Metadata.UID = "scheduled-pod"
 			pod.Status.Phase = "Pending"
 			_ = json.MarshalWrite(w, pod)
 		case req.Method == "GET" && filepath.Base(filepath.Dir(req.URL.Path)) == "pods" && pod.Metadata.UID != "":
@@ -89,7 +89,7 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Certificate[0]}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(tokenPath, []byte("controller-test"), 0600); err != nil {
+	if err := os.WriteFile(tokenPath, []byte("webshotd-test"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	runner := &remote.Runner{
@@ -117,27 +117,27 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 			t.Fatalf("reconcile: %v %v", ready, err)
 		}
 	}
-	step() // Create a pod on a full node.
+	step() // Request a capture Pod while the node is full.
 	step() // It is still unscheduled.
 
 	before, err := db.Attempt(t.Context(), job.ID)
-	if err != nil || before.PodUID != "scheduled-worker" || !before.Deadline.IsZero() {
-		t.Fatalf("unscheduled pod: %v %v", before.PodUID, err)
+	if err != nil || before.PodUID != "scheduled-pod" || !before.Deadline.IsZero() {
+		t.Fatalf("unscheduled Pod: %v %v", before.PodUID, err)
 	}
 	if acquired := db.Shared.Stat().AcquiredConns(); acquired != 0 {
-		t.Fatalf("unscheduled pod held %d database connections", acquired)
+		t.Fatalf("unscheduled Pod held %d database connections", acquired)
 	}
 
 	mu.Lock()
 	writesWhileWaiting := secretWrites
 	startedAt := time.Now().UTC().Truncate(time.Second)
-	pod.Spec.NodeName = "capture-worker"
+	pod.Spec.NodeName = "capture-node"
 	pod.Status.StartTime = &startedAt
 	mu.Unlock()
 	if writesWhileWaiting != 0 {
-		t.Fatal("unscheduled pod received its capability")
+		t.Fatal("webshotd issued the attempt Secret before Pod start")
 	}
-	step() // The kubelet acknowledges the pod and the controller grants its Secret.
+	step() // The kubelet reports Pod start and webshotd creates the attempt Secret.
 	step() // A retry must reuse the deadline and Secret.
 
 	after, err := db.Attempt(t.Context(), job.ID)
@@ -149,7 +149,7 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 	granted := secretWrites == 1 && secretToken == after.Token
 	mu.Unlock()
 	if !granted {
-		t.Fatal("expected one grant of the scheduled attempt's capability")
+		t.Fatal("expected one Secret containing the scheduled attempt's token")
 	}
 	if job, err := db.Job(t.Context(), job.ID); err != nil || job.Status != "running" {
 		t.Fatalf("scheduled job: %v %v", job, err)
@@ -208,7 +208,7 @@ func TestPersistedCaptureResultRecovery(t *testing.T) {
 	}
 	a, l := submitCaptureResult(t, r)
 
-	// A result accepted before restart must not need a live worker or a valid token.
+	// After a restart, webshotd can process the saved result without the Pod or a valid token.
 	got, err := r.Capture(capture.WithJob(t.Context(), a.ID), l)
 	if err != nil || len(got.WACZ) == 0 {
 		t.Fatalf("recovered result: %v", err)
@@ -219,10 +219,10 @@ func TestPersistedCaptureResultRecovery(t *testing.T) {
 	}{
 		{"timeout", "private endpoint", "capture timed out"},
 		{"memory_limit", "private container ID", "capture exceeded RAM limit"},
-		{"size_limit", "private path", "capture exceeded archive size limit"},
+		{"size_limit", "private path", "capture size limit exceeded"},
 		{"browser_disconnected", "private websocket", "browser disconnected during capture"},
 		{"navigation_failed", "navigation: net::ERR_NAME_NOT_RESOLVED", "navigation: net::ERR_NAME_NOT_RESOLVED"},
-		{"navigation_failed", "navigation: seed returned HTTP 503", "navigation: seed returned HTTP 503"},
+		{"navigation_failed", "navigation: HTTP 503", "navigation: HTTP 503"},
 		{"navigation_failed", "navigation: https://user:password@private.internal/?token=secret", "page navigation failed"},
 		{"crawler_failed", "private diagnostic", "capture failed"},
 	} {
@@ -278,7 +278,7 @@ func TestAttemptWritesAfterDisconnect(t *testing.T) {
 	second := acquireAttemptLock(t, openTestStore(t, c), a.ID)
 	defer second.Unlock()
 	if _, err := first.Finish(ctx, nil, "crawler_failed", "capture failed"); err == nil {
-		t.Fatal("disconnected coordinator finalized the job")
+		t.Fatal("session that lost the attempt lock finished the job")
 	}
 
 	if _, err := second.Finish(ctx, nil, "crawler_failed", "capture failed"); err != nil {
@@ -288,12 +288,12 @@ func TestAttemptWritesAfterDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The worker can finish cleanup after the coordinator lost its session.
+	// The Pod can stop after webshotd loses its PostgreSQL session.
 	gate.Disconnect()
 	third := acquireAttemptLock(t, db, a.ID)
 	defer third.Unlock()
 	if err := second.Release(ctx); err == nil {
-		t.Fatal("disconnected coordinator released the reservation")
+		t.Fatal("session that lost the attempt lock released the reservation")
 	}
 	saved, err := db.Attempt(ctx, a.ID)
 	if err != nil || !saved.Reserved || !bytes.Equal(saved.Result, a.Result) {
@@ -362,7 +362,7 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 		t.Fatal("upload did not start")
 	}
 
-	// Keep the new owner idle until the old coordinator has finished unwinding.
+	// Keep the new lock holder idle until the first webshotd replica stops.
 	gate.Disconnect()
 	lock := acquireAttemptLock(t, db, a.ID)
 	select {
@@ -375,14 +375,14 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 
 	job, err := db.Job(ctx, a.ID)
 	if err != nil || job.Status != "running" {
-		t.Fatalf("old coordinator finalized the job: %+v %v", job, err)
+		t.Fatalf("first webshotd replica finished the job after losing its lock: %+v %v", job, err)
 	}
 	saved, err := db.Attempt(ctx, a.ID)
 	if err != nil || !saved.Reserved || !bytes.Equal(saved.Result, a.Result) {
 		t.Fatalf("accepted result lost: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
 	}
 	if lateSuccess && upload.count() != 1 {
-		t.Fatal("old coordinator deleted the shared archive after losing the lock")
+		t.Fatal("first webshotd replica deleted the WACZ after losing its lock")
 	}
 
 	next := service.New(
@@ -472,7 +472,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 
 	token := filepath.Join(t.TempDir(), "token")
 
-	if err := os.WriteFile(token, []byte("controller-test"), 0600); err != nil {
+	if err := os.WriteFile(token, []byte("webshotd-test"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -497,7 +497,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 		)
 	}
 
-	// Even without an observed UID, an ambiguous create must retain capacity.
+	// Keep the reservation if Pod creation might have succeeded, even without a recorded UID.
 	if _, err := db.Shared.Exec(
 		t.Context(),
 		"update capture_attempt set pod_uid=null,creation_requested=true where job_id=$1",
@@ -525,14 +525,14 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 	phase.Store(1)
 
 	if _, err := r.Cleanup(t.Context(), a.ID); err == nil {
-		t.Fatal("replacement pod accepted as termination evidence")
+		t.Fatal("replacement Pod accepted as termination evidence")
 	}
 
 	phase.Store(2)
 
 	if stopped, err := r.Cleanup(t.Context(), a.ID); err != nil || stopped {
 		t.Fatalf(
-			"delete request released running pod: %v %v",
+			"delete request released the reservation for a running Pod: %v %v",
 			stopped,
 			err,
 		)
@@ -559,8 +559,8 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 	}{
 		{5, "capture exceeded RAM limit"},
 		{6, "capture timed out"},
-		{7, "capture worker was evicted"},
-		{8, "capture worker exited without a result"},
+		{7, "capture Pod was evicted"},
+		{8, "capture Pod exited without submitting a result"},
 	} {
 		phase.Store(tc.phase)
 		_, err := r.Capture(capture.WithJob(t.Context(), a.ID), l)
@@ -579,7 +579,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 	phase.Store(0)
 
 	if stopped, err := r.Cleanup(context.Background(), a.ID); err != nil || !stopped {
-		t.Fatalf("lost durable termination evidence: %v %v", stopped, err)
+		t.Fatalf("lost termination evidence stored in PostgreSQL: %v %v", stopped, err)
 	}
 
 	queued, _, err := db.CreateJob(t.Context(), "test-target/queued", 0)
@@ -587,7 +587,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if id, err := db.Stage(t.Context()); err != nil || id != queued.ID {
-		t.Fatalf("stage waiting worker: %v %v", id, err)
+		t.Fatalf("record an attempt for the pending job: %v %v", id, err)
 	}
 	if _, err := db.Shared.Exec(t.Context(), "update capture_attempt set pod_uid='original' where job_id=$1", queued.ID); err != nil {
 		t.Fatal(err)
@@ -597,6 +597,6 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 	}
 	phase.Store(9)
 	if stopped, err := r.Cleanup(t.Context(), queued.ID); err != nil || !stopped {
-		t.Fatalf("canceled pod with no activation could not be retired: %v %v", stopped, err)
+		t.Fatalf("could not clean up a Pod canceled before webshotd set its deadline: %v %v", stopped, err)
 	}
 }

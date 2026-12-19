@@ -49,7 +49,7 @@ func (c issuerConfig) validate() error {
 	}
 
 	if _, exists := c.TokenExchange.Form["subject_token"]; exists {
-		return errors.New("subject_token comes from the projected identity file")
+		return errors.New("subject_token comes from the projected ServiceAccount token file")
 	}
 	if _, exists := c.Mint.Body[c.Mint.SessionNameField]; exists && c.Mint.SessionNameField != "" {
 		return errors.New("mint.body must omit the generated session name field")
@@ -68,11 +68,11 @@ func (c issuerConfig) refresh(
 ) (time.Time, error) {
 	identity, err := os.ReadFile(identityPath)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("read projected identity token: %w", err)
+		return time.Time{}, fmt.Errorf("read projected ServiceAccount token: %w", err)
 	}
 	subject := strings.TrimSpace(string(identity))
 	if subject == "" {
-		return time.Time{}, errors.New("projected identity token is empty")
+		return time.Time{}, errors.New("projected ServiceAccount token is empty")
 	}
 
 	form := make(url.Values, len(c.TokenExchange.Form)+1)
@@ -84,7 +84,7 @@ func (c issuerConfig) refresh(
 		ctx, client, c.TokenExchange.URL, "application/x-www-form-urlencoded", []byte(form.Encode()), "",
 	)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("exchange identity token: %w", err)
+		return time.Time{}, fmt.Errorf("exchange ServiceAccount token: %w", err)
 	}
 	bearer, _ := exchange["access_token"].(string)
 	if strings.TrimSpace(bearer) == "" || strings.ContainsAny(bearer, " \t\r\n") {

@@ -289,7 +289,7 @@ func TestRoutes(t *testing.T) {
 			"/v1/capture?link=example.com&page_token=bad",
 			nil,
 			400,
-			"page_token: invalid page_token",
+			"invalid page token",
 		},
 		{
 			"GET",
@@ -430,7 +430,7 @@ func TestCaptureDurationWithClockSkew(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 
-	// Both jobs start an hour ahead of the daemon. Only the failed job
+	// Both jobs start an hour ahead of webshotd's clock. Only the failed job
 	// sees the database clock move back before it finishes.
 	_, err := f.db.Shared.Exec(t.Context(), `
 		create function skew_job_clock() returns trigger language plpgsql as $$
@@ -460,7 +460,7 @@ func TestCaptureDurationWithClockSkew(t *testing.T) {
 		t.Fatalf("second job: %+v", j)
 	}
 
-	// The terminal row is visible before the worker records its metrics.
+	// The final job status is visible before webshotd updates its metrics.
 	f.svc.Stop()
 	metrics := request(t, f.admin.URL, "GET", "/service/monitor", nil, http.StatusOK)
 	for _, sample := range []string{
@@ -494,7 +494,7 @@ func TestJobFailures(t *testing.T) {
 			fmt.Errorf("body: %w", capture.ErrSizeLimit),
 			false,
 			false,
-			"capture exceeded archive size limit",
+			"capture size limit exceeded",
 		},
 		{
 			"timeout",
@@ -533,10 +533,10 @@ func TestJobFailures(t *testing.T) {
 		},
 		{
 			"http-status",
-			&capture.Failure{Code: "navigation_failed", Detail: "navigation: seed returned HTTP 404"},
+			&capture.Failure{Code: "navigation_failed", Detail: "navigation: HTTP 404"},
 			false,
 			false,
-			"navigation: seed returned HTTP 404",
+			"navigation: HTTP 404",
 		},
 		{
 			"unsafe-navigation",
@@ -554,10 +554,10 @@ func TestJobFailures(t *testing.T) {
 		},
 		{
 			"policy",
-			capture.PolicyFailure("link prefix in denylist"),
+			capture.PolicyFailure("link matches a denylist rule"),
 			false,
 			false,
-			"link prefix in denylist",
+			"link matches a denylist rule",
 		},
 		{
 			"upload",
@@ -803,8 +803,8 @@ func testCaptureInsertLostReply(t *testing.T, unavailable bool) {
 
 	const key = "example.com/lost-reply"
 
-	// Observe the committed row through a separate pool while the reply to
-	// the writer is still in transit. Drop only the writer's connection.
+	// Read the committed row through a separate pool while the COMMIT reply
+	// is in transit. Drop only the connection that sent COMMIT.
 	gate.Delay(0, 250*time.Millisecond)
 	job := create(t, f, key)
 

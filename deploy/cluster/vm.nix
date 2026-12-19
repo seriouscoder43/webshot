@@ -115,7 +115,7 @@ in {
       imageMaximumGCAge = "24h";
     };
   };
-  # Host publication and node pulls both use localhost:5001.
+  # The host pushes images and the node pulls them via localhost:5001.
   services.dockerRegistry = {
     enable = true;
     listenAddress = "127.0.0.1";

@@ -96,7 +96,7 @@ func TestExportAndShutdown(t *testing.T) {
 	}
 
 	if !foundService || len(resource.ScopeSpans) != 1 || len(resource.ScopeSpans[0].Spans) != 2 {
-		t.Fatalf("missing service identity or spans: %v", resource)
+		t.Fatalf("missing webshotd service name or spans: %v", resource)
 	}
 
 	spans := resource.ScopeSpans[0].Spans

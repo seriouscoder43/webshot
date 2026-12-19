@@ -36,13 +36,13 @@ func TestAssignmentPreservesByteLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	worker := assignment.Options.Config()
-	if worker.URLBytesMax != c.URLBytesMax {
-		t.Fatalf("worker URL limit = %d, want %d bytes", worker.URLBytesMax, c.URLBytesMax)
+	settings := assignment.Options.Config()
+	if settings.URLBytesMax != c.URLBytesMax {
+		t.Fatalf("captured URL limit = %d, want %d bytes", settings.URLBytesMax, c.URLBytesMax)
 	}
 
-	if worker.Crawler.SizeLimitBytes != c.Crawler.SizeLimitBytes {
-		t.Fatalf("worker body limit = %d, want %d bytes", worker.Crawler.SizeLimitBytes, c.Crawler.SizeLimitBytes)
+	if settings.Crawler.SizeLimitBytes != c.Crawler.SizeLimitBytes {
+		t.Fatalf("capture size limit = %d, want %d bytes", settings.Crawler.SizeLimitBytes, c.Crawler.SizeLimitBytes)
 	}
 
 	var fields struct {
@@ -54,11 +54,11 @@ func TestAssignmentPreservesByteLimits(t *testing.T) {
 	}
 
 	if _, ok := fields.Options["size_limit_bytes"]; !ok {
-		t.Fatal("worker protocol omitted the byte limit")
+		t.Fatal("capture assignment omitted size_limit_bytes")
 	}
 }
 
-func TestWorkerBodyByteLimit(t *testing.T) {
+func TestResponseBodySizeLimit(t *testing.T) {
 	c := config.Defaults()
 	c.Crawler.SizeLimitBytes = 3
 	r := Result{
@@ -83,7 +83,7 @@ func TestWorkerBodyByteLimit(t *testing.T) {
 	}
 }
 
-func TestRejectWorkerArchiveInjection(t *testing.T) {
+func TestRejectArchiveInjectionInAttemptResult(t *testing.T) {
 	for _, mutate := range []func(*archive.Response){
 		func(r *archive.Response) {
 			r.URL = "https://example.org/\r\nWARC-Type: request"
@@ -121,7 +121,7 @@ func TestRejectWorkerArchiveInjection(t *testing.T) {
 		mutate(&r.Exchange.Main)
 
 		if err := Validate(r, c); err == nil {
-			t.Fatal("accepted malicious worker data")
+			t.Fatal("accepted an invalid response in the attempt result")
 		}
 	}
 
@@ -131,7 +131,7 @@ func TestRejectWorkerArchiveInjection(t *testing.T) {
 	}{
 		{"timeout", "secret endpoint", "capture timed out", true},
 		{"memory_limit", "private container ID", "capture exceeded RAM limit", true},
-		{"size_limit", "private path", "capture exceeded archive size limit", true},
+		{"size_limit", "private path", "capture size limit exceeded", true},
 		{"navigation_failed", "navigation: net::ERR_CONNECTION_REFUSED", "navigation: net::ERR_CONNECTION_REFUSED", true},
 		{"navigation_failed", "navigation: HTTP 502", "navigation: HTTP 502", true},
 		{"navigation_failed", "navigation: net::ERR_SECRET_TOKEN", "page navigation failed", true},

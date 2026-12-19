@@ -144,7 +144,7 @@ func TestContentIdentity(t *testing.T) {
 	b.PageID = "different"
 
 	if !bytes.Equal(ContentHash(a), ContentHash(b)) {
-		t.Fatal("timestamps or IDs changed content identity")
+		t.Fatal("timestamps or IDs changed the content hash")
 	}
 
 	b.Resources[0].Method = "GET"

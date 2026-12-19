@@ -1,4 +1,4 @@
-// Package capture defines the capability-scoped protocol for disposable workers.
+// Package capture defines the capture protocol between webshotd and captured.
 package capture
 
 import (
@@ -31,8 +31,8 @@ func Job(ctx context.Context) (uuid.UUID, bool) {
 	return id, ok
 }
 
-// OptionsFrom sends only browser settings to the worker. Durations travel as
-// whole seconds and size limits remain in bytes.
+// OptionsFrom selects browser settings for captured. The capture protocol
+// uses whole seconds for durations and bytes for size limits.
 func OptionsFrom(c config.Config) Options {
 	return Options{
 		HTTPSOnly:      c.HTTPSOnly,
@@ -94,8 +94,8 @@ type Client struct {
 	Base, Token string
 }
 
-// Request sends a capability-scoped protocol request. The caller owns the
-// response body on success. Non-2xx responses are closed here.
+// Request authenticates to webshotd with the attempt token. The caller closes
+// the response body on success. Request closes it for non-2xx responses.
 func (c Client) Request(
 	ctx context.Context,
 	method, path string,
@@ -121,8 +121,7 @@ func (c Client) Request(
 	return resp, nil
 }
 
-// Policy asks the trusted daemon to check a normalized prefix. Allowlist mode
-// comes from the daemon's configuration.
+// Policy asks webshotd to check a policy prefix using its own allowlist mode.
 func (c Client) Policy(
 	ctx context.Context,
 	prefix string,
@@ -155,16 +154,16 @@ func (c Client) Policy(
 	return result.Reason, err
 }
 
-// Validate bounds untrusted payloads before storage and archive construction.
-// Failure results carry a recognized code and bounded diagnostic text.
+// Validate checks the attempt result before storage and WACZ creation.
+// A failure must have a recognized code and at most 4096 bytes of error text.
 func Validate(r Result, c config.Config) error {
 	if len(r.Error) > 4096 {
-		return fmt.Errorf("worker error too long")
+		return fmt.Errorf("attempt error message exceeds 4096 bytes")
 	}
 
 	if r.Error != "" {
 		if _, ok := FailureMessage(r.ErrorCode, r.Error); !ok {
-			return fmt.Errorf("invalid worker error code")
+			return fmt.Errorf("invalid attempt error code")
 		}
 
 		return nil
@@ -184,7 +183,7 @@ func Validate(r Result, c config.Config) error {
 	}
 
 	if _, err := uuid.Parse(e.PageID); err != nil {
-		return fmt.Errorf("invalid page identity")
+		return fmt.Errorf("invalid page UUID")
 	}
 
 	var size int64
@@ -223,7 +222,7 @@ func Validate(r Result, c config.Config) error {
 			return &Failure{Code: "metadata_limit"}
 		}
 
-		// This budget counts decoded bodies and header bytes before compression.
+		// Count decoded response bodies and headers before WACZ compression.
 		size += int64(len(v.Body) + headers)
 		if size > c.Crawler.SizeLimitBytes {
 			return ErrSizeLimit

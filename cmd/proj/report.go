@@ -123,16 +123,16 @@ type reportSection struct {
 	CVEs    int
 }
 
-// imageReport groups the findings by how NVD matches them: versions in an
-// affected range, no affected versions in NVD, and NVD versions that cannot
-// be compared. Each section has one line per package, its CVEs ordered by
+// imageReport separates version matches from criteria with no version or
+// range and those the scanner cannot compare with the package version.
+// Each section has one line per package, with CVEs ordered by
 // descending CVSS base score. Derivations with the same name and findings
 // share a line. Empty sections are left out.
 func imageReport(findings []packageFinding, cves map[string]cveInfo) []reportSection {
 	sections := []reportSection{
-		{Title: "Affected versions", Summary: "in affected versions"},
-		{Title: "NVD gives no affected versions", Summary: "without affected versions"},
-		{Title: "NVD versions not comparable with the package version", Summary: "with incomparable versions"},
+		{Title: "Package version matches the NVD criterion", Summary: "with matching versions"},
+		{Title: "NVD specifies no version or range", Summary: "without a specified version or range"},
+		{Title: "Cannot compare NVD and package versions", Summary: "with versions the scanner cannot compare"},
 	}
 	kinds := map[matchKind]int{
 		versionedMatch:    0,

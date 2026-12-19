@@ -93,8 +93,8 @@ func (c client) label(ctx context.Context, n node, generation any) error {
 	)
 }
 
-// prepared identifies nodes with a ready profile installer at the expected
-// image and profile revision. Those nodes are candidates for live probes.
+// prepared checks that each node's webshot-profile Pod is ready and uses
+// the expected prepare-node image and seccomp profile.
 func (c client) prepared(ctx context.Context, s Config) (map[string]bool, error) {
 	var list struct {
 		Items []struct {
@@ -178,7 +178,7 @@ type controller struct {
 	lastNode string
 }
 
-// step observes all nodes even while the single probe worker is waiting on termination.
+// step checks all nodes even while the probe goroutine waits for its Pod to stop.
 func (v *controller) step(ctx context.Context) (bool, error) {
 	nodes, err := v.client.nodes(ctx)
 	if err != nil {
@@ -331,8 +331,8 @@ func Run(ctx context.Context, path string) error {
 	}
 }
 
-// Wait polls the current generation and installer readiness for every
-// designated node. The caller's context bounds the read-only rollout gate.
+// Wait checks the verification generation and webshot-profile Pod readiness
+// on every designated node until all pass or the caller's context expires.
 func Wait(ctx context.Context, path string) error {
 	s, c, err := load(path)
 	if err != nil {

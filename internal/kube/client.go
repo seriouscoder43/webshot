@@ -1,4 +1,4 @@
-// Package kube owns the narrow Kubernetes API used to create and retire capture pods.
+// Package kube creates, inspects and deletes capture Pods and their Secrets.
 package kube
 
 import (
@@ -42,9 +42,9 @@ type preparationError struct {
 	error
 }
 
-// CreationRejected reports whether the caller can clear its durable creation
-// intent. A conflict may identify an existing Pod, and a timeout or server
-// failure can arrive after the create took effect.
+// CreationRejected reports whether webshotd can clear creation_requested.
+// A conflict can mean the Pod already exists. A timeout or server error
+// can arrive after Kubernetes creates the Pod.
 func CreationRejected(err error) bool {
 	if _, ok := errors.AsType[preparationError](err); ok {
 		return true
@@ -88,8 +88,8 @@ type Pod struct {
 	} `json:"status"`
 }
 
-// Terminated requires a terminal Pod phase and runtime identity and finish
-// time for every reported container. Cleanup uses this as evidence of shutdown.
+// Terminated requires a terminal Pod phase and a container ID and finish
+// time for every reported container.
 func (p Pod) Terminated() bool {
 	if p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" {
 		return false
@@ -112,7 +112,7 @@ func (p Pod) Terminated() bool {
 	return true
 }
 
-// CaptureFailure uses bounded reasons, never Kubernetes messages or container IDs.
+// CaptureFailure maps Pod status to a public error code without exposing Kubernetes diagnostics.
 func (p Pod) CaptureFailure() error {
 	for _, status := range p.Status.ContainerStatuses {
 		if terminal := status.State.Terminated; terminal != nil && terminal.Reason == "OOMKilled" {
@@ -217,7 +217,7 @@ func (c *Client) Get(ctx context.Context, a store.Attempt) (Pod, error) {
 }
 
 // Pods takes a paginated snapshot so dispatch can observe a whole queue with
-// one list instead of polling each unscheduled pod independently.
+// one list instead of polling each unscheduled Pod independently.
 func (c *Client) Pods(ctx context.Context) (map[string]Pod, error) {
 	pods := make(map[string]Pod)
 	query := url.Values{"labelSelector": {"program=captured"}, "limit": {"100"}}
@@ -241,8 +241,8 @@ func (c *Client) Pods(ctx context.Context) (map[string]Pod, error) {
 	}
 }
 
-// Create submits the pod to the scheduler. Its required Secret is supplied
-// after the kubelet acknowledges the pod and the attempt can start.
+// Create requests a capture Pod. webshotd creates its Secret only after
+// the kubelet reports the Pod start time and webshotd records the deadline.
 func (c *Client) Create(
 	ctx context.Context,
 	a store.Attempt,
@@ -260,7 +260,7 @@ func (c *Client) Create(
 		protocol.Hostname(),
 	)
 	if err != nil || len(addresses) != 1 {
-		return Pod{}, preparationError{fmt.Errorf("resolve protocol endpoint: %v", err)}
+		return Pod{}, preparationError{fmt.Errorf("resolve webshotd Service IP: %v", err)}
 	}
 
 	cfg.ProtocolIP = addresses[0].String()
@@ -270,8 +270,8 @@ func (c *Client) Create(
 	return p, err
 }
 
-// Grant prepares the immutable capability and public CA snapshot for a pod on
-// which the attempt clock has already started.
+// Grant creates an immutable Secret with the attempt token and CA certificates
+// for webshotd and egressd after the attempt deadline has been recorded.
 func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
 	var old struct {
 		Data map[string][]byte `json:"data"`
@@ -279,7 +279,7 @@ func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
 	err := c.request(ctx, "GET", "secrets/"+Name(a), nil, &old)
 	if err == nil {
 		if string(old.Data["token"]) != a.Token {
-			return fmt.Errorf("capture secret identity mismatch")
+			return fmt.Errorf("existing capture Secret contains a different attempt token")
 		}
 		return nil
 	}
@@ -352,15 +352,15 @@ func (c *Client) DeleteSecret(ctx context.Context, a store.Attempt) error {
 	return err
 }
 
-// Manifest describes one disposable worker. Node eligibility is tied to the
-// configured generation, and the finalizer retains the Pod for termination checks.
+// Manifest describes one capture Pod. The node selector requires the current
+// verification generation. The finalizer retains the Pod for termination checks.
 func Manifest(
 	s capture.Config,
 	a store.Attempt,
 	lifetime time.Duration,
 ) map[string]any {
-	// Kubelet measures this duration from Pod start. The protocol and gateway
-	// enforce the absolute deadline from the attempt record.
+	// The kubelet measures this duration from Pod start. webshotd and egressd
+	// enforce the attempt deadline recorded in PostgreSQL.
 	seconds := max(int64(lifetime/time.Second), 1)
 	// CPU and memory come from the namespace LimitRange.
 	resources := map[string]string{
@@ -487,7 +487,7 @@ func (c *Client) Finalize(ctx context.Context, a store.Attempt) error {
 	}
 
 	if p.Metadata.UID != a.PodUID {
-		return fmt.Errorf("capture pod identity mismatch")
+		return fmt.Errorf("capture Pod UID differs from the recorded UID")
 	}
 
 	finalizers := slices.DeleteFunc(
@@ -541,7 +541,7 @@ func (c *Client) Finalize(ctx context.Context, a store.Attempt) error {
 	}
 
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("finalize capture pod: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("remove capture Pod finalizer: HTTP %d", resp.StatusCode)
 	}
 
 	return nil

@@ -1,4 +1,4 @@
-// Package nodeprofile installs immutable capture profiles in a bounded host directory.
+// Package nodeprofile installs immutable profiles in the Webshot seccomp directory.
 package nodeprofile
 
 import (
@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Profile holds the reviewed bytes and their content identity.
+// Profile holds the seccomp profile and its SHA-256 digest.
 type Profile struct {
 	Data []byte
 	Hash string

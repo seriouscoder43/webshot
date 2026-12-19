@@ -15,7 +15,7 @@ import (
 )
 
 func startTestAttempt(ctx context.Context, db *store.Store, id uuid.UUID, deadline time.Time) error {
-	attempt := store.Attempt{ID: id, PodUID: "test-worker"}
+	attempt := store.Attempt{ID: id, PodUID: "test-pod"}
 	if _, err := db.Shared.Exec(ctx, sql.Query("set_capture_pod_uid"), id, attempt.PodUID); err != nil {
 		return err
 	}
@@ -75,7 +75,7 @@ func TestCaptureAttemptsWaitWithoutCountLimit(t *testing.T) {
 	if err := db.Revoke(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	a := store.Attempt{ID: id, PodUID: "test-worker"}
+	a := store.Attempt{ID: id, PodUID: "test-pod"}
 	if _, err := db.Shared.Exec(t.Context(), sql.Query("set_capture_pod_uid"), id, a.PodUID); err != nil {
 		t.Fatal(err)
 	}

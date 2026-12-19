@@ -1,6 +1,9 @@
 openapi: 3.0.3
 info:
-  title: Capture Service API
+  title: Webshot Public API
+  description: |
+    Submit a link to start or reuse a capture job. Poll with the job UUID.
+    Use the stored capture UUID to get the WACZ download URL or replay the page.
   version: unversioned
 servers:
   - url: /
@@ -8,18 +11,20 @@ paths:
   /v1/capture:
     get:
       operationId: listCapturesByUrl
-      summary: List captures by exact link (paged)
+      summary: Search by exact link
       description: |
-        Returns a paged list of captures for the exact normalized link.
+        Matches the complete normalized link, including the query.
+        For example, `https://Example.com:8081/Path/` and `example.com/Path`
+        identify the same link. Results list the newest captures first,
+        ordered by capture UUID for ties.
 
-        Ordering and paging:
-        - Items are ordered by created_at (descending), then by UUID (ascending).
-        - The page_token is opaque; use next_page_token or previous_page_token from a prior response.
+        Pass `next_page_token` or `previous_page_token` back as `page_token`
+        with the same link. Treat each page token as opaque.
       parameters:
         - in: query
           name: link
           required: true
-          description: Exact link to list. Accepts a full HTTP/HTTPS link or a link without scheme (host with optional path/query). The server normalizes scheme and host.
+          description: Link to normalize and match exactly.
           schema:
             $ref: '../common/common.yaml#/components/schemas/Link'
           examples:
@@ -32,7 +37,7 @@ paths:
           required: false
           schema:
             type: string
-          description: Opaque token from a previous response to get the next or previous page.
+          description: Page token returned by the previous search.
       responses:
         '200':
           description: Paged list of captures (latest first).
@@ -54,10 +59,10 @@ paths:
                 bad_page_token:
                   value:
                     error:
-                      message: "page_token: invalid page_token"
+                      message: "invalid page token"
         '429':
-          description: The pending capture queue is full.
-          content:
+          description: Too many concurrent requests to the public API.
+          content: &requestLimitBody
             application/json:
               schema:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
@@ -69,16 +74,20 @@ paths:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
     post:
       operationId: createCapture
-      summary: Enqueue a capture job and return its status
+      summary: Submit a link for capture
       description: |
-        Enqueues a background capture job for the provided link and returns an initial
-        job descriptor. The returned UUID identifies the capture job. Once the job
-        succeeds, the stored capture UUID is available in `result.uuid` and may
-        refer to an existing capture if the content is deduplicated. Clients should poll
-        `/v1/capture/jobs/{uuid}` to observe completion.
+        Returns a new pending job or the latest job for the normalized link
+        within the per-link rate limit. A recent job can already be finished,
+        including one that failed.
 
-        When HTTPS-only mode is enabled, HTTP inputs are accepted but capture attempts
-        and browser subresource fetches use HTTPS and WSS only.
+        Poll `/v1/capture/jobs/{uuid}` with the job UUID while the status is
+        `pending` or `running`. On success, `result.uuid` identifies the stored
+        capture. A new job can reuse a previous capture if the normalized link
+        and content hash match.
+
+        HTTPS-only mode accepts HTTP input links but requires HTTPS for
+        navigation and subresource requests. The proxy rejects protocol
+        upgrades, including WebSocket upgrades.
       requestBody:
         required: true
         content:
@@ -96,7 +105,7 @@ paths:
                   link: example.com/path?q=1
       responses:
         '202':
-          description: Capture job enqueued; job descriptor returned.
+          description: New or recent capture job with its current status.
           content:
             application/json:
               schema:
@@ -115,9 +124,9 @@ paths:
                 bad_link:
                   value:
                     error:
-                      message: invalid host
+                      message: invalid parameter
         '403':
-          description: Link prefix is denied by access policy
+          description: The capture policy blocks this link.
           content:
             application/json:
               schema:
@@ -126,11 +135,14 @@ paths:
                 denylisted:
                   value:
                     error:
-                      message: link prefix in denylist
+                      message: link matches a denylist rule
                 not_allowlisted:
                   value:
                     error:
-                      message: link not in allowlist
+                      message: link matches no allowlist rule
+        '429':
+          description: The pending job queue is full or too many public API requests are in progress.
+          content: *requestLimitBody
         '500':
           description: Internal server error.
           content:
@@ -140,19 +152,23 @@ paths:
   /v1/capture/prefix:
     get:
       operationId: listCapturesByPrefix
-      summary: List capture UUIDs by link prefix
+      summary: Search by link prefix
       description: |
-        Returns captures for links whose normalized scheme-less form starts with the provided prefix.
+        A search prefix matches the beginning of a normalized link. For example,
+        `example.com/news` matches both `example.com/news/today` and
+        `example.com/newsletter`. Admin policy prefixes match whole path
+        segments, so search results cannot predict exactly what a purge removes.
 
-        Ordering and paging:
-        - Results are ordered by link (ascending), then by created_at (descending), then by UUID (ascending).
-        - Each page includes up to N distinct links and up to M newest captures per link; N and M are server-configured caps.
-        - The page_token is opaque; use next_page_token or previous_page_token from a prior response.
+        Results are ordered by normalized link, then newest capture first,
+        then capture UUID. Each page limits both distinct links and captures
+        per link. A link can continue on the next page. Send the returned
+        `next_page_token` or `previous_page_token` as `page_token` with the
+        same search prefix.
       parameters:
         - in: query
           name: prefix
           required: true
-          description: Link prefix. Must include a full host; accepts a full HTTP/HTTPS link or a link without scheme.
+          description: Search prefix including a full hostname, with or without the HTTP or HTTPS scheme.
           schema:
             $ref: '../common/common.yaml#/components/schemas/Link'
           examples:
@@ -165,10 +181,10 @@ paths:
           required: false
           schema:
             type: string
-          description: Opaque token from a previous response to get the next or previous page.
+          description: Page token returned by the previous search.
       responses:
         '200':
-          description: Paged list of captures matching the prefix.
+          description: Page of captures matching the search prefix.
           content:
             application/json:
               schema:
@@ -187,7 +203,7 @@ paths:
                 bad_page_token:
                   value:
                     error:
-                      message: "page_token: invalid page_token"
+                      message: "invalid page token"
         '500':
           description: Internal server error.
           content:
@@ -202,19 +218,19 @@ paths:
         - in: path
           name: uuid
           required: true
-          description: UUIDv4 of the capture job.
+          description: Job UUID from the submission response.
           schema:
             type: string
             format: uuid
       responses:
         '200':
-          description: Job found; current status returned.
+          description: Capture job with its current status and any result or error.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CaptureJob'
         '400':
-          description: Bad request. Missing or invalid UUID path parameter.
+          description: Invalid job UUID.
           content:
             application/json:
               schema:
@@ -249,29 +265,29 @@ paths:
         - in: path
           name: uuid
           required: true
-          description: UUIDv4 of the capture.
+          description: Stored capture UUID from a search result or a successful job's result.uuid.
           schema:
             type: string
             format: uuid
           example: 123e4567-e89b-12d3-a456-426614174000
       responses:
         '200':
-          description: Capture found; metadata and anonymous-read storage URL returned.
+          description: Stored capture metadata and public WACZ download URL.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CaptureDetails'
         '400':
-          description: Bad request (missing or invalid UUID path parameter).
+          description: Invalid capture UUID.
           content:
             application/json:
               schema:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
               examples:
-                missing_uuid:
+                invalid_uuid:
                   value:
                     error:
-                      message: "uuid: missing parameter"
+                      message: "uuid: invalid parameter"
         '404':
           description: Capture not found.
           content:
@@ -295,22 +311,23 @@ components:
       type: object
       additionalProperties: false
       required: [t, i, d]
-      description: Opaque pagination cursor; microsecond epoch, UUID, and direction of the boundary item
+      description: Cursor encoded in an exact search page token.
       properties:
         t:
           type: integer
           format: int64
-          description: Microseconds since Unix epoch
+          description: Capture creation time in microseconds since the Unix epoch.
           example: 1763037596000000
         i:
           type: string
           format: uuid
-          description: UUID of the cursor item
+          description: Capture UUID at the page boundary.
         d:
           type: string
           enum: [next, previous]
-          description: Direction to page from the cursor item
+          description: Search direction from the page boundary.
     CreateCaptureRequest:
+      description: Link submitted for capture.
       type: object
       additionalProperties: false
       required: [link]
@@ -318,6 +335,7 @@ components:
         link:
           $ref: '../common/common.yaml#/components/schemas/Link'
     UuidWithTime:
+      description: Stored capture UUID and creation time.
       type: object
       additionalProperties: false
       required: [uuid, created_at]
@@ -331,6 +349,7 @@ components:
           format: date-time
           example: 2025-11-11T12:34:56+00:00
     PagedFindCapturesByLinkResponse:
+      description: One page of captures for an exact normalized link.
       type: object
       additionalProperties: false
       required: [items]
@@ -349,6 +368,7 @@ components:
             created_at: 2025-11-11T12:34:56+00:00
         next_page_token: eyJ0IjoxNjk5ODMyMDAwMDAwLCJpIjoiMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAwIn0
     UuidWithTimeLink:
+      description: Stored capture UUID, creation time and normalized link.
       type: object
       additionalProperties: false
       required: [uuid, created_at, link]
@@ -366,6 +386,7 @@ components:
         created_at: 2025-11-11T12:34:56+00:00
         link: example.com/a
     CaptureJob:
+      description: A request to capture a normalized link. Use its UUID to poll for completion.
       type: object
       additionalProperties: false
       required: [uuid, link, status, created_at]
@@ -375,10 +396,10 @@ components:
           format: uuid
         link:
           type: string
-          description: Normalized scheme-less link
+          description: Normalized link without the scheme, port or fragment.
         status:
           type: string
-          description: Current job status
+          description: Capture job status. Poll while pending or running.
           enum: [pending, running, succeeded, failed]
         created_at:
           type: string
@@ -392,7 +413,7 @@ components:
         result_created_at:
           type: string
           format: date-time
-          description: created_at of the stored capture, when succeeded
+          description: Creation time of the stored capture, which can predate the job.
         result:
           $ref: '#/components/schemas/UuidWithTimeLink'
         error:
@@ -403,6 +424,7 @@ components:
         status: pending
         created_at: 2025-11-11T12:34:56+00:00
     PagedFindCapturesByPrefixResponse:
+      description: One page of captures grouped by normalized link.
       type: object
       additionalProperties: false
       required: [items]
@@ -416,6 +438,7 @@ components:
         previous_page_token:
           type: string
     CaptureDetails:
+      description: Metadata and download URL for a stored capture.
       type: object
       additionalProperties: false
       required: [uuid, created_at, link, storage_url]
@@ -428,37 +451,37 @@ components:
           format: date-time
         link:
           type: string
-          description: Normalized scheme-less link
+          description: Normalized link without the scheme, port or fragment.
         storage_url:
           type: string
           format: uri
-          description: Anonymous-read direct S3 URL of the stored WACZ.
+          description: Public WACZ download URL.
       example:
         uuid: 123e4567-e89b-12d3-a456-426614174000
         created_at: 2025-11-11T12:34:56+00:00
         link: example.com/a
-        storage_url: https://storage.yandexcloud.net/webshot/123e4567-e89b-12d3-a456-426614174000
+        storage_url: https://storage.yandexcloud.net/webshot/123e4567-e89b-12d3-a456-426614174000.wacz
     PaginationPrefixCursor:
       type: object
       additionalProperties: false
-      description: Opaque pagination cursor for prefix search
+      description: Cursor encoded in a prefix search page token.
       required: [p, l, d]
       properties:
         p:
           type: string
-          description: Normalized prefix
+          description: Normalized search prefix.
         l:
           type: string
-          description: Last link processed
+          description: Normalized link at the page boundary.
         d:
           type: string
           enum: [next, previous]
-          description: Direction to page from the cursor position
+          description: Search direction from the page boundary.
         t:
           type: integer
           format: int64
-          description: Microseconds since Unix epoch of last item
+          description: Creation time of the capture at the page boundary in microseconds since the Unix epoch.
         i:
           type: string
           format: uuid
-          description: UUID of last item when resuming mid-link
+          description: Capture UUID when the page ends partway through a link.

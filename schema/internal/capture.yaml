@@ -1,6 +1,9 @@
 openapi: 3.0.3
 info:
-  title: Webshot capture protocol
+  title: Webshot Capture Protocol
+  description: |
+    The capture Pod runs `captured`, which authenticates to `webshotd` with
+    the attempt token. All requests share the attempt deadline.
   version: 2.0.0
 security:
   - attempt: []
@@ -8,35 +11,33 @@ paths:
   /v1/assignment:
     get:
       operationId: getAssignment
+      summary: Get the link, proxy and limits for this attempt
       responses:
         '200':
-          description: Accepted
+          description: Capture assignment for the current attempt.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Assignment'
         '401':
-          description: Invalid or expired capability
-        '409':
-          description: Duplicate or expired result
+          description: Missing, invalid, expired or revoked attempt token.
         '429':
-          description: Concurrency limit
+          description: This webshotd replica has reached its concurrent capture protocol request limit.
   /v1/policy:
     post:
       operationId: postPolicy
+      summary: Check a policy prefix before a browser request
       responses:
         '200':
-          description: Accepted
+          description: Policy decision for the requested prefix.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PolicyResponse'
         '401':
-          description: Invalid or expired capability
-        '409':
-          description: Duplicate or expired result
+          description: Missing, invalid, expired or revoked attempt token.
         '429':
-          description: Concurrency limit
+          description: This webshotd replica has reached its concurrent capture protocol request limit.
       requestBody:
         required: true
         content:
@@ -46,15 +47,16 @@ paths:
   /v1/result:
     put:
       operationId: putResult
+      summary: Submit the collected responses or a failure for this attempt
       responses:
         '204':
-          description: Accepted
+          description: Attempt result stored and token revoked. The job can still fail during processing.
         '401':
-          description: Invalid or expired capability
+          description: Missing, invalid, expired or revoked attempt token.
         '409':
-          description: Duplicate or expired result
+          description: Another submission is in progress, the result was already stored or the attempt expired during submission.
         '429':
-          description: Concurrency limit
+          description: This webshotd replica has reached its concurrent capture protocol request limit.
       requestBody:
         required: true
         content:
@@ -68,6 +70,7 @@ components:
       scheme: bearer
   schemas:
     Options:
+      description: Browser settings for the capture attempt.
       type: object
       additionalProperties: false
       required:
@@ -87,11 +90,15 @@ components:
           x-go-name: URLBytesMax
         size_limit_bytes:
           type: integer
-          description: Capture body limit in bytes.
+          description: |
+            Capture size limit in bytes. Applies to each encoded response,
+            the combined decoded bodies, the bodies plus headers during
+            validation and the final WACZ.
           x-go-name: SizeLimitBytes
           format: int64
         run_seconds:
           type: integer
+          description: Timeout in seconds for each browser run within the attempt deadline.
           x-go-name: RunSeconds
           format: int64
         startup_seconds:
@@ -100,13 +107,14 @@ components:
           format: int64
         settle_seconds:
           type: integer
-          description: Time to wait after page load before collecting the capture.
+          description: Seconds to wait after page load for additional responses.
           x-go-name: SettleSeconds
           format: int64
         assert_text:
           type: boolean
           x-go-name: AssertText
     Assignment:
+      description: Instructions from webshotd for one capture attempt.
       type: object
       additionalProperties: false
       required:
@@ -120,16 +128,21 @@ components:
           type: string
           format: uuid
           x-go-name: ID
+          description: Capture job UUID.
         link:
           type: string
+          description: Normalized link to capture.
         deadline:
           type: string
           format: date-time
+          description: Deadline for browser runs and result submission.
         proxy:
           type: string
+          description: URL of the egressd proxy for Chromium.
         options:
           $ref: '#/components/schemas/Options'
     Result:
+      description: Responses or failure submitted for one capture attempt.
       type: object
       additionalProperties: false
       required:
@@ -140,13 +153,14 @@ components:
         error_code:
           type: string
           description: >-
-            Failure reason when error is nonempty. Accepted codes are crawler_failed, timeout, canceled, memory_limit, scratch_limit, size_limit, network_limit, browser_start_failed, browser_start_timeout, browser_disconnected, browser_command_timeout, browser_event_limit, worker_exited, worker_evicted, url_limit, invalid_url, body_missing, invalid_utf8, metadata_limit, invalid_metadata, https_required, denylist, allowlist, and navigation_failed.
+            Failure code for an attempt with a nonempty error message. Accepted codes are crawler_failed, timeout, canceled, memory_limit, scratch_limit, size_limit, network_limit, browser_start_failed, browser_start_timeout, browser_disconnected, browser_command_timeout, browser_event_limit, worker_exited, worker_evicted, url_limit, invalid_url, body_missing, invalid_utf8, metadata_limit, invalid_metadata, https_required, denylist, allowlist, and navigation_failed.
           x-go-type-skip-optional-pointer: true
         error:
           type: string
           maxLength: 4096
           x-go-type-skip-optional-pointer: true
     PolicyRequest:
+      description: Policy prefix derived from the browser request URL.
       type: object
       additionalProperties: false
       required:
@@ -154,8 +168,10 @@ components:
       properties:
         prefix:
           type: string
+          description: Policy prefix with reversed hostname labels followed by the path.
           maxLength: 32768
     PolicyResponse:
+      description: Capture policy decision from webshotd.
       type: object
       additionalProperties: false
       required:
@@ -163,7 +179,9 @@ components:
       properties:
         reason:
           type: string
+          description: Empty if allowed, otherwise the reason for blocking the request.
     Exchange:
+      description: Main document, redirects and subresources collected by Chromium.
       type: object
       additionalProperties: false
       required:
@@ -176,8 +194,10 @@ components:
       properties:
         SeedURL:
           type: string
+          description: Initial URL requested by the browser before redirects.
         PageID:
           type: string
+          description: Page UUID inside the WACZ archive.
           format: uuid
         Title:
           type: string
@@ -199,6 +219,7 @@ components:
         path: github.com/seriouscoder43/webshot/internal/archive
         name: archive
     Response:
+      description: One HTTP response collected by Chromium.
       type: object
       additionalProperties: false
       required:

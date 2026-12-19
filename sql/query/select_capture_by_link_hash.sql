@@ -1,4 +1,4 @@
--- $1: normalized scheme-less link
+-- $1: normalized link including the query
 -- $2: content_sha256 (sha256 bytes, 32 bytes)
 select
     id,

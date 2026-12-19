@@ -1,4 +1,4 @@
-// Package egress enforces capture policy outside the disposable browser pod.
+// Package egress implements the HTTP and HTTPS proxy in egressd.
 package egress
 
 import (
@@ -68,12 +68,12 @@ func (g *Gateway) authorize(
 
 	token, _, ok := strings.Cut(string(b), ":")
 	if !ok || len(token) != 64 {
-		return a, errors.New("invalid proxy capability")
+		return a, errors.New("invalid attempt token for proxy authentication")
 	}
 
 	a.token = token
-	// First use binds the capability to this gateway instance. A replacement
-	// process has a new identity and rejects attempts bound to the old one.
+	// The first proxy request binds the token to this egressd instance ID.
+	// A restarted egressd has a new ID and rejects tokens bound to the old one.
 	err = g.DB.Shared.QueryRow(
 		ctx,
 		sql.Query("bind_capture_gateway"),
@@ -106,8 +106,8 @@ func (g *Gateway) alive(ctx context.Context, a attempt) error {
 	return nil
 }
 
-// charge debits bytes before forwarding them. One conditional update checks
-// authorization and the remaining budget across concurrent connections.
+// charge counts traffic before forwarding it. One conditional update checks
+// authorization and the traffic limit across all concurrent connections.
 func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 	tag, err := g.DB.Shared.Exec(
 		ctx,
@@ -122,8 +122,8 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 	}
 
 	if tag.RowsAffected() != 1 {
-		// A rejected debit can mean authorization expired. Record a limit
-		// failure only if the attempt is still live.
+		// The attempt may have expired. Report a traffic limit failure only
+		// if the token is still valid.
 		if err := g.alive(ctx, a); err != nil {
 			return err
 		}
@@ -135,8 +135,8 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 			return err
 		}
 
-		// Use the same conditional result write as the worker so the limit
-		// reason and revocation commit together.
+		// Use the same update as webshotd so the traffic limit failure and
+		// token revocation commit together.
 		_, err = g.DB.Shared.Exec(ctx, sql.Query("submit_capture_result"), a.id, result)
 		return errors.Join(failure, err)
 	}
@@ -413,8 +413,8 @@ func stripHopHeaders(h http.Header) {
 	}
 }
 
-// chargedReader debits request bodies and plain HTTP response bodies in bounded
-// chunks. CONNECT response bytes are charged by bufferedConn at the TLS boundary.
+// chargedReader counts request bodies and plain HTTP response bodies in
+// chunks of up to 32 KiB. bufferedConn counts TLS writes for CONNECT.
 type chargedReader struct {
 	io.Reader
 	g   *Gateway
@@ -484,7 +484,7 @@ func (g *Gateway) certificate(host string) (tls.Certificate, error) {
 	}, err
 }
 
-// connect terminates worker TLS locally so policy sees each HTTPS request URL.
+// connect terminates TLS from Chromium so egressd can check each HTTPS request URL.
 // The upstream transport establishes and verifies its own TLS connection.
 func (g *Gateway) connect(
 	ctx context.Context,
@@ -609,7 +609,7 @@ func (g *Gateway) connect(
 }
 
 // bufferedConn preserves bytes read ahead by the HTTP server and charges TLS
-// writes, including encrypted framing, before they reach the worker.
+// writes, including encrypted framing, before they reach Chromium.
 type bufferedConn struct {
 	net.Conn
 	r   *bufio.Reader

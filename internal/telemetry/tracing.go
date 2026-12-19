@@ -1,4 +1,4 @@
-// Package telemetry configures service-owned tracing and log correlation.
+// Package telemetry configures tracing and log correlation for webshotd.
 package telemetry
 
 import (
@@ -74,7 +74,7 @@ func New(
 	return sdktrace.NewTracerProvider(opts...), nil
 }
 
-// Continue carries only trace identity into a different cancellation lifetime.
+// Continue uses the span context from parent and cancellation and deadlines from lifetime.
 func Continue(lifetime, parent context.Context) context.Context {
 	return trace.ContextWithSpanContext(
 		lifetime,
@@ -82,7 +82,7 @@ func Continue(lifetime, parent context.Context) context.Context {
 	)
 }
 
-// Traceparent records the trace identity for work another replica may claim.
+// Traceparent encodes the trace context so another webshotd replica can continue the trace.
 func Traceparent(ctx context.Context) string {
 	carrier := propagation.MapCarrier{}
 	(propagation.TraceContext{}).Inject(ctx, carrier)

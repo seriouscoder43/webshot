@@ -1,4 +1,4 @@
-// Package daemon is the composition root for webshotd.
+// Package daemon starts webshotd and manages its shutdown.
 package daemon
 
 import (

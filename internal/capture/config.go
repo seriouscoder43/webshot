@@ -9,8 +9,8 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 )
 
-// Config carries trusted orchestration settings for Kubernetes and the worker
-// protocol. ProtocolIP is resolved by the controller for each Pod creation.
+// Config holds the Kubernetes and capture protocol settings for webshotd.
+// Before creating each Pod, webshotd resolves its Service IP into ProtocolIP.
 type Config struct {
 	ProtocolIP     string `yaml:"-"`
 	ProtocolCA     string `yaml:"protocol_ca"`
@@ -30,8 +30,8 @@ type Config struct {
 	ScratchMiB     int64  `yaml:"scratch_mib"`
 }
 
-// LoadConfig requires a digest-pinned worker image, a generation for node
-// selection, and explicit trust and endpoint settings.
+// LoadConfig checks the captured image digest, node verification generation,
+// CA certificates and Service endpoints.
 func LoadConfig(path string) (Config, error) {
 	var s Config
 	if err := config.DecodeFile(path, &s); err != nil {
@@ -63,15 +63,15 @@ func LoadConfig(path string) (Config, error) {
 
 	u, e := url.Parse(s.ProxyURL)
 	if e != nil || u.Scheme != "http" || u.Host == "" || u.User != nil {
-		return s, fmt.Errorf("invalid capture proxy endpoint")
+		return s, fmt.Errorf("invalid egressd proxy endpoint")
 	}
 
 	if !regexp.MustCompile(`^[^@\s]+@sha256:[a-f0-9]{64}$`).MatchString(s.Image) || s.ScratchMiB <= 0 || s.ScratchMiB > 4096 {
-		return s, fmt.Errorf("capture image digest and bounded scratch size required")
+		return s, fmt.Errorf("captured image digest and scratch size of 1 to 4096 MiB required")
 	}
 
 	if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(s.Generation) || s.ProtocolCA == "" || s.EgressCA == "" {
-		return s, fmt.Errorf("public trust files and verified generation required")
+		return s, fmt.Errorf("webshotd and egressd CA files and verification generation required")
 	}
 
 	return s, nil

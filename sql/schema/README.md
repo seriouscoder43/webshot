@@ -1,6 +1,8 @@
 # Postgres Schema Management
 
-`webshotd` uses `pgmigrate` migrations as the source of truth for Postgres schema.
+The `webshot-migrate-<hash>` Job runs `pgmigrate` for the capture metadata and
+shared state databases. `webshotd` and `egressd` check
+[schema versions](../../docs/contracts.md#sql-contracts) at startup.
 
 ## Layout
 
@@ -13,5 +15,5 @@
 
 ## Conventions
 
-- Versions are integers (`V0001`, `V0002`, ...) and must be strictly increasing with no gaps.
+- Migration versions must be consecutive integers in increasing order.
 - Migrations should be transactional by default.

@@ -139,8 +139,8 @@ func publishImage(ctx context.Context, root, name, policy string) error {
 		return err
 	}
 	var digest string
-	// Reuse a manifest only after comparing its digest with the publication
-	// record. A missing manifest or record requires a copy from the bundle.
+	// Reuse the registry manifest only if its digest matches the recorded
+	// digest. If either is missing, push the image from the bundle.
 	switch {
 	case status == 200 && recorded != "":
 		digest, err = inspectDigest(ctx, root, policy, reference)
@@ -165,7 +165,7 @@ func publishImage(ctx context.Context, root, name, policy string) error {
 		return err
 	}
 	if recorded != "" && recorded != digest {
-		return fmt.Errorf("immutable publication changed: %s", reference)
+		return fmt.Errorf("registry digest differs from the recorded digest for %s", reference)
 	}
 	data := []byte(digest + "\n")
 	if err := atomicWrite(publication, data, 0600); err != nil {

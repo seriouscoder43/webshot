@@ -53,8 +53,8 @@ func (e *navigationError) Unwrap() error {
 	return &capture.Failure{Code: "navigation_failed", Detail: e.Error()}
 }
 
-// Collect runs only in the disposable capture container. Policy and resource
-// enforcement remain outside this process, even if it is compromised.
+// Collect runs in captured. egressd and Kubernetes independently enforce
+// network policy and resource limits even if captured is compromised.
 func (r *Runner) Collect(
 	ctx context.Context,
 	l link.Link,
@@ -62,7 +62,7 @@ func (r *Runner) Collect(
 	exchange, err := r.attempt(ctx, l.URL(true))
 	var nav *navigationError
 	// Retry over HTTP only for navigation failures marked as having no usable
-	// response. Both browser runs remain subject to the worker's deadline.
+	// response. Both browser runs share the attempt deadline.
 	if !r.Config.HTTPSOnly && errors.As(err, &nav) && nav.noResponse {
 		return r.attempt(ctx, l.URL(false))
 	}
@@ -333,7 +333,7 @@ func (r *Runner) collect(
 
 				if out.Main.Status >= 400 {
 					return out, &navigationError{
-						fmt.Sprintf("seed returned HTTP %d", out.Main.Status),
+						fmt.Sprintf("HTTP %d", out.Main.Status),
 						false,
 					}
 				}
@@ -367,7 +367,7 @@ func (r *Runner) collect(
 					response := &fetch.AuthChallengeResponse{
 						Response: fetch.AuthChallengeResponseResponseDefault,
 					}
-					// Supply the capability only to proxy authentication challenges.
+					// Send the attempt token only in response to a proxy authentication challenge.
 					if e.AuthChallenge.Source == fetch.AuthChallengeSourceProxy {
 						response.Response = fetch.AuthChallengeResponseResponseProvideCredentials
 						response.Username = runID

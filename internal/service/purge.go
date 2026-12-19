@@ -24,7 +24,8 @@ func (s *Service) Deny(ctx context.Context, prefix string) error {
 	return nil
 }
 
-// A single wakeup is enough. Each worker drains its queue before waiting.
+// The purge and deletion loops each drain their queue before waiting,
+// so one wakeup per queue is enough.
 func wakeWorker(wake chan<- struct{}) {
 	select {
 	case wake <- struct{}{}:
@@ -33,8 +34,8 @@ func wakeWorker(wake chan<- struct{}) {
 }
 
 // Poll on startup and while idle to recover expired claims and work queued
-// by other replicas. Each claim gets its own deadline, including the claim
-// query, so a slow delete cannot exhaust the budget for the next archive.
+// by other replicas. Each scan or S3 deletion gets its own timeout,
+// including the query that claims it.
 func (s *Service) purgeWorker(wake <-chan struct{}, work func(context.Context) bool) {
 	for s.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(s.ctx, s.Config.Purge.Timeout)

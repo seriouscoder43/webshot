@@ -49,7 +49,7 @@ func TestManifestSupportedNodes(t *testing.T) {
 }
 
 func TestPreparationFailureIsDefinitive(t *testing.T) {
-	// An invalid protocol address fails before the controller contacts Kubernetes.
+	// webshotd rejects an invalid capture protocol address before contacting Kubernetes.
 	client := Client{Config: capture.Config{
 		ProtocolURL: "://",
 	}}

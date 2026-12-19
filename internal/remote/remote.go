@@ -1,4 +1,5 @@
-// Package remote connects trusted job orchestration to disposable Kubernetes workers.
+// Package remote lets webshotd start capture Pods, receive attempt results
+// from captured and clean up each Pod.
 package remote
 
 import (
@@ -32,14 +33,15 @@ type Runner struct {
 	submitting    map[uuid.UUID]bool
 }
 
-// Capture processes the saved outcome of a worker ready for collection.
+// Capture reads an attempt result from PostgreSQL and builds the WACZ on
+// success. If no result arrived, it checks the deadline and Pod status.
 func (r *Runner) Capture(
 	ctx context.Context,
 	l link.Link,
 ) (archive.Result, error) {
 	id, ok := capture.Job(ctx)
 	if !ok {
-		return archive.Result{}, fmt.Errorf("missing durable capture identity")
+		return archive.Result{}, fmt.Errorf("missing capture job UUID in context")
 	}
 
 	a, err := r.DB.Attempt(ctx, id)
@@ -60,10 +62,10 @@ func (r *Runner) Capture(
 			return archive.Result{}, err
 		}
 		if p.Metadata.UID == "" || p.Metadata.UID != a.PodUID {
-			return archive.Result{}, fmt.Errorf("capture pod identity mismatch")
+			return archive.Result{}, fmt.Errorf("capture Pod UID differs from the recorded UID")
 		}
 
-		// A result may have landed between the first read and observing pod exit.
+		// The result may have arrived between the first read and the Pod status check.
 		a, err = r.DB.Attempt(ctx, id)
 		if err != nil {
 			return archive.Result{}, err
@@ -73,7 +75,7 @@ func (r *Runner) Capture(
 		}
 	}
 
-	// Submitting the result revokes the capability and validates its deadline.
+	// The result write checked the deadline and revoked the attempt token.
 	var result capture.Result
 	if err = json.Unmarshal(a.Result, &result, json.RejectUnknownMembers(true)); err != nil {
 		return archive.Result{}, err
@@ -93,13 +95,13 @@ func (r *Runner) Capture(
 	}
 
 	if result.Exchange.SeedURL != l.URL(true) && (r.Config.HTTPSOnly || result.Exchange.SeedURL != l.URL(false)) {
-		return archive.Result{}, fmt.Errorf("capture seed identity mismatch")
+		return archive.Result{}, fmt.Errorf("unexpected initial URL in capture result")
 	}
 	if err = r.DB.Revoke(ctx, id); err != nil {
 		return archive.Result{}, err
 	}
 
-	// The archive and its identity are generated in the trusted process.
+	// webshotd builds the WACZ and computes the content hash from the responses.
 	out, err := archive.Build(
 		result.Exchange,
 		"seed_url="+result.Exchange.SeedURL+"\nfinal_url="+result.Exchange.Main.URL+"\n",
@@ -111,24 +113,24 @@ func (r *Runner) Capture(
 	if int64(len(out.WACZ)) > r.Config.Crawler.SizeLimitBytes {
 		return archive.Result{}, capture.ErrSizeLimit
 	}
-	// The gateway charges against the configured upper bound during the
-	// crawl. The final ratio uses the actual compressed archive size.
+	// egressd uses the capture size limit to cap traffic while Chromium runs.
+	// Now compare the recorded traffic with the actual WACZ size.
 	if a.Downloaded > int64(len(out.WACZ))*r.Config.Crawler.NetworkRatio {
 		return archive.Result{}, &capture.Failure{Code: "network_limit"}
 	}
 	return out, nil
 }
 
-// Cleanup retires a revoked attempt's Pod and Secret. A true result with nil
-// error allows the caller to release the reservation. A false result with nil
-// error leaves the attempt available for another cleanup pass.
+// Cleanup deletes the Pod and Secret after webshotd revokes the attempt token.
+// A true result with no error lets the caller release the reservation.
+// A false result with no error means the caller should check again later.
 func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	a, err := r.DB.Attempt(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	// Only activated attempts may receive the Secret required to start a
-	// container. Revocation prevents a queued attempt from activating later.
+	// webshotd records a deadline before creating the required Secret.
+	// A revoked attempt without a deadline could never start its container.
 	neverStarted := a.Revoked && a.Deadline.IsZero()
 
 	p, err := r.Kube.Get(ctx, a)
@@ -147,7 +149,7 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	}
 
 	if a.PodUID != "" && p.Metadata.UID != a.PodUID {
-		return false, fmt.Errorf("capture pod identity mismatch")
+		return false, fmt.Errorf("capture Pod UID differs from the recorded UID")
 	}
 	if err := r.recordPod(ctx, a, p); err != nil {
 		return false, err
@@ -155,8 +157,8 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	a.PodUID = p.Metadata.UID
 
 	if neverStarted || p.Terminated() {
-		// Persist the evidence before removing the finalizer so a retry can
-		// release capacity even after the Pod disappears.
+		// Record termination before removing the finalizer so another replica
+		// can release the reservation even after Kubernetes removes the Pod.
 		if _, err = r.DB.Shared.Exec(
 			ctx,
 			sql.Query("confirm_capture_termination"),
@@ -183,8 +185,8 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	return false, err
 }
 
-// Handler serves the worker protocol on its dedicated listener. Request slots
-// bound the number of concurrent protocol requests per webshotd replica.
+// Handler serves the capture protocol. Each webshotd replica limits concurrent
+// requests on this listener independently of the public and admin APIs.
 func (r *Runner) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/assignment", r.assignment)
@@ -255,8 +257,8 @@ func (r *Runner) assignment(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Resolve the Service from the trusted process. Workers receive one IPv4
-	// address because direct DNS is unavailable in the capture namespace.
+	// webshotd resolves the egressd Service to one IPv4 address because
+	// capture Pods cannot query DNS.
 	addresses, err := net.DefaultResolver.LookupNetIP(
 		req.Context(),
 		"ip4",
@@ -368,8 +370,8 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// The conditional write arbitrates submissions across replicas and revokes
-	// the capability in the same update that stores the result.
+	// Only one replica can store the attempt result. The same update revokes
+	// the attempt token.
 	tag, err := r.DB.Shared.Exec(
 		req.Context(),
 		sql.Query("submit_capture_result"),

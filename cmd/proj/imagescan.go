@@ -518,7 +518,7 @@ func resolveProducts(
 	return targets, coverage, errors.Join(errs...)
 }
 
-// packageFinding lists the CVEs affecting one package.
+// packageFinding lists CVEs whose NVD criteria match a package.
 type packageFinding struct {
 	Package  runtimePackage
 	Products []cpeProduct
@@ -533,7 +533,7 @@ type cveMatch struct {
 	Bound string
 }
 
-// matchPackages returns the packages affected by NVD criteria, leaving out CVEs
+// matchPackages returns packages matching NVD criteria, leaving out CVEs
 // named by the package's patches, and the number of CVEs left out.
 func matchPackages(targets []scanTarget, index *nvdIndex) ([]packageFinding, int) {
 	var findings []packageFinding

@@ -348,21 +348,22 @@ func (s *Service) Handlers() (http.Handler, http.Handler) {
 		)
 	}
 
-	public.HandleFunc("GET /rapidoc", docs("public"))
-	admin.HandleFunc("GET /rapidoc", docs("admin"))
+	public.HandleFunc("GET /rapidoc", docs("public", "Webshot Public API"))
+	admin.HandleFunc("GET /rapidoc", docs("admin", "Webshot Admin API"))
 
 	return s.middleware(public), s.middleware(admin)
 }
 
-func docs(kind string) http.HandlerFunc {
+func docs(kind, title string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprintf(
 			w,
-			`<!doctype html><html><head><title>Webshot API</title>`+
+			`<!doctype html><html><head><title>%s</title>`+
 				`<script type="module" src="/rapidoc-assets/rapidoc-min.js"></script>`+
 				`</head><body><rapi-doc spec-url="/openapi/%s/webshot.yaml">`+
 				`</rapi-doc></body></html>`,
+			title,
 			kind,
 		)
 	}
@@ -375,7 +376,7 @@ func (s *Service) middleware(next *http.ServeMux) http.Handler {
 
 	return http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
-			// Use the route template to keep span names bounded across requests.
+			// Keep job and capture UUIDs out of span names.
 			_, pattern := next.Handler(r)
 			route := pattern
 
@@ -629,7 +630,7 @@ func (s *Service) pageError(
 		fail(
 			w,
 			400,
-			"page_token: invalid page_token",
+			"invalid page token",
 		)
 	} else {
 		s.internalError(ctx, w, err)
@@ -753,8 +754,8 @@ func (s *Service) replay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The replay viewer reads the archive URL from the query and the target
-	// URL from the browser fragment.
+	// The replay page reads the WACZ download URL from the query and the
+	// final document URL from the fragment.
 	w.Header().Set(
 		"Location",
 		"/vendor/replaywebpage/index.html?source="+url.QueryEscape(storageURL)+

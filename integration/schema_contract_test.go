@@ -22,7 +22,7 @@ func TestSchemaContractRefusesIncompatibleDatabase(t *testing.T) {
 		reopened, err := store.Open(ctx, c, noop.NewTracerProvider().Tracer("schema-test"))
 		if err == nil {
 			reopened.Close()
-			t.Fatalf("daemon accepted incompatible %s schema", name)
+			t.Fatalf("webshotd accepted incompatible %s schema", name)
 		}
 	}
 
@@ -44,7 +44,7 @@ func TestSchemaContractRefusesIncompatibleDatabase(t *testing.T) {
 	}
 
 	if err := store.CheckSchema(ctx, db.Shared, store.SharedSchemaVersion); err == nil {
-		t.Fatal("daemon accepted unmigrated schema")
+		t.Fatal("webshotd accepted unmigrated schema")
 	}
 }
 

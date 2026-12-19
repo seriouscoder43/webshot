@@ -1,4 +1,4 @@
-// Package store uses primary PostgreSQL pools and the repository's SQL contracts.
+// Package store manages capture metadata and shared state in PostgreSQL.
 package store
 
 import (
@@ -50,8 +50,9 @@ type Job struct {
 	Error           *ErrorEnvelope `json:"error,omitempty"`
 }
 
-// Store uses Capture for archive metadata and Shared for jobs, attempts, and
-// policy. The pools have separate PostgreSQL transaction boundaries.
+// Store uses Capture for capture metadata and pending WACZ deletions.
+// Shared holds jobs, attempts, policy rules and purge requests. Each database
+// commits its own transactions.
 type Store struct {
 	Capture, Shared *pgxpool.Pool
 }
@@ -59,7 +60,7 @@ type Store struct {
 type checkPublicationKey struct{}
 
 // Open checks both primary endpoints and their schema contracts before
-// returning either pool to the service.
+// returning the pools to webshotd.
 func Open(
 	ctx context.Context,
 	c config.Config,
@@ -76,8 +77,8 @@ func Open(
 		cfg.MinConns = 1
 		cfg.ConnConfig.ConnectTimeout = 5 * time.Second
 		// A lost commit reply can mean other connections dropped too,
-		// including one just used by the purge worker. Always ping before
-		// checking publication. Keep pgx's usual idle threshold otherwise.
+		// including one just used by a purge. Always ping before checking
+		// whether a capture was committed. Otherwise use pgx's idle threshold.
 		cfg.ShouldPing = func(ctx context.Context, p pgxpool.ShouldPingParams) bool {
 			return p.IdleDuration > time.Second || ctx.Value(checkPublicationKey{}) != nil
 		}
@@ -191,11 +192,11 @@ func (s *Store) Policy(
 	}
 
 	if deny {
-		return "link prefix in denylist", nil
+		return "link matches a denylist rule", nil
 	}
 
 	if allowlistOnly && !allow {
-		return "link not in allowlist", nil
+		return "link matches no allowlist rule", nil
 	}
 
 	return "", nil
@@ -266,8 +267,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 	}
 
 	if j.Status == "failed" {
-		// The stored message crosses the public boundary here. Permit only
-		// the bounded failure text recognized by capture.SafeFailureMessage.
+		// Only return stored messages that capture.SafeFailureMessage recognizes.
 		msg := "internal server error"
 
 		if category != nil && *category == "crawler_failed" {
@@ -278,7 +278,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 		}
 
 		if category != nil && *category == "size_limit" {
-			msg = "capture exceeded archive size limit"
+			msg = capture.ErrSizeLimit.Error()
 		}
 
 		j.Error = Error(msg)
@@ -374,8 +374,8 @@ func (s *Store) CreateJob(
 	return j, true, tx.Commit(ctx)
 }
 
-// Finish records a terminal result or failure and returns the job duration
-// in milliseconds measured by PostgreSQL. Worker cleanup releases the reservation.
+// Finish records job success or failure and returns the milliseconds from
+// start to finish. webshotd releases the reservation after Pod cleanup.
 func (l *AttemptLock) Finish(
 	ctx context.Context,
 	result *Capture,
@@ -489,7 +489,7 @@ func (s *Store) withPublicationLock(
 	)
 }
 
-// Bound the number of advisory locks per publication even for deeply nested
+// Limit the advisory locks per capture insert even for deeply nested
 // paths. Deeper prefixes share a lock but the purge query matches the full tree.
 const purgeLockDepth = 8
 
@@ -522,7 +522,7 @@ func (s *Store) Insert(
 			return err
 		}
 
-		// The row is still private. Hold shared locks on its ancestor prefixes
+		// The capture row is uncommitted. Hold shared locks on its ancestor prefixes
 		// while reading policy from the other database and committing the row.
 		if _, err := tx.Exec(
 			ctx,
@@ -549,8 +549,8 @@ func (s *Store) Insert(
 	return c, nil
 }
 
-// CheckPublication resolves an insert error. Only a nil capture with no error
-// confirms that the upload has no published metadata.
+// CheckPublication checks whether the metadata commit succeeded after an
+// insert error. Only a nil capture with no error confirms the row is absent.
 func (s *Store) CheckPublication(
 	ctx context.Context,
 	id uuid.UUID,
@@ -584,9 +584,9 @@ func (s *Store) CheckPublication(
 	return c, nil
 }
 
-// WaitForPublications runs after the deny has committed. The exclusive lock
-// lasts one statement. The following scan gets a fresh snapshot that includes
-// every publication that could have passed the previous policy.
+// WaitForPublications runs after the deny rule commits. Its exclusive lock
+// waits out inserts that could have passed the old policy. The following
+// scan sees all captures committed by those transactions.
 func (s *Store) WaitForPublications(ctx context.Context, prefix string) error {
 	_, err := s.Capture.Exec(
 		ctx,
@@ -620,7 +620,7 @@ const (
 	SharedSchemaVersion  = 4
 )
 
-// CheckSchema rejects absent and incompatible schemas before a daemon serves work.
+// CheckSchema checks the database schema version at webshotd and egressd startup.
 func CheckSchema(ctx context.Context, pool *pgxpool.Pool, want int) error {
 	var version int
 

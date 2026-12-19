@@ -19,9 +19,9 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 )
 
-// ProbeReplay is used by the separate development replay image. Its local proxy
-// admits only the explicit web UI and object storage endpoints. Production
-// capture images do not include the replay command.
+// ProbeReplay runs in the development replayprobe image. Its local proxy
+// permits only the webshotd and SeaweedFS S3 endpoints. The production
+// capture image omits replayprobe.
 func ProbeReplay(
 	ctx context.Context,
 	c config.Config,
@@ -33,7 +33,7 @@ func ProbeReplay(
 	}
 
 	if net.ParseIP(webIP) == nil || net.ParseIP(s3IP) == nil {
-		return nil, fmt.Errorf("Service IPs required")
+		return nil, fmt.Errorf("webshotd and SeaweedFS Service IPs required")
 	}
 
 	// Keep the browser's loopback origins for replay and CORS while dialing

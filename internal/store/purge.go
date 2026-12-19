@@ -12,7 +12,7 @@ import (
 	"github.com/seriouscoder43/webshot/sql"
 )
 
-// RequestPurge commits the deny rule and the work behind the 202 together.
+// RequestPurge commits the deny rule and purge request together before webshotd returns 202.
 func (s *Store) RequestPurge(ctx context.Context, prefix string) error {
 	return pgx.BeginFunc(ctx, s.Shared, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(
@@ -40,8 +40,8 @@ type PurgeRequest struct {
 	Prefix, Traceparent string
 }
 
-// Claims expire at the end of one bounded pass. A stopped replica leaves
-// the row available for retry without holding a connection during S3 I/O.
+// ClaimPurge reserves a purge request for one scan timeout. If this webshotd
+// replica stops, another replica can retry the scan when the claim expires.
 func (s *Store) ClaimPurge(ctx context.Context, timeout time.Duration) (*PurgeRequest, error) {
 	var p PurgeRequest
 	err := s.Shared.QueryRow(

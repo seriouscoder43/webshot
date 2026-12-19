@@ -1,8 +1,15 @@
-The operator owns GatewayClass, Gateway, certificates and the gateway controller.
-Label its namespace `webshot.io/public-gateway=true`. Only webshotd port 8080 is public.
-Configure HTTPS, HTTP-to-HTTPS redirection, per-client-IP rate limiting (1 request/s,
-burst 15), trusted proxy hops and request/header size limits. The admin and capture
-listeners must never be routed publicly. S3 downloads go directly to storage.
-See envoy.yaml for the single-replica local-limit example, which uses a stricter
-one-request-per-second limit without a burst allowance. With multiple gateway
-replicas, configure a shared/global limiter to retain the same total allowance.
+# Public Gateway
+
+The operator manages the GatewayClass, public Gateway, certificates and
+Gateway API controller. Label the controller's namespace
+`webshot.io/public-gateway=true`. Expose only the `public` port of the
+[`webshotd` Service](../charts/foundation/templates/services.yaml). Keep the
+admin API and capture protocol private. Replay clients download WACZ files
+directly from S3.
+
+Configure HTTPS, HTTP-to-HTTPS redirects, trusted proxy hops, request and
+header size limits, and a per-client-IP rate limit with a burst allowance.
+
+The [Envoy example](envoy.yaml) limits requests per client on each replica
+and allows no bursts. With multiple Gateway replicas, use a shared rate
+limiter to enforce the same total allowance.

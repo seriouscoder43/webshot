@@ -22,19 +22,19 @@ func newCaptureMetrics(db *store.Store) *captureMetrics {
 		descriptors: [3]*prometheus.Desc{
 			prometheus.NewDesc(
 				"capture_queue_pending",
-				"Queued captures waiting to start on a worker.",
+				"Pending capture jobs, including those waiting for a Pod to start.",
 				nil,
 				nil,
 			),
 			prometheus.NewDesc(
 				"capture_reservations",
-				"Staged or running attempts, including unconfirmed terminations.",
+				"Reserved capture attempts, including those awaiting Pod cleanup.",
 				nil,
 				nil,
 			),
 			prometheus.NewDesc(
 				"capture_termination_unconfirmed",
-				"Terminal jobs whose observed worker termination is still unconfirmed.",
+				"Reserved attempts for finished jobs without confirmed Pod termination.",
 				nil,
 				nil,
 			),

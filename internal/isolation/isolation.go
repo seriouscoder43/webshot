@@ -1,4 +1,4 @@
-// Package isolation coordinates credential-free probes using a dedicated trusted account.
+// Package isolation verifies capture nodes by running probe Pods without credentials.
 package isolation
 
 import (
@@ -106,14 +106,14 @@ func resolve(ctx context.Context, endpoint string) (string, error) {
 	}
 
 	if len(ips) != 1 {
-		return "", fmt.Errorf("one IPv4 service address required: %s", host)
+		return "", fmt.Errorf("one IPv4 Service address required: %s", host)
 	}
 
 	return net.JoinHostPort(ips[0].String(), port), nil
 }
 
-// probe lets the scheduler fit the worker's resource requests on the candidate
-// node. Pods already running there can finish before the probe needs the slot.
+// probe requests the same resources as a capture Pod on the designated node.
+// The scheduler can wait for existing captures to finish.
 func (c client) probe(
 	ctx context.Context,
 	s Config,
@@ -136,8 +136,8 @@ func (c client) probe(
 	if deadline {
 		stage = "termination"
 	}
-	// Restarting the coordinator can find the same probe and observe its
-	// outcome. The node identity, generation, and stage scope that reuse.
+	// After a restart the verifier can find the same probe by name if the
+	// node, boot, verification generation and probe stage still match.
 	name := fmt.Sprintf("isolation-%x", sha256.Sum256([]byte(n.identity()+s.Generation+stage)))[:42]
 	meta["name"] = name
 	meta["labels"] = map[string]string{"program": "captured", "webshot-probe": "true"}
@@ -149,7 +149,7 @@ func (c client) probe(
 	terms[0].(map[string]any)["matchFields"] = []any{map[string]any{
 		"key": "metadata.name", "operator": "In", "values": []string{n.Metadata.Name},
 	}}
-	// Probes run without the attempt Secret or any mounted worker data.
+	// Probe Pods omit the attempt Secret and all capture Pod volumes.
 	delete(spec, "volumes")
 	container := spec["containers"].([]any)[0].(map[string]any)
 	delete(container, "volumeMounts")
@@ -182,8 +182,8 @@ func (c client) probe(
 			return err
 		}
 	}
-	// The finalizer retains termination evidence through node loss or a
-	// coordinator restart. A timed-out wait leaves the probe available to poll.
+	// The finalizer preserves Pod status across node loss or verifier restarts.
+	// If this wait times out, the verifier can poll the same probe again.
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 

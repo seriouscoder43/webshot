@@ -1,5 +1,5 @@
-# Apply only when the operator uses Envoy Gateway. This stricter example permits
-# one request per second per client per replica, without nginx's burst allowance.
+# For Envoy Gateway, allow one request per second per client per replica.
+# This example omits the burst of 15 described in the public Gateway guide.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
 metadata:

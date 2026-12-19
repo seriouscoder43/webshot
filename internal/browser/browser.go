@@ -1,4 +1,4 @@
-// Package browser launches Chromium inside an already isolated capture pod.
+// Package browser launches Chromium inside an isolated capture Pod.
 // It never grants privileges or attempts host-level resource management.
 package browser
 
@@ -25,7 +25,7 @@ type Browser struct {
 	done      chan error
 }
 
-// Start launches Chromium with a per-capture profile and gateway trust store.
+// Start launches Chromium with a fresh browser profile that trusts the egressd CA.
 // It returns after confirming a loopback DevTools endpoint. The caller owns Close.
 func Start(
 	ctx context.Context,
@@ -33,14 +33,14 @@ func Start(
 	dir, proxy, ca string,
 ) (*Browser, error) {
 	if proxy == "" || ca == "" {
-		return nil, fmt.Errorf("capture proxy and trust certificate are required")
+		return nil, fmt.Errorf("egressd proxy URL and CA certificate are required")
 	}
 
 	ready, stop := context.WithTimeout(ctx, c.Crawler.DevtoolsStartup)
 	defer stop()
 
 	if err := waitForNetwork(ready, "/proc/net/if_inet6"); err != nil {
-		return nil, fmt.Errorf("wait for pod network: %w", err)
+		return nil, fmt.Errorf("wait for Pod network: %w", err)
 	}
 
 	trust := filepath.Join(dir, ".pki", "nssdb")
@@ -61,7 +61,7 @@ func Start(
 			"-d",
 			"sql:" + trust,
 			"-n",
-			"capture gateway",
+			"egressd CA",
 			"-t",
 			"C,,",
 			"-i",
@@ -100,7 +100,7 @@ func Start(
 		"--window-size=1600,900",
 		"about:blank",
 	)
-	// HOME/TMPDIR are process-local browser paths, never daemon configuration.
+	// HOME and TMPDIR point to this Chromium process's work directory.
 	cmd.Env = append(os.Environ(), "HOME="+dir, "TMPDIR="+dir)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	cmd.WaitDelay = time.Second

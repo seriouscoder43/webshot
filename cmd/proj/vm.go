@@ -160,7 +160,7 @@ func (vm *devVM) running() bool {
 	return slices.Contains(args, filepath.Join(vm.state, "qemu.pid"))
 }
 
-// runtime holds the runner's temporary data, including the guest store image
+// runtime holds temporary VM files, including the guest store image
 // it creates on every start.
 func (vm *devVM) runtime() string {
 	return filepath.Join(vm.state, "runtime")

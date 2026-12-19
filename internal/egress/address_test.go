@@ -41,8 +41,8 @@ func TestEgressAddressPolicy(t *testing.T) {
 	}
 }
 
-// Keep the previous policy as an independent oracle: the new gateway must not
-// allow anything the former sandbox denied. Translated IPv6 is stricter.
+// Keep an independent list of blocked prefixes to check that egressd denies
+// every address in these ranges. Its checks for translated IPv6 are stricter.
 var egressPolicyPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("10.0.0.0/8"),

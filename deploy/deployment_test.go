@@ -313,7 +313,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 					t.Fatal(err)
 				}
 				if verificationSettings["seccomp_profile"] != profilePath || verificationSettings["prepare_image"] != settings["images"].(object)["prepare-node"] {
-					t.Fatal("verifier and installer disagree on the expected profile or image")
+					t.Fatal("isolation-verifier and prepare-node disagree on the seccomp profile or image")
 				}
 				for _, namespace := range []string{"webshot-capture", "webshot-probe"} {
 					var limits object
@@ -336,20 +336,20 @@ func TestDeploymentBoundaries(t *testing.T) {
 				}
 				probeQuota := named(t, foundation, "ResourceQuota", "probe-budget")
 				if probeQuota["metadata"].(object)["namespace"] != "webshot-probe" || probeQuota["spec"].(object)["hard"].(object)["pods"] != "1" {
-					t.Fatal("isolation probes do not have an independent bounded budget")
+					t.Fatal("webshot-probe must have a one-Pod quota")
 				}
 				for _, item := range foundation {
 					if item["kind"] == "ResourceQuota" && item["metadata"].(object)["namespace"] == "webshot-capture" {
-						t.Fatal("capture quota blocks pods from waiting for the scheduler")
+						t.Fatal("a capture quota prevents Pods from waiting for the scheduler")
 					}
 				}
 				verifier := named(t, daemons, "Deployment", "isolation-verifier")["spec"].(object)
 				if verifier["replicas"] != 1 || verifier["strategy"].(object)["type"] != "Recreate" {
-					t.Fatal("verifier rollout can overlap controllers")
+					t.Fatal("rollout can run two isolation-verifier replicas at once")
 				}
 				gate := named(t, daemons, "Job", "webshot-verify-"+generation+"-1")["spec"].(object)["template"].(object)
 				if gate["metadata"].(object)["labels"].(object)["program"] == verifier["selector"].(object)["matchLabels"].(object)["program"] {
-					t.Fatal("deployment selector also matches the verification gate")
+					t.Fatal("isolation-verifier selector also matches the verification Job")
 				}
 				admission := named(
 					t,
@@ -359,7 +359,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 				)
 				expression := admission["spec"].(object)["validations"].([]any)[0].(object)["expression"].(string)
 				if !strings.Contains(expression, generation) {
-					t.Fatal("admission does not require the current generation")
+					t.Fatal("Pod admission does not require the current verification generation")
 				}
 
 				for _, name := range []string{"webshotd", "egressd"} {
@@ -392,7 +392,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 					}
 
 					if pod["automountServiceAccountToken"] != false {
-						t.Fatal("daemon receives a Kubernetes token")
+						t.Fatalf("%s allows automatic mounting of the ServiceAccount token", name)
 					}
 
 					for _, container := range pod["containers"].([]any) {
@@ -400,7 +400,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 						drop := security["capabilities"].(object)["drop"].([]any)
 						if security["allowPrivilegeEscalation"] != false || security["readOnlyRootFilesystem"] != true ||
 							len(drop) != 1 || drop[0] != "ALL" {
-							t.Fatalf("unsafe daemon container: %v", security)
+							t.Fatalf("unsafe container settings in %s: %v", name, security)
 						}
 					}
 				}
@@ -413,7 +413,7 @@ func TestDeploymentBoundaries(t *testing.T) {
 					spec := item["spec"].(object)
 					deadline := spec["activeDeadlineSeconds"].(int)
 					if deadline <= 0 || deadline > 600 || spec["backoffLimit"] != 0 {
-						t.Fatalf("unbounded Job: %v", item["metadata"])
+						t.Fatalf("Job %v must have a deadline of 1 to 600 seconds and no retries", item["metadata"])
 					}
 
 					if annotations, ok := item["metadata"].(object)["annotations"].(object); ok && annotations["helm.sh/hook"] != nil {
@@ -580,7 +580,7 @@ func TestS3CredentialVolumes(t *testing.T) {
 			}
 			for _, volume := range daemonMounts {
 				if volume.(object)["name"] == "s3-identity" {
-					t.Fatal("cloud identity token is mounted in webshotd")
+					t.Fatal("S3 credential writer token is mounted in webshotd")
 				}
 			}
 			db := part(t, volumes, "credentials")["secret"].(object)["items"].([]any)

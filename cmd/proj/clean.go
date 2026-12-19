@@ -77,8 +77,9 @@ func protectedImages(values imageValues, pods podImages, containers []criContain
 	return protected
 }
 
-// obsoleteImages selects unused project manifests and node image IDs. It adds
-// current bundle publications to protected, including partial publications.
+// obsoleteImages selects unused project manifests and node image IDs.
+// It protects images already pushed from the current bundle even if a
+// later push failed.
 func obsoleteImages(
 	protected map[string]bool,
 	sources map[string]imageSource,
@@ -129,7 +130,7 @@ func obsoleteImages(
 	return obsolete, slices.Compact(nodeIDs)
 }
 
-// cleanImages holds the publication lock from inventory through cleanup.
+// cleanImages holds the registry lock from inventory through cleanup.
 // Preview mode reports the same candidates without removing images.
 func cleanImages(ctx context.Context, root, policy string, apply bool) error {
 	if _, err := localSkopeo(policy); err != nil {

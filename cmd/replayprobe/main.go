@@ -14,10 +14,10 @@ import (
 )
 
 func main() {
-	address := flag.String("url", "", "replay URL")
-	web := flag.String("web-ip", "", "webshot Service IP")
-	objects := flag.String("s3-ip", "", "object storage Service IP")
-	ca := flag.String("ca", "/trust/egress-ca.crt", "browser trust")
+	address := flag.String("url", "", "Webshot replay page URL")
+	web := flag.String("web-ip", "", "webshotd Service IP")
+	objects := flag.String("s3-ip", "", "SeaweedFS S3 Service IP")
+	ca := flag.String("ca", "/trust/egress-ca.crt", "egressd CA certificate for Chromium")
 	flag.Parse()
 
 	if err := capture.CheckIsolation(); err != nil {

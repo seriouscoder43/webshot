@@ -11,8 +11,8 @@ import (
 	sql "github.com/seriouscoder43/webshot/sql"
 )
 
-// reap revokes access before asking Kubernetes to stop the worker. If cleanup
-// is unconfirmed, the reservation stays visible to the next reconciliation.
+// reap revokes the attempt token before requesting Pod termination.
+// If cleanup is incomplete, webshotd keeps the reservation for the next pass.
 func (s *Service) reap(id uuid.UUID, lock *store.AttemptLock) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -36,8 +36,8 @@ func (s *Service) reap(id uuid.UUID, lock *store.AttemptLock) {
 	}
 }
 
-// dispatch submits queued work and observes workers in batches. The completion
-// loop handles one archive at a time per replica, outside pod scheduling.
+// dispatch schedules capture Pods and checks their status in batches.
+// A separate loop processes one attempt result at a time per webshotd replica.
 func (s *Service) dispatch() {
 	complete := make(chan []uuid.UUID)
 	s.wg.Go(func() {
@@ -85,7 +85,7 @@ func (s *Service) dispatch() {
 		select {
 		case complete <- ready:
 		default:
-			// A busy finisher will pick up the durable results on a later pass.
+			// If the completion loop is busy, the next pass finds the results in PostgreSQL.
 		}
 	}
 }

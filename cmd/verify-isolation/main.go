@@ -1,4 +1,4 @@
-// verify-isolation runs the node verifier or waits on its read-only rollout gate.
+// verify-isolation checks capture nodes or waits for all designated nodes to become eligible.
 package main
 
 import (
@@ -19,7 +19,11 @@ func main() {
 		"/verification/settings.yaml",
 		"verification configuration",
 	)
-	mode := flag.String("mode", "controller", "controller or wait")
+	mode := flag.String(
+		"mode",
+		"controller",
+		"controller (verify nodes continuously) or wait (wait for all designated nodes to pass)",
+	)
 	flag.Parse()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

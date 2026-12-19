@@ -85,7 +85,7 @@ func stopForward(ctx context.Context, state string) error {
 }
 
 // forwardCommand serializes start and stop with the control lock. The detached
-// runner takes a separate lock for its lifetime.
+// port-forward process holds a separate lock until it exits.
 func forwardCommand(ctx context.Context, root string, args []string) error {
 	if len(args) == 0 || (args[0] == "run" && len(args) != 2) || (args[0] != "run" && len(args) != 1) {
 		return fmt.Errorf("usage: go run ./cmd/proj forward start|stop")
@@ -125,7 +125,7 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 			}
 		}
 		// go run removes its temporary executable on exit. Keep the detached
-		// runner in the state directory so it survives that cleanup.
+		// port-forward executable in the state directory so it survives that cleanup.
 		self, err := os.Executable()
 		if err != nil {
 			return err

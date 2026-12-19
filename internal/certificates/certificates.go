@@ -47,8 +47,7 @@ func Load(certPath, keyPath string, ca bool) (tls.Certificate, error) {
 	return cert, nil
 }
 
-// PublicCA checks the PEM certificates and their validity before returning
-// the bundle as a worker trust snapshot.
+// PublicCA validates the PEM certificates before webshotd copies them into the attempt Secret.
 func PublicCA(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

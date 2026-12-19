@@ -37,15 +37,15 @@ var failureMessages = map[string]string{
 	"canceled":                "capture was canceled",
 	"memory_limit":            "capture exceeded RAM limit",
 	"scratch_limit":           "capture exceeded temporary storage limit",
-	"size_limit":              "capture exceeded archive size limit",
+	"size_limit":              "capture size limit exceeded",
 	"network_limit":           "capture exceeded network traffic limit",
 	"browser_start_failed":    "browser could not start",
 	"browser_start_timeout":   "browser startup timed out",
 	"browser_disconnected":    "browser disconnected during capture",
 	"browser_command_timeout": "browser command timed out",
 	"browser_event_limit":     "capture exceeded browser event limit",
-	"worker_exited":           "capture worker exited without a result",
-	"worker_evicted":          "capture worker was evicted",
+	"worker_exited":           "capture Pod exited without submitting a result",
+	"worker_evicted":          "capture Pod was evicted",
 	"url_limit":               "capture encountered a URL exceeding the length limit",
 	"invalid_url":             "capture encountered an invalid or disallowed URL",
 	"body_missing":            "response body could not be captured",
@@ -53,11 +53,11 @@ var failureMessages = map[string]string{
 	"metadata_limit":          "capture exceeded metadata limit",
 	"invalid_metadata":        "capture returned invalid response metadata",
 	"https_required":          "non-HTTPS fetch blocked",
-	"denylist":                "link prefix in denylist",
-	"allowlist":               "link not in allowlist",
+	"denylist":                "link matches a denylist rule",
+	"allowlist":               "link matches no allowlist rule",
 }
 
-var navigationHTTP = regexp.MustCompile(`^navigation: (seed returned )?HTTP [45][0-9]{2}$`)
+var navigationHTTP = regexp.MustCompile(`^navigation: HTTP [45][0-9]{2}$`)
 
 // Only known browser error names and HTTP statuses can cross the public boundary.
 // Free-form navigation text may include a URL, credentials or page content.
@@ -81,7 +81,7 @@ func safeNavigation(message string) bool {
 	return (ok && slices.Contains(navigationCodes, code)) || navigationHTTP.MatchString(message)
 }
 
-// FailureMessage never returns arbitrary worker diagnostics.
+// FailureMessage returns only approved messages, including recognized navigation errors.
 func FailureMessage(code, detail string) (string, bool) {
 	if code == "navigation_failed" {
 		if safeNavigation(detail) {
@@ -113,9 +113,9 @@ func SafeFailureMessage(message string) bool {
 func PolicyFailure(reason string) error {
 	code := "crawler_failed"
 	switch reason {
-	case "link prefix in denylist":
+	case "link matches a denylist rule":
 		code = "denylist"
-	case "link not in allowlist":
+	case "link matches no allowlist rule":
 		code = "allowlist"
 	}
 

@@ -24,11 +24,11 @@ import (
 )
 
 func run() error {
-	server := flag.String("server", "", "internal job protocol URL")
-	serverIP := flag.String("server-ip", "", "protocol Service IP")
-	tokenFile := flag.String("token-file", "", "attempt capability file")
-	ca := flag.String("ca", "", "internal server CA")
-	browserCA := flag.String("browser-ca", "", "capture gateway CA")
+	server := flag.String("server", "", "webshotd capture protocol URL")
+	serverIP := flag.String("server-ip", "", "webshotd Service IP")
+	tokenFile := flag.String("token-file", "", "attempt token file")
+	ca := flag.String("ca", "", "CA certificate for the webshotd capture protocol")
+	browserCA := flag.String("browser-ca", "", "CA certificate for HTTPS inspection by egressd")
 	denyDNS := flag.String(
 		"deny-dns",
 		"",
@@ -101,7 +101,7 @@ func run() error {
 		for _, address := range allowed {
 			conn, err := net.DialTimeout("tcp", address, time.Second)
 			if err != nil {
-				return fmt.Errorf("required gateway unreachable: %w", err)
+				return fmt.Errorf("required TCP endpoint unreachable: %w", err)
 			}
 
 			conn.Close()
@@ -160,10 +160,10 @@ func run() error {
 	}
 
 	if net.ParseIP(*serverIP) == nil {
-		return fmt.Errorf("protocol Service IP required")
+		return fmt.Errorf("webshotd Service IP required")
 	}
 
-	// Dial the controller-supplied Service IP while preserving the URL's
+	// Dial the webshotd Service IP while preserving the URL's
 	// DNS name for certificate verification.
 	h.Transport.(*http.Transport).DialContext = func(
 		ctx context.Context,
@@ -235,8 +235,8 @@ func run() error {
 	}
 
 	if err != nil {
-		// Keep detailed crawler errors in the worker log. The protocol
-		// result carries a bounded public reason.
+		// Keep raw browser diagnostics in the captured log. Send only the
+		// approved failure code and message to webshotd.
 		fmt.Fprintln(os.Stderr, err)
 		result = capture.Result{}
 		result.ErrorCode, result.Error = capture.PublicFailure(err)

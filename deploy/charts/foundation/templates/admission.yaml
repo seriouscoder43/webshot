@@ -1,4 +1,4 @@
-# Publish the required generation before migrations or daemon rollout.
+# Require the new verification generation before migrations or the webshotd and egressd rollout.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: webshot-capture-generation}
@@ -38,7 +38,7 @@ spec:
            has(t.matchExpressions) && t.matchExpressions.exists(e,
              e.key == 'kubernetes.io/arch' && e.operator == 'In' && has(e.values) &&
              e.values.size() > 0 && e.values.all(a, a in ['amd64', 'arm64']))))
-      message: Capture pod requires designated Linux nodes, supported CPU architecture and the current verified generation.
+      message: Capture Pods require designated Linux nodes, a supported CPU architecture and the current verification generation.
     - expression: >-
         (request.operation == 'UPDATE' && object.spec == oldObject.spec) ||
         has(object.spec.securityContext) && has(object.spec.securityContext.seccompProfile) &&

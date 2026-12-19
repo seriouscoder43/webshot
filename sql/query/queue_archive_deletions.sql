@@ -1,4 +1,4 @@
--- Hide captures and retain the object keys in the same commit.
+-- Delete capture metadata and queue the capture UUIDs for WACZ deletion in one commit.
 with removed as (
     delete from capture
     where id = any($1::uuid[])
