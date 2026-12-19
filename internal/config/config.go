@@ -298,10 +298,14 @@ func (c Config) Validate() error {
 		return err
 	}
 
+	// Scheduling, completion and cleanup can each hold a lock while querying shared state.
+	if c.PG.MaxConnections < 4 {
+		return fmt.Errorf("pg.max_connections must be at least 4")
+	}
+
 	for name, value := range map[string]int64{
 		"url_bytes_max":                        int64(c.URLBytesMax),
 		"max_requests":                         int64(c.MaxRequests),
-		"pg.max_connections":                   int64(c.PG.MaxConnections),
 		"captures.page_max":                    int64(c.Captures.PageMax),
 		"captures.per_link_max":                int64(c.Captures.PerLinkMax),
 		"captures.links_per_page_max":          int64(c.Captures.LinksPerPageMax),

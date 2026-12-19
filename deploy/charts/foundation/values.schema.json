@@ -248,7 +248,8 @@
           "type": "object",
           "properties": {
             "max_connections": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 4
             }
           },
           "additionalProperties": false
