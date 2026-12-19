@@ -5,6 +5,7 @@ select
     error_category,
     error_message,
     created_at,
+    deadline,
     started_at,
     finished_at,
     result_created_at,

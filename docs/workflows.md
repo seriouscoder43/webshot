@@ -121,7 +121,8 @@ an existing cluster to make this migration pass.
 Configuration lives in `deploy/values/common.yaml`, `dev.yaml` and `prod.yaml`.
 Helm uses the `capture` values for Pod resource limits and the configuration
 of `webshotd` and `egressd`. It renders the `webshotd` ConfigMap from `daemon`
-and `capture`. When the development VM is busy, capture Pods wait for resources.
+and `capture`. Waiting for resources on a busy VM counts toward the
+[capture job deadline](architecture.md#limits-and-failures).
 Database credentials come from mounted Secret files. The S3 credential writer
 or a mounted Secret supplies the rotating S3 credential file. Development
 uses `s3-credential-fixture` as the writer. cert-manager creates and renews

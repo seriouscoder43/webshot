@@ -89,6 +89,11 @@ type Crawler struct {
 	AssertTextPage  bool          `yaml:"assert_url_is_text_page"`
 }
 
+// JobTimeout covers queueing, browser runs and storing the result.
+func (c Crawler) JobTimeout() time.Duration {
+	return c.RunTimeout + c.Overhead
+}
+
 // fileConfig keeps human-readable units at the YAML boundary.
 type fileConfig struct {
 	Config           `yaml:",inline"`
@@ -339,7 +344,7 @@ func (c Config) Validate() error {
 	}
 
 	if c.Crawler.RunTimeout > time.Duration(math.MaxInt64)-c.Crawler.Overhead {
-		return fmt.Errorf("capture attempt timeout is too large")
+		return fmt.Errorf("capture job timeout is too large")
 	}
 
 	if c.PG.CaptureDSN == "" || c.PG.SharedDSN == "" {

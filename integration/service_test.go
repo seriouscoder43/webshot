@@ -48,11 +48,11 @@ func (c testCrawler) Reconcile(ctx context.Context, reservations []store.Reserva
 	ids := make([]uuid.UUID, 0, len(reservations))
 	for _, a := range reservations {
 		if a.Status == "pending" {
-			if err := startTestAttempt(ctx, c.db, a.ID, time.Now().Add(c.lifetime)); err != nil {
+			if err := startTestAttempt(ctx, c.db, a.JobID, time.Now().Add(c.lifetime)); err != nil {
 				return ids, err
 			}
 		}
-		ids = append(ids, a.ID)
+		ids = append(ids, a.JobID)
 	}
 	return ids, nil
 }
@@ -139,7 +139,7 @@ func newFixtureWithStore(
 		c,
 		db,
 		obj,
-		testCrawler{crawl, db, c.Crawler.RunTimeout + c.Crawler.Overhead},
+		testCrawler{crawl, db, c.Crawler.JobTimeout()},
 		noop.NewTracerProvider().Tracer("test"),
 	)
 	t.Cleanup(s.Stop)
@@ -782,6 +782,47 @@ func gateDatabase(t *testing.T, dsn *string) *testsupport.Gate {
 	upstream.Host = gate.Address()
 	*dsn = upstream.String()
 	return gate
+}
+
+func TestJobDeadlineDuringCaptureInsert(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+	c.Crawler.RunTimeout = time.Second
+	c.Crawler.Overhead = time.Second
+	f := newFixtureWithStore(t, db, c, nil)
+
+	// Allow the deduplication lookup and upload, then hold the metadata
+	// insert until the original job deadline has passed.
+	tx, err := db.Capture.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "lock table capture in share mode"); err != nil {
+		t.Fatal(err)
+	}
+	job := create(t, f, "example.com/slow-insert")
+	waitForBlockedSession(t, db, tx.Conn().PgConn().PID())
+	if f.objects.count() != 1 {
+		t.Fatal("expected an uploaded archive before the metadata write")
+	}
+	deadline := job.CreatedAt.Add(c.Crawler.JobTimeout())
+	time.Sleep(time.Until(deadline.Add(100 * time.Millisecond)))
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	done := terminal(t, f, job.ID)
+	f.svc.Stop() // Wait for cleanup after the publication check.
+	if !done.Deadline.Equal(deadline) || done.Status != "failed" ||
+		done.Error == nil || done.Error.Error.Message != "capture timed out" {
+		t.Fatalf("capture insert past deadline: %+v", done)
+	}
+	stored, err := db.ByID(ctx, job.ID)
+	if err != nil || stored != nil || f.objects.count() != 0 {
+		t.Fatalf("timed out capture: stored=%v objects=%d err=%v", stored, f.objects.count(), err)
+	}
 }
 
 func TestCaptureInsertLostReply(t *testing.T) {

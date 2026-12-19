@@ -42,15 +42,17 @@ nodes and cluster endpoints, including those with public addresses.
 ## From capture job to stored capture
 
 1. Submit a job. `POST /v1/capture` returns the latest job for the normalized
-   link if it falls within the per-link rate limit, even if it failed. Otherwise
-   `webshotd` queues a new `pending` job in `crawl_job` if there is room.
+   link if it falls within the per-link rate limit, even if it failed.
+   Outside that window, `webshotd` queues a new `pending` job in `crawl_job`
+   and records its deadline if there is room.
    [`CreateJob`](../internal/store/store.go) counts jobs with unscheduled Pods
    toward the queue limit.
-2. Schedule an attempt. `webshotd` creates a `capture_attempt` row for the
-   oldest pending job without one. It stores the token, records that it is
-   requesting a Pod and saves the Pod UID when Kubernetes returns it. The job
-   stays `pending` while Kubernetes waits for CPU, memory and scratch space on
-   an eligible node.
+2. Schedule attempts. Each dispatch pass reserves a
+   [batch of pending jobs](../sql/query/select_pending_capture_job.sql)
+   without attempts, oldest first. Each `capture_attempt` has a fresh UUID
+   and token. The Pod and Secret use the name `capture-<attempt UUID>`.
+   `webshotd` records the Pod request and saves the UID Kubernetes returns.
+   The job stays `pending` while Kubernetes waits for resources on an eligible node.
 3. Start the attempt. Once Kubernetes reports the node and Pod start time,
    `webshotd` records the attempt deadline and marks the job `running` in one
    transaction. It then creates the Secret that the container needs to start.
@@ -78,11 +80,19 @@ attempt and use the same S3 key.
 ## Limits and failures
 
 The [shared Helm values](../deploy/values/common.yaml) and
-[production overrides](../deploy/values/prod.yaml) define capture Pod resources
-and timeouts. Each browser run has a `capture.timeoutSeconds` limit. The attempt
-deadline is the Pod start time plus `capture.timeoutSeconds` and
-`capture.overheadSeconds`. `webshotd` gives result processing, including archive
-creation and upload, a separate timeout of the same combined duration.
+[production overrides](../deploy/values/prod.yaml) set the capture limits.
+`capture.timeoutSeconds` limits each browser run. At submission PostgreSQL
+adds `capture.timeoutSeconds` and `capture.overheadSeconds` to the job creation
+time. The queue, Pod startup, browser runs, result submission, WACZ creation,
+upload and metadata write share this deadline. Restarts and retries keep
+the original deadline.
+
+Each dispatch pass expires overdue pending jobs in PostgreSQL before contacting
+Kubernetes. The attempt token expires at the earlier of the job deadline and
+the Pod's runtime limit measured from kubelet start. An expired job reports
+`capture timed out`. Checking an uncertain metadata commit and recording
+the final status have separate bounded waits, so a client can see the outcome
+after the deadline.
 
 The capture size limit applies to each encoded response, all decoded bodies
 together, decoded bodies plus headers during validation, and the final WACZ.
@@ -108,7 +118,7 @@ alone cannot prove that the processes stopped.
 A Pod finalizer preserves termination evidence. `webshotd` checks the terminal
 Pod phase, container IDs and finish times. A synthetic unknown container
 status cannot confirm termination. If the attempt was revoked before it
-received a deadline, the container could never have received its Secret.
+received an attempt deadline, the container could never have received its Secret.
 `webshotd` records confirmation before removing the finalizer. It deletes
 the Secret and releases the reservation by clearing `reserved` and discarding
 the saved attempt result.
@@ -139,11 +149,20 @@ read the mounted files and check their [database schema versions](contracts.md)
 before serving requests. The [migration Job](../deploy/charts/initialization/templates/migrate.yaml)
 sets its deadline with `activeDeadlineSeconds`.
 
-The verification generation is a hash of the Helm values and the seccomp,
-network, RBAC and quota files. Before migration and rollout, `foundation`
+The [verification generation](../deploy/charts/foundation/templates/_generation.tpl)
+hashes the `captured`, `prepare-node` and `verify-isolation` images, capture
+CPU, memory and scratch limits, verification settings and the seccomp,
+network, RBAC and quota files. Tracing and storage settings leave the
+generation unchanged. Before migration and rollout, `foundation`
 installs the Pod admission rule that requires the current generation in each
 capture Pod's node selector. The scheduler can then place a capture Pod only
 on a node with the matching label.
+
+If a pending job's Pod has an obsolete generation or runtime limit,
+`webshotd` checks its UID, records replacement intent and revokes the token
+under the job lock. Once cleanup succeeds, it removes that attempt. The
+same job keeps its queue position and deadline and receives a fresh attempt.
+Another replica can resume interrupted cleanup. A running job keeps its Pod.
 
 - Designated. The operator labels capture nodes `webshot.io/capture-node=true`.
   Linux amd64 and arm64 nodes can share a cluster.

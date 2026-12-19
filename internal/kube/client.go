@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/certificates"
@@ -69,7 +70,9 @@ type Pod struct {
 		DeletionTimestamp *time.Time `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
-		NodeName string `json:"nodeName"`
+		NodeName              string            `json:"nodeName"`
+		NodeSelector          map[string]string `json:"nodeSelector"`
+		ActiveDeadlineSeconds int64             `json:"activeDeadlineSeconds"`
 	} `json:"spec"`
 	Status struct {
 		Phase             string     `json:"phase"`
@@ -144,8 +147,20 @@ func New(s capture.Config) (*Client, error) {
 	}, nil
 }
 
-func Name(a store.Attempt) string {
-	return "capture-" + a.ID.String()
+func Name(attemptID uuid.UUID) string {
+	return "capture-" + attemptID.String()
+}
+
+const isolationLabel = "webshot.io/capture-isolation"
+
+func activeDeadlineSeconds(lifetime time.Duration) int64 {
+	return max(int64(lifetime/time.Second), 1)
+}
+
+// Matches checks the scheduling requirements fixed when the Pod was created.
+func (c *Client) Matches(p Pod, lifetime time.Duration) bool {
+	return p.Spec.NodeSelector[isolationLabel] == c.Config.Generation &&
+		p.Spec.ActiveDeadlineSeconds == activeDeadlineSeconds(lifetime)
 }
 
 func (c *Client) request(
@@ -211,7 +226,7 @@ func (c *Client) request(
 
 func (c *Client) Get(ctx context.Context, a store.Attempt) (Pod, error) {
 	var p Pod
-	err := c.request(ctx, "GET", "pods/"+Name(a), nil, &p)
+	err := c.request(ctx, "GET", "pods/"+Name(a.AttemptID), nil, &p)
 
 	return p, err
 }
@@ -276,7 +291,7 @@ func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
 	var old struct {
 		Data map[string][]byte `json:"data"`
 	}
-	err := c.request(ctx, "GET", "secrets/"+Name(a), nil, &old)
+	err := c.request(ctx, "GET", "secrets/"+Name(a.AttemptID), nil, &old)
 	if err == nil {
 		if string(old.Data["token"]) != a.Token {
 			return fmt.Errorf("existing capture Secret contains a different attempt token")
@@ -300,7 +315,7 @@ func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
 	secret := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
-		"metadata":   map[string]any{"name": Name(a)},
+		"metadata":   map[string]any{"name": Name(a.AttemptID)},
 		"type":       "Opaque",
 		"immutable":  true,
 		"stringData": map[string]string{
@@ -318,7 +333,7 @@ func (c *Client) Delete(ctx context.Context, a store.Attempt) error {
 	err := c.request(
 		ctx,
 		"DELETE",
-		"pods/"+Name(a),
+		"pods/"+Name(a.AttemptID),
 		map[string]any{
 			"apiVersion":         "v1",
 			"kind":               "DeleteOptions",
@@ -338,7 +353,7 @@ func (c *Client) DeleteSecret(ctx context.Context, a store.Attempt) error {
 	err := c.request(
 		ctx,
 		"DELETE",
-		"secrets/"+Name(a),
+		"secrets/"+Name(a.AttemptID),
 		map[string]string{
 			"apiVersion": "v1",
 			"kind":       "DeleteOptions",
@@ -361,7 +376,7 @@ func Manifest(
 ) map[string]any {
 	// The kubelet measures this duration from Pod start. webshotd and egressd
 	// enforce the attempt deadline recorded in PostgreSQL.
-	seconds := max(int64(lifetime/time.Second), 1)
+	seconds := activeDeadlineSeconds(lifetime)
 	// CPU and memory come from the namespace LimitRange.
 	resources := map[string]string{
 		"ephemeral-storage": fmt.Sprintf("%dMi", s.ScratchMiB),
@@ -371,11 +386,11 @@ func Manifest(
 		"apiVersion": "v1",
 		"kind":       "Pod",
 		"metadata": map[string]any{
-			"name":       Name(a),
+			"name":       Name(a.AttemptID),
 			"finalizers": []string{"webshot.io/termination"},
 			"labels": map[string]string{
 				"program":     "captured",
-				"webshot-job": a.ID.String(),
+				"webshot-job": a.JobID.String(),
 			},
 		},
 		"spec": map[string]any{
@@ -388,9 +403,9 @@ func Manifest(
 			"hostPID":                       false,
 			"hostIPC":                       false,
 			"nodeSelector": map[string]string{
-				"kubernetes.io/os":             "linux",
-				"webshot.io/capture-node":      "true",
-				"webshot.io/capture-isolation": s.Generation,
+				"kubernetes.io/os":        "linux",
+				"webshot.io/capture-node": "true",
+				isolationLabel:            s.Generation,
 			},
 			"affinity": map[string]any{
 				"nodeAffinity": map[string]any{
@@ -465,7 +480,7 @@ func Manifest(
 				map[string]any{
 					"name": "attempt",
 					"secret": map[string]any{
-						"secretName":  Name(a),
+						"secretName":  Name(a.AttemptID),
 						"defaultMode": 288,
 					},
 				},
@@ -517,7 +532,7 @@ func (c *Client) Finalize(ctx context.Context, a store.Attempt) error {
 	req, err := http.NewRequestWithContext(
 		ctx,
 		"PATCH",
-		c.Config.API+"/api/v1/namespaces/"+c.Config.Namespace+"/pods/"+Name(a),
+		c.Config.API+"/api/v1/namespaces/"+c.Config.Namespace+"/pods/"+Name(a.AttemptID),
 		bytes.NewReader(body),
 	)
 	if err != nil {

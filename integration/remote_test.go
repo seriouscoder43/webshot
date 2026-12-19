@@ -25,46 +25,81 @@ import (
 	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/sql"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
+type queuedCapture struct {
+	runner *remote.Runner
+	job    *store.Job
+
+	mu                             sync.Mutex
+	pod                            kube.Pod
+	creates, deletes, secretWrites int
+	secretName, secretToken        string
+	failSecretDelete               bool
+}
+
+func newQueuedCapture(t *testing.T) *queuedCapture {
+	t.Helper()
 	db, c := database(t)
-	job, _, err := db.CreateJob(t.Context(), "example.com", 0)
+	job, _, err := db.CreateJob(t.Context(), "example.com", 0, c.Crawler.JobTimeout())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id, err := db.Stage(t.Context()); err != nil || id != job.ID {
-		t.Fatalf("stage: %v %v", id, err)
+	if err := db.Stage(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-
-	var mu sync.Mutex
-	var pod kube.Pod
-	var secretToken string
-	var secretWrites int
+	f := &queuedCapture{job: job}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		name := filepath.Base(req.URL.Path)
+		kind := filepath.Base(filepath.Dir(req.URL.Path))
 		switch {
-		case req.Method == "GET" && filepath.Base(req.URL.Path) == "pods":
+		case req.Method == "GET" && name == "pods":
 			var pods []kube.Pod
-			if pod.Metadata.UID != "" {
-				pods = append(pods, pod)
+			if f.pod.Metadata.UID != "" {
+				pods = append(pods, f.pod)
 			}
 			_ = json.MarshalWrite(w, map[string][]kube.Pod{"items": pods})
-		case req.Method == "POST" && filepath.Base(req.URL.Path) == "pods":
-			if err := json.UnmarshalRead(req.Body, &pod); err != nil {
+		case req.Method == "POST" && name == "pods":
+			if err := json.UnmarshalRead(req.Body, &f.pod); err != nil {
 				t.Error(err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			pod.Metadata.UID = "scheduled-pod"
-			pod.Status.Phase = "Pending"
-			_ = json.MarshalWrite(w, pod)
-		case req.Method == "GET" && filepath.Base(filepath.Dir(req.URL.Path)) == "pods" && pod.Metadata.UID != "":
-			_ = json.MarshalWrite(w, pod)
-		case req.Method == "POST" && filepath.Base(req.URL.Path) == "secrets":
+			f.creates++
+			f.pod.Metadata.UID = fmt.Sprintf("pod-%d", f.creates)
+			f.pod.Status.Phase = "Pending"
+			_ = json.MarshalWrite(w, f.pod)
+		case req.Method == "GET" && kind == "pods" && name == f.pod.Metadata.Name:
+			_ = json.MarshalWrite(w, f.pod)
+		case req.Method == "DELETE" && kind == "pods" && name == f.pod.Metadata.Name:
+			var options struct {
+				Preconditions map[string]string `json:"preconditions"`
+			}
+			if err := json.UnmarshalRead(req.Body, &options); err != nil || options.Preconditions["uid"] != f.pod.Metadata.UID {
+				t.Errorf("wrong Pod deletion precondition: %v %v", options, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			f.deletes++
+		case req.Method == "PATCH" && kind == "pods" && name == f.pod.Metadata.Name:
+			f.pod = kube.Pod{}
+		case req.Method == "DELETE" && kind == "secrets":
+			if f.failSecretDelete {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if name == f.secretName {
+				f.secretToken = ""
+			}
+		case req.Method == "POST" && name == "secrets":
 			var secret struct {
+				Metadata struct {
+					Name string `json:"name"`
+				} `json:"metadata"`
 				StringData map[string]string `json:"stringData"`
 			}
 			if err := json.UnmarshalRead(req.Body, &secret); err != nil {
@@ -72,11 +107,12 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			secretToken = secret.StringData["token"]
-			secretWrites++
+			f.secretName = secret.Metadata.Name
+			f.secretToken = secret.StringData["token"]
+			f.secretWrites++
 			w.WriteHeader(http.StatusCreated)
-		case req.Method == "GET" && filepath.Base(filepath.Dir(req.URL.Path)) == "secrets" && secretToken != "":
-			_ = json.MarshalWrite(w, map[string]map[string][]byte{"data": {"token": []byte(secretToken)}})
+		case req.Method == "GET" && kind == "secrets" && name == f.secretName && f.secretToken != "":
+			_ = json.MarshalWrite(w, map[string]map[string][]byte{"data": {"token": []byte(f.secretToken)}})
 		default:
 			http.NotFound(w, req)
 		}
@@ -92,13 +128,14 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 	if err := os.WriteFile(tokenPath, []byte("webshotd-test"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	runner := &remote.Runner{
+	f.runner = &remote.Runner{
 		Config: c,
 		DB:     db,
 		Kube: &kube.Client{
 			HTTP: api.Client(),
 			Config: capture.Config{
 				API:         api.URL,
+				Generation:  "first",
 				Namespace:   "captures",
 				TokenFile:   tokenPath,
 				ProtocolURL: "https://127.0.0.1:8443",
@@ -107,52 +144,243 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 			},
 		},
 	}
-	step := func() {
-		t.Helper()
-		active, err := db.Active(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ready, err := runner.Reconcile(t.Context(), active); err != nil || len(ready) != 0 {
-			t.Fatalf("reconcile: %v %v", ready, err)
-		}
-	}
-	step() // Request a capture Pod while the node is full.
-	step() // It is still unscheduled.
 
-	before, err := db.Attempt(t.Context(), job.ID)
-	if err != nil || before.PodUID != "scheduled-pod" || !before.Deadline.IsZero() {
+	f.step(t)
+	return f
+}
+
+func (f *queuedCapture) step(t *testing.T) {
+	t.Helper()
+	active, err := f.runner.DB.Active(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := f.runner.Reconcile(t.Context(), active); err != nil || len(ready) != 0 {
+		t.Fatalf("reconcile: %v %v", ready, err)
+	}
+}
+
+func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
+	f := newQueuedCapture(t)
+	f.step(t) // It is still unscheduled.
+
+	before, err := f.runner.DB.Attempt(t.Context(), f.job.ID)
+	if err != nil || before.PodUID != "pod-1" || !before.Deadline.IsZero() {
 		t.Fatalf("unscheduled Pod: %v %v", before.PodUID, err)
 	}
-	if acquired := db.Shared.Stat().AcquiredConns(); acquired != 0 {
+	if acquired := f.runner.DB.Shared.Stat().AcquiredConns(); acquired != 0 {
 		t.Fatalf("unscheduled Pod held %d database connections", acquired)
 	}
 
-	mu.Lock()
-	writesWhileWaiting := secretWrites
-	startedAt := time.Now().UTC().Truncate(time.Second)
-	pod.Spec.NodeName = "capture-node"
-	pod.Status.StartTime = &startedAt
-	mu.Unlock()
+	f.mu.Lock()
+	writesWhileWaiting := f.secretWrites
+	startedAt := f.job.CreatedAt.Add(time.Second)
+	f.pod.Spec.NodeName = "capture-node"
+	f.pod.Status.StartTime = &startedAt
+	f.mu.Unlock()
 	if writesWhileWaiting != 0 {
 		t.Fatal("webshotd issued the attempt Secret before Pod start")
 	}
-	step() // The kubelet reports Pod start and webshotd creates the attempt Secret.
-	step() // A retry must reuse the deadline and Secret.
+	f.step(t) // The kubelet reports Pod start and webshotd creates the attempt Secret.
+	f.runner.Kube.Config.Generation = "second"
+	f.step(t) // A running attempt must reuse the deadline and Secret across a rollout.
 
-	after, err := db.Attempt(t.Context(), job.ID)
-	want := startedAt.Add(c.Crawler.RunTimeout + c.Crawler.Overhead)
+	after, err := f.runner.DB.Attempt(t.Context(), f.job.ID)
+	want := f.job.CreatedAt.Add(f.runner.Config.Crawler.JobTimeout())
 	if err != nil || !after.Deadline.Equal(want) {
 		t.Fatalf("deadline = %s, want %s: %v", after.Deadline, want, err)
 	}
-	mu.Lock()
-	granted := secretWrites == 1 && secretToken == after.Token
-	mu.Unlock()
+	f.mu.Lock()
+	granted := f.deletes == 0 && f.secretWrites == 1 && f.secretToken == after.Token
+	f.mu.Unlock()
 	if !granted {
 		t.Fatal("expected one Secret containing the scheduled attempt's token")
 	}
-	if job, err := db.Job(t.Context(), job.ID); err != nil || job.Status != "running" {
+	if job, err := f.runner.DB.Job(t.Context(), f.job.ID); err != nil || job.Status != "running" {
 		t.Fatalf("scheduled job: %v %v", job, err)
+	}
+}
+
+func TestQueuedPodReplacement(t *testing.T) {
+	for _, change := range []string{"generation", "runtime"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := newQueuedCapture(t)
+			db := f.runner.DB
+			before, err := db.Attempt(ctx, f.job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := db.Active(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change == "generation" {
+				f.runner.Kube.Config.Generation = "second"
+			} else {
+				f.runner.Config.Crawler.Overhead -= 10 * time.Second
+			}
+
+			// Lose a response after deleting the old Pod. A fresh replica
+			// must finish cleanup even though GET now returns 404.
+			f.mu.Lock()
+			f.failSecretDelete = true
+			f.mu.Unlock()
+			if _, err := f.runner.Reconcile(ctx, snapshot); err == nil {
+				t.Fatal("expected interrupted replacement")
+			}
+			old, err := db.Attempt(ctx, f.job.ID)
+			if err != nil || !old.Replacing || !old.Revoked || !old.Deadline.IsZero() || old.Status != "pending" {
+				t.Fatalf("replacement intent was not saved: %v", err)
+			}
+			f.mu.Lock()
+			f.failSecretDelete = false
+			f.mu.Unlock()
+			next := &remote.Runner{Config: f.runner.Config, DB: openTestStore(t, f.runner.Config), Kube: f.runner.Kube}
+			var wg sync.WaitGroup
+			for _, runner := range []*remote.Runner{f.runner, next} {
+				wg.Go(func() {
+					if _, err := runner.Reconcile(ctx, snapshot); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			wg.Wait()
+			if active, err := db.Active(ctx); err != nil || len(active) != 0 {
+				t.Fatalf("retired Pod still reserved: %v %v", active, err)
+			}
+			if err := db.Stage(ctx); err != nil {
+				t.Fatal(err)
+			}
+			f.runner = next
+			f.step(t)
+			after, err := db.Attempt(ctx, f.job.ID)
+			if err != nil || after.Status != "pending" || after.AttemptID == before.AttemptID ||
+				after.Token == before.Token || after.PodUID == before.PodUID || after.Revoked ||
+				!after.JobDeadline.Equal(f.job.Deadline) || !after.Deadline.IsZero() {
+				t.Fatalf("incorrect replacement for job %s: %v", f.job.ID, err)
+			}
+			if tag, err := db.Shared.Exec(ctx, sql.Query("confirm_capture_termination"), old.AttemptID); err != nil || tag.RowsAffected() != 0 {
+				t.Fatalf("stale confirmation touched another Pod: %v", err)
+			}
+			if _, err := next.Reconcile(ctx, snapshot); err != nil {
+				t.Fatal(err)
+			}
+
+			f.mu.Lock()
+			valid := f.creates == 2 && f.deletes == 1 && f.secretWrites == 0 &&
+				f.pod.Metadata.Name == kube.Name(after.AttemptID) && next.Kube.Matches(f.pod, next.Config.Crawler.JobTimeout())
+			f.pod.Spec.NodeName = "capture-node"
+			start := f.job.CreatedAt.Add(time.Second)
+			f.pod.Status.StartTime = &start
+			f.mu.Unlock()
+			if !valid {
+				t.Fatal("unexpected Pod, Secret or replacement count")
+			}
+			f.step(t)
+			running, err := db.Attempt(ctx, f.job.ID)
+			want := f.job.Deadline
+			if change == "runtime" {
+				want = start.Add(next.Config.Crawler.JobTimeout())
+			}
+			if err != nil || !running.Deadline.Equal(want) {
+				t.Fatalf("replacement deadline = %s, want %s: %v", running.Deadline, want, err)
+			}
+			if err := next.Kube.DeleteSecret(ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.secretWrites != 1 || f.secretName != kube.Name(after.AttemptID) || f.secretToken != after.Token {
+				t.Fatal("delayed cleanup affected the replacement Secret")
+			}
+		})
+	}
+}
+
+func TestQueuedPodUIDMismatch(t *testing.T) {
+	f := newQueuedCapture(t)
+	f.runner.Kube.Config.Generation = "second"
+	f.mu.Lock()
+	f.pod.Metadata.UID = "unexpected"
+	f.mu.Unlock()
+	active, err := f.runner.DB.Active(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.runner.Reconcile(t.Context(), active); err == nil {
+		t.Fatal("accepted a different Pod with the same name")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deletes != 0 || f.secretWrites != 0 {
+		t.Fatal("modified the unexpected Pod or granted it access")
+	}
+}
+
+func TestDispatchDuringKubernetesOutage(t *testing.T) {
+	t.Parallel()
+	f := newQueuedCapture(t)
+	ctx := t.Context()
+	db := f.runner.DB
+	// One Pod waited too long, another capture already submitted its
+	// result, and a third job still needs a Pod.
+	if _, err := db.Shared.Exec(ctx, "update crawl_job set deadline = now()"); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := submitCaptureResult(t, f.runner)
+	if _, _, err := db.CreateJob(ctx, "waiting.example", 0, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold both Pod listing and cleanup open until the jobs are finished.
+	listing, cleanup := make(chan struct{}, 1), make(chan struct{}, 1)
+	release := make(chan struct{})
+	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		entered := cleanup
+		if filepath.Base(req.URL.Path) == "pods" {
+			entered = listing
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-req.Context().Done():
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer unavailable.Close()
+	f.runner.Kube.Config.API = unavailable.URL
+	s := service.New(
+		ctx,
+		f.runner.Config,
+		db,
+		&objects{data: make(map[uuid.UUID][]byte)},
+		f.runner,
+		noop.NewTracerProvider().Tracer("test"),
+	)
+	defer s.Stop()
+	defer close(release)
+	for _, entered := range []chan struct{}{listing, cleanup} {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("expected Kubernetes listing and cleanup requests")
+		}
+	}
+	done := terminal(t, &fixture{db: db}, f.job.ID)
+	if done.Status != "failed" || done.Error == nil || done.Error.Error.Message != "capture timed out" {
+		t.Fatalf("job waiting for capacity: %+v", done)
+	}
+	a, err := db.Attempt(ctx, done.ID)
+	if err != nil || !a.Reserved || !a.Deadline.IsZero() {
+		t.Fatalf("lost the pending reservation before cleanup: %v", err)
+	}
+	if done := terminal(t, &fixture{db: db}, saved.JobID); done.Status != "succeeded" {
+		t.Fatalf("processing saved result during outage: %+v", done)
 	}
 }
 
@@ -193,7 +421,7 @@ func submitCaptureResult(t *testing.T, r *remote.Runner) (store.Attempt, link.Li
 		t.Fatalf("submit result: %d %s", w.Code, w.Body)
 	}
 
-	a, err = r.DB.Attempt(t.Context(), a.ID)
+	a, err = r.DB.Attempt(t.Context(), a.JobID)
 	if err != nil || !a.Revoked || len(a.Result) == 0 {
 		t.Fatalf("accepted result: revoked=%v bytes=%d err=%v", a.Revoked, len(a.Result), err)
 	}
@@ -209,7 +437,7 @@ func TestPersistedCaptureResultRecovery(t *testing.T) {
 	a, l := submitCaptureResult(t, r)
 
 	// After a restart, webshotd can process the saved result without the Pod or a valid token.
-	got, err := r.Capture(capture.WithJob(t.Context(), a.ID), l)
+	got, err := r.Capture(capture.WithJob(t.Context(), a.JobID), l)
 	if err != nil || len(got.WACZ) == 0 {
 		t.Fatalf("recovered result: %v", err)
 	}
@@ -234,17 +462,32 @@ func TestPersistedCaptureResultRecovery(t *testing.T) {
 		if _, err := db.Shared.Exec(
 			t.Context(),
 			"update capture_attempt set result=$2 where job_id=$1",
-			a.ID,
+			a.JobID,
 			b,
 		); err != nil {
 			t.Fatal(err)
 		}
 
-		_, err = r.Capture(capture.WithJob(t.Context(), a.ID), l)
+		_, err = r.Capture(capture.WithJob(t.Context(), a.JobID), l)
 		code, message := capture.PublicFailure(err)
 		if err == nil || code != tc.code || message != tc.message {
 			t.Fatalf("recovered failure %q: %q %q, %v", tc.code, code, message, err)
 		}
+	}
+}
+
+func TestLateCaptureResult(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, _ := database(t)
+	a := gatewayAttempt(t, db)
+	if _, err := db.Shared.Exec(ctx, "update capture_attempt set deadline = now()"); err != nil {
+		t.Fatal(err)
+	}
+	// The protocol handler may already have authorized a slow request.
+	tag, err := db.Shared.Exec(ctx, sql.Query("submit_capture_result"), a.AttemptID, []byte("late"))
+	if err != nil || tag.RowsAffected() != 0 {
+		t.Fatalf("late result: %v %v", tag, err)
 	}
 }
 
@@ -272,10 +515,10 @@ func TestAttemptWritesAfterDisconnect(t *testing.T) {
 	gate := gateDatabase(t, &c.PG.SharedDSN)
 
 	// A disconnect can precede the very first monitor ping.
-	first := acquireAttemptLock(t, openTestStore(t, c), a.ID)
+	first := acquireAttemptLock(t, openTestStore(t, c), a.JobID)
 	defer first.Unlock()
 	gate.Disconnect()
-	second := acquireAttemptLock(t, openTestStore(t, c), a.ID)
+	second := acquireAttemptLock(t, openTestStore(t, c), a.JobID)
 	defer second.Unlock()
 	if _, err := first.Finish(ctx, nil, "crawler_failed", "capture failed"); err == nil {
 		t.Fatal("session that lost the attempt lock finished the job")
@@ -290,12 +533,12 @@ func TestAttemptWritesAfterDisconnect(t *testing.T) {
 
 	// The Pod can stop after webshotd loses its PostgreSQL session.
 	gate.Disconnect()
-	third := acquireAttemptLock(t, db, a.ID)
+	third := acquireAttemptLock(t, db, a.JobID)
 	defer third.Unlock()
 	if err := second.Release(ctx); err == nil {
 		t.Fatal("session that lost the attempt lock released the reservation")
 	}
-	saved, err := db.Attempt(ctx, a.ID)
+	saved, err := db.Attempt(ctx, a.JobID)
 	if err != nil || !saved.Reserved || !bytes.Equal(saved.Result, a.Result) {
 		t.Fatalf("accepted result lost: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
 	}
@@ -320,6 +563,41 @@ func (o *blockedUpload) Put(ctx context.Context, id uuid.UUID, data []byte) erro
 		return nil
 	}
 	return ctx.Err()
+}
+
+func TestJobDeadlineCancelsUpload(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+	runner := &remote.Runner{Config: c, DB: db}
+	a, _ := submitCaptureResult(t, runner)
+	// Simulate resuming with only a second of the original job budget left.
+	if _, err := db.Shared.Exec(ctx, "update crawl_job set deadline = now() + interval '1 second'"); err != nil {
+		t.Fatal(err)
+	}
+	upload := &blockedUpload{
+		objects:  &objects{data: make(map[uuid.UUID][]byte)},
+		started:  make(chan struct{}),
+		canceled: make(chan struct{}),
+	}
+	s := service.New(
+		ctx,
+		c,
+		db,
+		upload,
+		testCrawler{captureFunc: runner.Capture, db: db},
+		noop.NewTracerProvider().Tracer("test"),
+	)
+	defer s.Stop()
+	done := terminal(t, &fixture{db: db}, a.JobID)
+	select {
+	case <-upload.canceled:
+	default:
+		t.Fatal("the persisted job deadline did not interrupt the upload")
+	}
+	if done.Status != "failed" || done.Error == nil || done.Error.Error.Message != "capture timed out" {
+		t.Fatalf("upload deadline: %+v", done)
+	}
 }
 
 func TestCaptureLosesAttemptLock(t *testing.T) {
@@ -364,7 +642,7 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 
 	// Keep the new lock holder idle until the first webshotd replica stops.
 	gate.Disconnect()
-	lock := acquireAttemptLock(t, db, a.ID)
+	lock := acquireAttemptLock(t, db, a.JobID)
 	select {
 	case <-upload.canceled:
 	case <-time.After(5 * time.Second):
@@ -373,11 +651,11 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 	s.Stop()
 	lock.Unlock()
 
-	job, err := db.Job(ctx, a.ID)
+	job, err := db.Job(ctx, a.JobID)
 	if err != nil || job.Status != "running" {
 		t.Fatalf("first webshotd replica finished the job after losing its lock: %+v %v", job, err)
 	}
-	saved, err := db.Attempt(ctx, a.ID)
+	saved, err := db.Attempt(ctx, a.JobID)
 	if err != nil || !saved.Reserved || !bytes.Equal(saved.Result, a.Result) {
 		t.Fatalf("accepted result lost: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
 	}
@@ -394,12 +672,17 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 		noop.NewTracerProvider().Tracer("test"),
 	)
 	t.Cleanup(next.Stop)
-	done := terminal(t, &fixture{db: db}, a.ID)
-	next.Stop()
-	if done.Result == nil || done.Result.ID != a.ID || upload.count() != 1 {
+	done := terminal(t, &fixture{db: db}, a.JobID)
+	if done.Result == nil || done.Result.ID != a.JobID || upload.count() != 1 {
 		t.Fatalf("recovered capture: %+v", done)
 	}
-	saved, err = db.Attempt(ctx, a.ID)
+	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
+		saved, err = db.Attempt(ctx, a.JobID)
+		if err != nil || !saved.Reserved {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err != nil || saved.Reserved || len(saved.Result) != 0 {
 		t.Fatalf("recovered job still reserved: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
 	}
@@ -412,7 +695,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 	if _, err := db.Shared.Exec(
 		t.Context(),
 		"update capture_attempt set pod_uid='original' where job_id=$1",
-		a.ID,
+		a.JobID,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +772,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 		},
 	}
 
-	if stopped, err := r.Cleanup(t.Context(), a.ID); err != nil || stopped {
+	if stopped, err := r.Cleanup(t.Context(), a.JobID); err != nil || stopped {
 		t.Fatalf(
 			"missing object released reservation: %v %v",
 			stopped,
@@ -501,12 +784,12 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 	if _, err := db.Shared.Exec(
 		t.Context(),
 		"update capture_attempt set pod_uid=null,creation_requested=true where job_id=$1",
-		a.ID,
+		a.JobID,
 	); err != nil {
 		t.Fatal(err)
 	}
 
-	if stopped, err := r.Cleanup(t.Context(), a.ID); err != nil || stopped {
+	if stopped, err := r.Cleanup(t.Context(), a.JobID); err != nil || stopped {
 		t.Fatalf(
 			"ambiguous creation released reservation: %v %v",
 			stopped,
@@ -517,20 +800,20 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 	if _, err := db.Shared.Exec(
 		t.Context(),
 		"update capture_attempt set pod_uid='original' where job_id=$1",
-		a.ID,
+		a.JobID,
 	); err != nil {
 		t.Fatal(err)
 	}
 
 	phase.Store(1)
 
-	if _, err := r.Cleanup(t.Context(), a.ID); err == nil {
+	if _, err := r.Cleanup(t.Context(), a.JobID); err == nil {
 		t.Fatal("replacement Pod accepted as termination evidence")
 	}
 
 	phase.Store(2)
 
-	if stopped, err := r.Cleanup(t.Context(), a.ID); err != nil || stopped {
+	if stopped, err := r.Cleanup(t.Context(), a.JobID); err != nil || stopped {
 		t.Fatalf(
 			"delete request released the reservation for a running Pod: %v %v",
 			stopped,
@@ -540,7 +823,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 
 	phase.Store(4)
 
-	if stopped, err := r.Cleanup(t.Context(), a.ID); err != nil || stopped {
+	if stopped, err := r.Cleanup(t.Context(), a.JobID); err != nil || stopped {
 		t.Fatalf(
 			"unknown runtime status released reservation: %v %v",
 			stopped,
@@ -563,7 +846,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 		{8, "capture Pod exited without submitting a result"},
 	} {
 		phase.Store(tc.phase)
-		_, err := r.Capture(capture.WithJob(t.Context(), a.ID), l)
+		_, err := r.Capture(capture.WithJob(t.Context(), a.JobID), l)
 		_, message := capture.PublicFailure(err)
 		if err == nil || message != tc.message {
 			t.Fatalf("terminated capture phase %d: %q, %v", tc.phase, message, err)
@@ -572,22 +855,22 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 
 	phase.Store(3)
 
-	if stopped, err := r.Cleanup(t.Context(), a.ID); err != nil || !stopped {
+	if stopped, err := r.Cleanup(t.Context(), a.JobID); err != nil || !stopped {
 		t.Fatalf("confirmed termination: %v %v", stopped, err)
 	}
 
 	phase.Store(0)
 
-	if stopped, err := r.Cleanup(context.Background(), a.ID); err != nil || !stopped {
+	if stopped, err := r.Cleanup(context.Background(), a.JobID); err != nil || !stopped {
 		t.Fatalf("lost termination evidence stored in PostgreSQL: %v %v", stopped, err)
 	}
 
-	queued, _, err := db.CreateJob(t.Context(), "test-target/queued", 0)
+	queued, _, err := db.CreateJob(t.Context(), "test-target/queued", 0, c.Crawler.JobTimeout())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id, err := db.Stage(t.Context()); err != nil || id != queued.ID {
-		t.Fatalf("record an attempt for the pending job: %v %v", id, err)
+	if err := db.Stage(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := db.Shared.Exec(t.Context(), "update capture_attempt set pod_uid='original' where job_id=$1", queued.ID); err != nil {
 		t.Fatal(err)

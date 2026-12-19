@@ -69,14 +69,13 @@ func gatewayCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 
 func gatewayAttempt(t *testing.T, db *store.Store) store.Attempt {
 	t.Helper()
-	j, _, err := db.CreateJob(t.Context(), "test-target", 0)
+	j, _, err := db.CreateJob(t.Context(), "test-target", 0, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	staged, err := db.Stage(t.Context())
-	if err != nil || staged != j.ID {
-		t.Fatalf("stage: %v %v", staged, err)
+	if err := db.Stage(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if err := startTestAttempt(t.Context(), db, j.ID, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
@@ -169,7 +168,7 @@ func TestEgressdEnforcesHTTPSPolicy(t *testing.T) {
 		}
 	}
 
-	if err := db.Revoke(t.Context(), a.ID); err != nil {
+	if err := db.Revoke(t.Context(), a.JobID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -234,7 +233,7 @@ func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 		t.Fatalf("budget not enforced: %d, %v", len(b), err)
 	}
 
-	a, err = db.Attempt(t.Context(), a.ID)
+	a, err = db.Attempt(t.Context(), a.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +248,7 @@ func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 	}
 
 	runner := remote.Runner{Config: c, DB: db}
-	_, err = runner.Capture(capture.WithJob(t.Context(), a.ID), l)
+	_, err = runner.Capture(capture.WithJob(t.Context(), a.JobID), l)
 	code, message := capture.PublicFailure(err)
 	if err == nil || code != "network_limit" || message != "capture exceeded network traffic limit" {
 		t.Fatalf("traffic failure lost its reason: %q, %q, %v", code, message, err)
@@ -260,7 +259,7 @@ func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 	_, err = db.Shared.Exec(
 		t.Context(),
 		"update capture_attempt set gateway_id='old-process' where job_id=$1",
-		bAttempt.ID,
+		bAttempt.JobID,
 	)
 	if err != nil {
 		t.Fatal(err)

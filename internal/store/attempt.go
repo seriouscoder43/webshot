@@ -10,28 +10,34 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/seriouscoder43/webshot/internal/capture"
 	sql "github.com/seriouscoder43/webshot/sql"
 )
 
 var ErrQueueFull = errors.New("capture queue is full")
 
-// Attempt records the token, Pod and result for one capture job. A zero
-// deadline means webshotd has not issued the Secret needed to start captured.
+// AttemptID names the Pod and Secret. JobID stays fixed across replacements.
+// A zero Deadline means webshotd has not issued the Secret needed to start captured.
+// JobDeadline runs from submission, even before a Pod exists.
 // Reserved keeps the attempt visible to webshotd until cleanup completes.
 type Attempt struct {
-	ID                            uuid.UUID
+	JobID, AttemptID              uuid.UUID
+	Status                        string
 	Link, Token, PodUID           string
-	Deadline                      time.Time
+	JobDeadline, Deadline         time.Time
 	Revoked, Reserved, Terminated bool
-	CreationRequested             bool
+	CreationRequested, Replacing  bool
 	Result                        []byte
 	Downloaded                    int64
 }
 
 func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
-	a := Attempt{ID: id}
+	a := Attempt{JobID: id}
 	var deadline *time.Time
 	err := s.Shared.QueryRow(ctx, sql.Query("select_attempt"), id).Scan(
+		&a.AttemptID,
+		&a.Status,
+		&a.JobDeadline,
 		&a.Link,
 		&a.Token,
 		&deadline,
@@ -42,6 +48,7 @@ func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
 		&a.Downloaded,
 		&a.Terminated,
 		&a.CreationRequested,
+		&a.Replacing,
 	)
 	if deadline != nil {
 		a.Deadline = *deadline
@@ -50,66 +57,99 @@ func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
 	return a, err
 }
 
-// Stage records an attempt for the oldest pending job without an attempt row.
-// The job stays pending until StartAttempt records its deadline.
-func (s *Store) Stage(ctx context.Context) (uuid.UUID, error) {
-	tx, err := s.Shared.Begin(ctx)
-	if err != nil {
-		return uuid.Nil(), err
-	}
-
-	defer tx.Rollback(ctx)
-
-	var id uuid.UUID
-	err = tx.QueryRow(ctx, sql.Query("select_pending_capture_job")).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil(), nil
-	}
-
-	if err != nil {
-		return uuid.Nil(), err
-	}
-
-	token := make([]byte, 32)
-
-	if _, err = rand.Read(token); err != nil {
-		return uuid.Nil(), err
-	}
-
-	tag, err := tx.Exec(
-		ctx,
-		sql.Query("insert_attempt"),
-		id,
-		hex.EncodeToString(token),
-	)
-	if err != nil || tag.RowsAffected() == 0 {
-		return uuid.Nil(), err
-	}
-
-	return id, tx.Commit(ctx)
+// ExpirePending ends the wait even if Kubernetes cannot list Pods. Existing
+// reservations remain visible for cleanup.
+func (s *Store) ExpirePending(ctx context.Context) error {
+	_, message := capture.PublicFailure(context.DeadlineExceeded)
+	_, err := s.Shared.Exec(ctx, sql.Query("expire_pending_capture_jobs"), message)
+	return err
 }
 
-// StartAttempt sets the attempt deadline and marks the job running in one transaction.
-func (s *Store) StartAttempt(ctx context.Context, a Attempt, deadline time.Time) (bool, error) {
+// Stage reserves up to ten of the oldest pending jobs without an attempt.
+func (s *Store) Stage(ctx context.Context) error {
 	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	defer tx.Rollback(ctx)
 
-	tag, err := tx.Exec(ctx, sql.Query("start_capture_attempt"), a.ID, a.PodUID, deadline)
+	rows, err := tx.Query(ctx, sql.Query("select_pending_capture_job"))
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+
+	var batch pgx.Batch
+	for _, id := range ids {
+		token := make([]byte, 32)
+		if _, err := rand.Read(token); err != nil {
+			return err
+		}
+		batch.Queue(sql.Query("insert_attempt"), id, uuid.New(), hex.EncodeToString(token))
+	}
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// StartAttempt commits the earlier of the job and Pod deadlines together
+// with the running status. A zero return means the Pod must not get a Secret.
+func (s *Store) StartAttempt(ctx context.Context, a Attempt, podDeadline time.Time) (time.Time, error) {
+	tx, err := s.Shared.Begin(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	defer tx.Rollback(ctx)
+
+	var deadline time.Time
+	err = tx.QueryRow(
+		ctx,
+		sql.Query("start_capture_attempt"),
+		a.JobID,
+		a.AttemptID,
+		a.PodUID,
+		podDeadline,
+	).Scan(&deadline)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	tag, err := tx.Exec(ctx, sql.Query("update_crawl_job_running"), a.JobID)
 	if err != nil || tag.RowsAffected() == 0 {
-		return false, err
+		return time.Time{}, err
 	}
-
-	var id uuid.UUID
-	if err = tx.QueryRow(ctx, sql.Query("update_crawl_job_running"), a.ID).Scan(&id); err != nil {
-		return false, err
+	if err := tx.Commit(ctx); err != nil {
+		return time.Time{}, err
 	}
+	return deadline, nil
+}
 
-	err = tx.Commit(ctx)
-	return err == nil, err
+// RequestReplacement revokes the token before any cleanup. The saved intent
+// lets another replica finish retiring exactly this Pod after a disconnect.
+func (l *AttemptLock) RequestReplacement(ctx context.Context, a Attempt) (bool, error) {
+	tag, err := l.conn.Exec(
+		ctx,
+		sql.Query("request_capture_replacement"),
+		l.id,
+		a.AttemptID,
+		a.PodUID,
+	)
+	return tag.RowsAffected() == 1, err
+}
+
+// Retire removes a cleaned-up attempt so Stage can reserve the same job again.
+func (l *AttemptLock) Retire(ctx context.Context, a Attempt) error {
+	_, err := l.conn.Exec(ctx, sql.Query("retire_capture_attempt"), l.id, a.AttemptID, a.PodUID)
+	return err
 }
 
 // AttemptLock keeps terminal writes on the PostgreSQL session that owns the
@@ -191,10 +231,11 @@ func (l *AttemptLock) Monitor(ctx context.Context) (context.Context, func() erro
 
 // Reservation holds the fields webshotd needs to schedule or clean up a capture Pod.
 type Reservation struct {
-	ID             uuid.UUID
-	Status, PodUID string
-	Deadline       *time.Time
-	HasResult      bool
+	JobID, AttemptID uuid.UUID
+	Status, PodUID   string
+	Deadline         *time.Time
+	Replacing        bool
+	HasResult        bool
 }
 
 // Active lists reserved attempts, including finished jobs awaiting Pod cleanup.
@@ -206,7 +247,15 @@ func (s *Store) Active(ctx context.Context) ([]Reservation, error) {
 
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Reservation, error) {
 		var r Reservation
-		err := row.Scan(&r.ID, &r.Status, &r.Deadline, &r.PodUID, &r.HasResult)
+		err := row.Scan(
+			&r.JobID,
+			&r.AttemptID,
+			&r.Status,
+			&r.Deadline,
+			&r.PodUID,
+			&r.Replacing,
+			&r.HasResult,
+		)
 		return r, err
 	})
 }

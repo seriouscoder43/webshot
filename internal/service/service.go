@@ -175,6 +175,7 @@ func (s *Service) Create(
 		ctx,
 		l.Key,
 		s.Config.LinkRatelimit,
+		s.Config.Crawler.JobTimeout(),
 	)
 	if err != nil {
 		return nil, err
@@ -195,7 +196,7 @@ func (s *Service) run(
 	job *store.Job,
 	l link.Link,
 	lock *store.AttemptLock,
-) (finished bool) {
+) {
 	id := job.ID
 	ctx, span := s.tracer.Start(
 		ctx,
@@ -211,7 +212,11 @@ func (s *Service) run(
 	var runErr error
 	var discardUpload bool
 	category := "crawler_failed"
-	ctx, stopMonitor := lock.Monitor(ctx)
+	// Processing a saved result, even after a restart, uses the time left
+	// from submission. Only commit recovery and finalization get fresh time.
+	jobCtx, cancel := context.WithDeadline(capture.WithJob(ctx, id), job.Deadline)
+	defer cancel()
+	ctx, stopMonitor := lock.Monitor(jobCtx)
 	defer func() {
 		if v := recover(); v != nil {
 			slog.ErrorContext(
@@ -228,6 +233,11 @@ func (s *Service) run(
 			s.Error(ctx, "capture", "lock", err)
 			telemetry.Fail(span, err)
 			return
+		}
+
+		if runErr != nil && errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
+			category = "crawler_failed"
+			runErr = &capture.Failure{Code: "timeout", Cause: runErr}
 		}
 
 		// Record the final job status using the session that holds the lock.
@@ -301,17 +311,11 @@ func (s *Service) run(
 
 		s.captures.WithLabelValues(outcome).Inc()
 		s.durations.WithLabelValues(outcome).Add(float64(durationMS))
-		finished = true
 	}()
 
-	// webshotd can process a saved result after the capture Pod stops.
-	// This separate timeout does not extend the attempt token's validity.
-	ctx, cancel := context.WithTimeout(
-		capture.WithJob(ctx, id),
-		s.Config.Crawler.RunTimeout+s.Config.Crawler.Overhead,
-	)
-	defer cancel()
-
+	if runErr = ctx.Err(); runErr != nil {
+		return
+	}
 	var reason string
 	reason, runErr = s.DB.Policy(
 		ctx,
@@ -439,7 +443,6 @@ func (s *Service) run(
 	}
 
 	discardUpload = true
-	return
 }
 
 func (s *Service) cleanup() {

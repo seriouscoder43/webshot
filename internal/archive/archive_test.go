@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -42,8 +44,17 @@ func fixture() Exchange {
 	}
 }
 
+func TestBuildCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Build(ctx, fixture(), "", ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("building a canceled job: %v", err)
+	}
+}
+
 func TestWACZOffsets(t *testing.T) {
 	a, err := Build(
+		t.Context(),
 		fixture(),
 		"log",
 		"",

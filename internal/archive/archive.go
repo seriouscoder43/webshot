@@ -5,10 +5,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -219,11 +221,27 @@ func record(
 	return b.Bytes()
 }
 
-func gzipMember(b []byte) ([]byte, error) {
+// A single response can contain the entire capture. Check the job deadline
+// during compression and ZIP output as well as between records.
+func writeChunks(ctx context.Context, w io.Writer, b []byte) error {
+	for len(b) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		size := min(len(b), 64<<10)
+		if _, err := w.Write(b[:size]); err != nil {
+			return err
+		}
+		b = b[size:]
+	}
+	return nil
+}
+
+func gzipMember(ctx context.Context, b []byte) ([]byte, error) {
 	var out bytes.Buffer
 	w := gzip.NewWriter(&out)
 
-	if _, err := w.Write(b); err != nil {
+	if err := writeChunks(ctx, w, b); err != nil {
 		return nil, err
 	}
 
@@ -236,7 +254,10 @@ func gzipMember(b []byte) ([]byte, error) {
 
 // Build packages an exchange as a range-readable WACZ. Replay starts at the
 // final document URL, and page metadata retains the initial URL.
-func Build(e Exchange, stdout, stderr string) (Result, error) {
+func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	if e.PageID == "" {
 		e.PageID = uuid.New().String()
 	}
@@ -260,7 +281,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 	var warc bytes.Buffer
 	var lines []string
 	appendRecord := func(r Response, raw []byte) error {
-		compressed, err := gzipMember(raw)
+		compressed, err := gzipMember(ctx, raw)
 		if err != nil {
 			return err
 		}
@@ -289,6 +310,9 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 	urls := map[string]any{}
 
 	for _, r := range responses {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
 		statusText := r.StatusText
 		if statusText == "" {
 			statusText = http.StatusText(int(r.Status))
@@ -370,6 +394,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 			u.Host(),
 		)
 		requestGZ, err := gzipMember(
+			ctx,
 			record(
 				"request",
 				r.URL,
@@ -559,7 +584,7 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 			return Result{}, err
 		}
 
-		if _, err = w.Write(f.body); err != nil {
+		if err = writeChunks(ctx, w, f.body); err != nil {
 			return Result{}, err
 		}
 	}
@@ -568,9 +593,13 @@ func Build(e Exchange, stdout, stderr string) (Result, error) {
 		return Result{}, err
 	}
 
+	hash := ContentHash(e)
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	return Result{
 		WACZ:      out.Bytes(),
-		Hash:      ContentHash(e),
+		Hash:      hash,
 		ReplayURL: e.Main.URL,
 	}, nil
 }

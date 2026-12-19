@@ -1,9 +1,11 @@
 select
     a.job_id,
+    a.attempt_id,
     j.status,
     a.deadline,
     coalesce(a.pod_uid, ''),
+    a.replacing,
     a.result is not null
 from capture_attempt a join crawl_job j on j.id = a.job_id
 where a.reserved
-order by a.created_at, a.job_id;
+order by j.created_at, a.job_id;

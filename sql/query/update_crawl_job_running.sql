@@ -7,5 +7,4 @@ set
     error_message = null,
     finished_at = null,
     result_created_at = null
-where id = $1 and status = 'pending'
-returning id;
+where id = $1 and status = 'pending' and deadline > clock_timestamp();

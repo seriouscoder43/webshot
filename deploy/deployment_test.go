@@ -455,6 +455,50 @@ func TestDeploymentBoundaries(t *testing.T) {
 	}
 }
 
+func TestVerificationInputs(t *testing.T) {
+	generation := func(settings object) string {
+		t.Helper()
+		config := named(t, render(t, "foundation", settings, true), "ConfigMap", "webshot-config")
+		return yamlConfig(t, config, "capture.yaml")["generation"].(string)
+	}
+	original := generation(values(t, "dev"))
+	changedImage := "example/image@sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		path    string
+		value   any
+		changes bool
+	}{
+		{"daemon.tracing.sample_ratio", 0.25, false},
+		{"daemon.s3.bucket", "another-bucket", false},
+		{"route.gateway", "another-gateway", false},
+		{"images.webshotd", changedImage, false},
+		{"images.egressd", changedImage, false},
+		{"capture.timeoutSeconds", 35, false},
+		{"capture.overheadSeconds", 50, false},
+		{"capture.cpu", 2, true},
+		{"capture.memoryGiB", 2, true},
+		{"capture.scratchMiB", 256, true},
+		{"images.captured", changedImage, true},
+		{"images.verify-isolation", changedImage, true},
+		{"images.prepare-node", changedImage, true},
+		{"verification.revision", "2", true},
+		{"verification.blocked", []string{"database.example:5432", "other.example:443"}, true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			settings := values(t, "dev")
+			keys := strings.Split(tc.path, ".")
+			parent := settings
+			for _, key := range keys[:len(keys)-1] {
+				parent = parent[key].(object)
+			}
+			parent[keys[len(keys)-1]] = tc.value
+			if changed := generation(settings) != original; changed != tc.changes {
+				t.Fatalf("generation changed = %v, want %v", changed, tc.changes)
+			}
+		})
+	}
+}
+
 func TestDeploymentURLByteLimit(t *testing.T) {
 	const defaultLimit = 32768
 	for _, limit := range []int{defaultLimit, 4096} {

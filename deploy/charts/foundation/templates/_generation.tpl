@@ -1,5 +1,13 @@
 {{- define "webshot.generation" -}}
-{{- printf "%s%s%s%s%s" (.Values | toJson) (.Files.Get "files/security.json") (.Files.Get "files/network.yaml") (.Files.Get "files/rbac.yaml") (.Files.Get "files/quota.yaml") | sha256sum | trunc 40 -}}
+{{- $inputs := dict
+  "images" (pick .Values.images "captured" "prepare-node" "verify-isolation")
+  "resources" (pick .Values.capture "cpu" "memoryGiB" "scratchMiB")
+  "verification" .Values.verification
+  "seccomp" (.Files.Get "files/security.json")
+  "network" (.Files.Get "files/network.yaml")
+  "rbac" (.Files.Get "files/rbac.yaml")
+  "quota" (.Files.Get "files/quota.yaml") -}}
+{{- $inputs | mustToJson | sha256sum | trunc 40 -}}
 {{- end -}}
 
 {{- define "webshot.profileHash" -}}

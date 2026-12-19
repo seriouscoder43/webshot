@@ -215,6 +215,21 @@ production deployment.
 Remove `capture.concurrency` from instance values when upgrading to scheduling
 based on per-Pod resource requests.
 
+The [capture deadline migration](../sql/schema/shared_state_db/migrations/V0008__capture_deadlines.sql)
+updates the shared state schema contract. Keep `webshotd` and `egressd`
+stopped during this migration. Existing Pods and Secrets retain their names,
+and running attempts retain their deadlines. For existing pending jobs,
+the migration adds a fixed interval to the original submission time.
+Time spent offline counts toward that deadline.
+The first rollout changes the verification generation. On restart `webshotd`
+replaces stale queued Pods that still have time left.
+
+For new jobs, `capture.timeoutSeconds` limits each browser run. The
+[job timeout](architecture.md#limits-and-failures) is the sum of
+`capture.timeoutSeconds` and `capture.overheadSeconds`. Allow for queueing,
+Pod startup and upload when sizing the overhead. Monitor
+`capture_queue_pending` and the [capture traces](tracing.md) for queue delays.
+
 The prefix tree migrations for
 [capture metadata](../sql/schema/capture_meta_db/migrations/V0003__prefix_tree.sql)
 and [shared state](../sql/schema/shared_state_db/migrations/V0006__prefix_tree.sql)

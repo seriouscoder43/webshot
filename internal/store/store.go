@@ -43,6 +43,7 @@ type Job struct {
 	Link            string         `json:"link"`
 	Status          string         `json:"status"`
 	CreatedAt       time.Time      `json:"created_at"`
+	Deadline        time.Time      `json:"-"`
 	StartedAt       *time.Time     `json:"started_at,omitempty"`
 	FinishedAt      *time.Time     `json:"finished_at,omitempty"`
 	ResultCreatedAt *time.Time     `json:"result_created_at,omitempty"`
@@ -245,6 +246,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 		&category,
 		&message,
 		&j.CreatedAt,
+		&j.Deadline,
 		&j.StartedAt,
 		&j.FinishedAt,
 		&j.ResultCreatedAt,
@@ -303,7 +305,7 @@ func (s *Store) Job(ctx context.Context, id uuid.UUID) (*Job, error) {
 func (s *Store) CreateJob(
 	ctx context.Context,
 	key string,
-	ratelimit time.Duration,
+	ratelimit, budget time.Duration,
 ) (*Job, bool, error) {
 	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
@@ -364,9 +366,11 @@ func (s *Store) CreateJob(
 		j.ID,
 		key,
 		telemetry.Traceparent(ctx),
+		budget.Seconds(),
 	).
 		Scan(
 			&j.CreatedAt,
+			&j.Deadline,
 		); err != nil {
 		return nil, false, err
 	}
@@ -617,7 +621,7 @@ func (s *Store) PurgeIDs(
 
 const (
 	captureSchemaVersion = 3
-	SharedSchemaVersion  = 4
+	SharedSchemaVersion  = 5
 )
 
 // CheckSchema checks the database schema version at webshotd and egressd startup.

@@ -103,6 +103,7 @@ func (r *Runner) Capture(
 
 	// webshotd builds the WACZ and computes the content hash from the responses.
 	out, err := archive.Build(
+		ctx,
 		result.Exchange,
 		"seed_url="+result.Exchange.SeedURL+"\nfinal_url="+result.Exchange.Main.URL+"\n",
 		"",
@@ -129,6 +130,12 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return r.cleanup(ctx, a)
+}
+
+// Keep all cleanup operations tied to the same attempt, even if another
+// replica finishes replacing it after this one loses its session.
+func (r *Runner) cleanup(ctx context.Context, a store.Attempt) (bool, error) {
 	// webshotd records a deadline before creating the required Secret.
 	// A revoked attempt without a deadline could never start its container.
 	neverStarted := a.Revoked && a.Deadline.IsZero()
@@ -162,7 +169,7 @@ func (r *Runner) Cleanup(ctx context.Context, id uuid.UUID) (bool, error) {
 		if _, err = r.DB.Shared.Exec(
 			ctx,
 			sql.Query("confirm_capture_termination"),
-			id,
+			a.AttemptID,
 		); err != nil {
 			return false, err
 		}
@@ -207,7 +214,7 @@ func (r *Runner) Handler() http.Handler {
 
 		ctx, cancel := context.WithTimeout(
 			req.Context(),
-			r.Config.Crawler.RunTimeout+r.Config.Crawler.Overhead,
+			r.Config.Crawler.JobTimeout(),
 		)
 		defer cancel()
 
@@ -274,7 +281,7 @@ func (r *Runner) assignment(w http.ResponseWriter, req *http.Request) {
 	_ = json.MarshalWrite(
 		w,
 		capture.Assignment{
-			ID:       a.ID,
+			ID:       a.JobID,
 			Link:     a.Link,
 			Deadline: a.Deadline,
 			Proxy:    proxy.String(),
@@ -327,9 +334,9 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 		r.submitting = map[uuid.UUID]bool{}
 	}
 
-	busy := r.submitting[a.ID]
+	busy := r.submitting[a.AttemptID]
 	if !busy {
-		r.submitting[a.ID] = true
+		r.submitting[a.AttemptID] = true
 	}
 
 	r.mu.Unlock()
@@ -341,7 +348,7 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 
 	defer func() {
 		r.mu.Lock()
-		delete(r.submitting, a.ID)
+		delete(r.submitting, a.AttemptID)
 		r.mu.Unlock()
 	}()
 
@@ -375,7 +382,7 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 	tag, err := r.DB.Shared.Exec(
 		req.Context(),
 		sql.Query("submit_capture_result"),
-		a.ID,
+		a.AttemptID,
 		b,
 	)
 	if err != nil {

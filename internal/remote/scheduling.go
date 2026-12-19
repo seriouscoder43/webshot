@@ -7,6 +7,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/kube"
 	"github.com/seriouscoder43/webshot/internal/link"
@@ -14,50 +15,41 @@ import (
 	sql "github.com/seriouscoder43/webshot/sql"
 )
 
-// Reconcile advances scheduling and returns attempts ready for result handling
-// or cleanup. Neither waiting for a Pod nor running Chromium holds a session lock.
+// Reconcile schedules pending jobs and checks Pods still awaiting results.
+// It returns running jobs whose Pods stopped or disappeared.
+// Neither waiting for a Pod nor running Chromium holds a session lock.
 func (r *Runner) Reconcile(ctx context.Context, reservations []store.Reservation) ([]uuid.UUID, error) {
-	var ready []uuid.UUID
-	var live []store.Reservation
-	now := time.Now()
-	for _, a := range reservations {
-		if a.Status == "failed" || a.Status == "succeeded" || a.HasResult ||
-			(a.Deadline != nil && !now.Before(*a.Deadline)) {
-			ready = append(ready, a.ID)
-		} else {
-			live = append(live, a)
-		}
-	}
-	if len(live) == 0 {
-		return ready, nil
+	if len(reservations) == 0 {
+		return nil, nil
 	}
 
 	pods, err := r.Kube.Pods(ctx)
 	if err != nil {
-		return ready, err
+		return nil, err
 	}
 
+	var ready []uuid.UUID
 	var failures []error
-	for _, a := range live {
+	for _, a := range reservations {
 		if ctx.Err() != nil {
 			return ready, errors.Join(append(failures, ctx.Err())...)
 		}
-		p, found := pods[kube.Name(store.Attempt{ID: a.ID})]
+		p, found := pods[kube.Name(a.AttemptID)]
 		if a.Status == "running" {
 			if !found || p.Metadata.UID != a.PodUID || podStopped(p) {
-				ready = append(ready, a.ID)
+				ready = append(ready, a.JobID)
 				continue
 			}
 			if p.Status.Phase != "Pending" {
 				continue
 			}
-		} else if found && a.PodUID == p.Metadata.UID && a.PodUID != "" &&
-			!podStarted(p) && !podStopped(p) {
+		} else if found && !a.Replacing && a.PodUID == p.Metadata.UID && a.PodUID != "" &&
+			!podStarted(p) && !podStopped(p) && r.Kube.Matches(p, r.Config.Crawler.JobTimeout()) {
 			continue
 		}
 
-		if err := r.advance(ctx, a.ID); err != nil {
-			failures = append(failures, fmt.Errorf("schedule capture %s: %w", a.ID, err))
+		if err := r.advance(ctx, a); err != nil {
+			failures = append(failures, fmt.Errorf("schedule capture %s: %w", a.JobID, err))
 		}
 	}
 
@@ -74,18 +66,28 @@ func podStopped(p kube.Pod) bool {
 
 // advance handles one scheduling step. Another webshotd replica can resume
 // from the saved Pod UID, creation_requested flag and attempt deadline.
-func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
-	lock, err := r.DB.LockAttempt(ctx, id)
+func (r *Runner) advance(ctx context.Context, reservation store.Reservation) error {
+	lock, err := r.DB.LockAttempt(ctx, reservation.JobID)
 	if err != nil || lock == nil {
 		return err
 	}
 	defer lock.Unlock()
 
-	a, err := r.DB.Attempt(ctx, id)
-	if err != nil || !a.Reserved || a.Revoked {
+	a, err := r.DB.Attempt(ctx, reservation.JobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // Another replica retired the attempt after the list.
+	}
+	if err != nil || !a.Reserved || a.AttemptID != reservation.AttemptID {
 		return err
 	}
-	if !a.Deadline.IsZero() && !time.Now().Before(a.Deadline) {
+	if a.Status != "pending" && a.Status != "running" {
+		return nil
+	}
+	if a.Replacing {
+		return r.retire(ctx, lock, a)
+	}
+	if a.Revoked || !time.Now().Before(a.JobDeadline) ||
+		(!a.Deadline.IsZero() && !time.Now().Before(a.Deadline)) {
 		return nil
 	}
 
@@ -115,6 +117,17 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 		}
 		return nil
 	}
+	// Even a Pod assigned between LIST and GET cannot run captured until
+	// StartAttempt commits and the matching Secret has been issued.
+	lifetime := r.Config.Crawler.JobTimeout()
+	if a.Deadline.IsZero() && !r.Kube.Matches(p, lifetime) {
+		requested, err := lock.RequestReplacement(ctx, a)
+		if err != nil || !requested {
+			return err
+		}
+		a.Revoked = true
+		return r.retire(ctx, lock, a)
+	}
 	if !podStarted(p) {
 		return nil
 	}
@@ -123,18 +136,28 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 		if err = r.checkPolicy(ctx, a, lock); err != nil {
 			return err
 		}
-		deadline := p.Status.StartTime.Add(r.Config.Crawler.RunTimeout + r.Config.Crawler.Overhead)
-		if !time.Now().Before(deadline) {
+		podDeadline := p.Status.StartTime.Add(lifetime)
+		if !time.Now().Before(podDeadline) {
 			return failBeforeStart(ctx, lock, context.DeadlineExceeded)
 		}
 		// Record the deadline before creating the Secret. Without the Secret
 		// Kubernetes cannot start the container.
-		started, err := r.DB.StartAttempt(ctx, a, deadline)
-		if err != nil || !started {
+		a.Deadline, err = r.DB.StartAttempt(ctx, a, podDeadline)
+		if err != nil || a.Deadline.IsZero() {
 			return err
 		}
 	}
+	ctx, cancel := context.WithDeadline(ctx, a.Deadline)
+	defer cancel()
 	return r.Kube.Grant(ctx, a)
+}
+
+func (r *Runner) retire(ctx context.Context, lock *store.AttemptLock, a store.Attempt) error {
+	stopped, err := r.cleanup(ctx, a)
+	if err != nil || !stopped {
+		return err
+	}
+	return lock.Retire(ctx, a)
 }
 
 func (r *Runner) createPod(ctx context.Context, a store.Attempt, lock *store.AttemptLock) error {
@@ -144,14 +167,14 @@ func (r *Runner) createPod(ctx context.Context, a store.Attempt, lock *store.Att
 
 	// An API timeout may conceal a successful create. Only a definitive
 	// rejection lets us clear creation_requested and release the reservation.
-	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.ID, true)
+	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.AttemptID, true)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
-	p, err := r.Kube.Create(ctx, a, r.Config.Crawler.RunTimeout+r.Config.Crawler.Overhead)
+	p, err := r.Kube.Create(ctx, a, r.Config.Crawler.JobTimeout())
 	if err != nil {
 		if kube.CreationRejected(err) {
-			if _, resetErr := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.ID, false); resetErr != nil {
+			if _, resetErr := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.AttemptID, false); resetErr != nil {
 				return errors.Join(err, resetErr)
 			}
 		}
@@ -167,7 +190,7 @@ func (r *Runner) recordPod(ctx context.Context, a store.Attempt, p kube.Pod) err
 	if p.Metadata.UID == "" {
 		return fmt.Errorf("capture Pod has no UID")
 	}
-	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_pod_uid"), a.ID, p.Metadata.UID)
+	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_pod_uid"), a.AttemptID, p.Metadata.UID)
 	if err == nil && tag.RowsAffected() != 1 {
 		return fmt.Errorf("capture Pod UID differs from the recorded UID")
 	}

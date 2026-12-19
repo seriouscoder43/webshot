@@ -5,6 +5,7 @@ package integration
 import (
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -45,6 +46,44 @@ func TestSchemaContractRefusesIncompatibleDatabase(t *testing.T) {
 
 	if err := store.CheckSchema(ctx, db.Shared, store.SharedSchemaVersion); err == nil {
 		t.Fatal("webshotd accepted unmigrated schema")
+	}
+}
+
+func TestCaptureDeadlinesMigration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pending, running, unstaged := uuid.New(), uuid.New(), uuid.New()
+	db, _ := databaseWithSeed(t, func(path string, conn *pgx.Conn) {
+		if path != "schema/shared_state_db/migrations/V0008__capture_deadlines.sql" {
+			return
+		}
+		if _, err := conn.Exec(ctx, `
+			insert into crawl_job (id, link, status)
+			values ($1, 'example.com/a', 'pending'), ($2, 'example.com/b', 'running'),
+			       ($3, 'example.com/c', 'pending')`, pending, running, unstaged); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, `
+			insert into capture_attempt (job_id, token, pod_uid, deadline)
+			values ($1, 'first', 'pending-pod', null),
+			       ($2, 'second', 'running-pod', now() + interval '20 seconds')`, pending, running); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, id := range []uuid.UUID{pending, unstaged} {
+		job, err := db.Job(ctx, id)
+		if err != nil || job == nil || !job.Deadline.Equal(job.CreatedAt.Add(time.Minute)) {
+			t.Fatalf("pending job after migration: %+v, %v", job, err)
+		}
+	}
+	for _, id := range []uuid.UUID{pending, running} {
+		a, err := db.Attempt(ctx, id)
+		if err != nil || a.AttemptID != id || a.Replacing || a.PodUID != a.Status+"-pod" {
+			t.Fatalf("migrated attempt %s has UUID %s and Pod %q: %v", id, a.AttemptID, a.PodUID, err)
+		}
+		if id == pending && !a.Deadline.IsZero() || id == running && !a.Deadline.Equal(a.JobDeadline) {
+			t.Fatalf("job %s has deadline %v and attempt deadline %v", id, a.JobDeadline, a.Deadline)
+		}
 	}
 }
 
