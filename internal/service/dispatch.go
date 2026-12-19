@@ -13,11 +13,11 @@ import (
 
 // reap revokes access before asking Kubernetes to stop the worker. If cleanup
 // is unconfirmed, the reservation stays visible to the next reconciliation.
-func (s *Service) reap(id uuid.UUID) {
+func (s *Service) reap(id uuid.UUID, lock *store.AttemptLock) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if err := s.DB.Revoke(ctx, id); err != nil {
+	if err := lock.Revoke(ctx); err != nil {
 		s.Error(ctx, "capture", "revoke", err)
 		return
 	}
@@ -31,7 +31,7 @@ func (s *Service) reap(id uuid.UUID) {
 		return
 	}
 
-	if err := s.DB.Release(ctx, id); err != nil {
+	if err := lock.Release(ctx); err != nil {
 		s.Error(ctx, "capture", "release", err)
 	}
 }
@@ -99,37 +99,9 @@ func (s *Service) complete(id uuid.UUID) {
 	if lock == nil {
 		return
 	}
-	defer store.UnlockAttempt(lock, id)
+	defer lock.Unlock()
 
-	// If the PostgreSQL session is lost, another replica can take the lock.
-	// Cancel publication and join the monitor before reusing the connection.
-	ctx, cancel := context.WithCancel(s.ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				ping, stop := context.WithTimeout(ctx, time.Second)
-				err := lock.Ping(ping)
-				stop()
-				if err != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-
+	ctx := s.ctx
 	j, err := s.DB.Job(ctx, id)
 	if err != nil {
 		s.Error(ctx, "capture", "job", err)
@@ -150,14 +122,14 @@ func (s *Service) complete(id uuid.UUID) {
 		jobCtx := (propagation.TraceContext{}).Extract(ctx, propagation.MapCarrier{"traceparent": parent})
 		l, err := link.Parse(j.Link)
 		if err != nil {
-			if err = s.DB.Finish(jobCtx, id, nil, "crawler_failed", "invalid queued link"); err != nil {
+			if err = lock.Finish(jobCtx, nil, "crawler_failed", "invalid queued link"); err != nil {
 				s.Error(jobCtx, "capture", "finish", err)
 				return
 			}
-		} else if !s.run(jobCtx, j, l) {
+		} else if !s.run(jobCtx, j, l, lock) {
 			return
 		}
 	}
 
-	s.reap(id)
+	s.reap(id, lock)
 }

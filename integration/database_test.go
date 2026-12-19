@@ -229,12 +229,17 @@ func database(t *testing.T) (*store.Store, config.Config) {
 		}
 	}
 
-	db, err := store.Open(ctx, c, noop.NewTracerProvider().Tracer("test"))
+	return openTestStore(t, c), c
+}
+
+func openTestStore(t *testing.T, c config.Config) *store.Store {
+	t.Helper()
+	db, err := store.Open(t.Context(), c, noop.NewTracerProvider().Tracer("test"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Cleanup(db.Close)
 
-	return db, c
+	return db
 }

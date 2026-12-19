@@ -717,9 +717,9 @@ func TestDeduplication(t *testing.T) {
 	}
 }
 
-func gateCaptureDB(t *testing.T, c config.Config) (*store.Store, *testsupport.Gate) {
+func gateDatabase(t *testing.T, dsn *string) *testsupport.Gate {
 	t.Helper()
-	upstream, err := url.Parse(c.PG.CaptureDSN)
+	upstream, err := url.Parse(*dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,15 +731,8 @@ func gateCaptureDB(t *testing.T, c config.Config) (*store.Store, *testsupport.Ga
 	t.Cleanup(gate.Close)
 
 	upstream.Host = gate.Address()
-	c.PG.CaptureDSN = upstream.String()
-	tracer := noop.NewTracerProvider().Tracer("test")
-	writer, err := store.Open(t.Context(), c, tracer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(writer.Close)
-
-	return writer, gate
+	*dsn = upstream.String()
+	return gate
 }
 
 func TestCaptureInsertLostReply(t *testing.T) {
@@ -755,7 +748,8 @@ func testCaptureInsertLostReply(t *testing.T, unavailable bool) {
 	t.Parallel()
 	db, c := database(t)
 	c.LinkRatelimit = 0
-	writer, gate := gateCaptureDB(t, c)
+	gate := gateDatabase(t, &c.PG.CaptureDSN)
+	writer := openTestStore(t, c)
 	f := newFixtureWithStore(t, writer, c, nil)
 
 	const key = "example.com/lost-reply"
@@ -937,7 +931,8 @@ func TestPaginationRoundTrip(t *testing.T) {
 func TestDatabaseFaultRecovery(t *testing.T) {
 	t.Parallel()
 	_, c := database(t)
-	faulted, gate := gateCaptureDB(t, c)
+	gate := gateDatabase(t, &c.PG.CaptureDSN)
+	faulted := openTestStore(t, c)
 	gate.Delay(time.Second, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()

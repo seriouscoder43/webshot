@@ -180,7 +180,12 @@ func (s *Service) Create(
 
 // run completes one claimed job under its attempt lock. The dispatcher reaps
 // the worker separately because recording an outcome can precede termination.
-func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finished bool) {
+func (s *Service) run(
+	ctx context.Context,
+	job *store.Job,
+	l link.Link,
+	lock *store.AttemptLock,
+) (finished bool) {
 	id := job.ID
 	ctx, span := s.tracer.Start(
 		ctx,
@@ -195,7 +200,9 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 	wait.End(trace.WithTimestamp(started))
 	var result *store.Capture
 	var runErr error
+	var discardUpload bool
 	category := "crawler_failed"
+	ctx, stopMonitor := lock.Monitor(ctx)
 	defer func() {
 		if v := recover(); v != nil {
 			slog.ErrorContext(
@@ -208,7 +215,14 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 			category = "internal_server_error"
 		}
 
-		// An expired browser deadline must not suppress the terminal database update.
+		if err := stopMonitor(); err != nil {
+			s.Error(ctx, "capture", "lock", err)
+			telemetry.Fail(span, err)
+			return
+		}
+
+		// Use a fresh deadline for the terminal write, keeping the locked
+		// session even when the browser deadline or service lifetime expired.
 		ctx, cancel := context.WithTimeout(
 			telemetry.Continue(context.Background(), ctx),
 			5*time.Second,
@@ -236,9 +250,8 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 		telemetry.Fail(span, runErr)
 		span.SetAttributes(attribute.String("webshot.job.outcome", outcome))
 
-		if err := s.DB.Finish(
+		if err := lock.Finish(
 			ctx,
-			id,
 			result,
 			category,
 			message,
@@ -253,6 +266,14 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 			span.SetAttributes(attribute.Bool("webshot.job.finalization_failed", true))
 
 			return
+		}
+
+		// A replacement coordinator uses the same object key. Only discard
+		// an unpublished upload once this session has recorded the failure.
+		if discardUpload {
+			if err := s.Objects.Delete(ctx, id); err != nil {
+				s.Error(ctx, "s3", "delete_object", err)
+			}
 		}
 
 		s.captures.WithLabelValues(outcome).Inc()
@@ -347,8 +368,7 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 		runErr = capture.PolicyFailure(reason)
 	}
 
-	insertAttempted := runErr == nil
-	if insertAttempted {
+	if runErr == nil {
 		result, runErr = s.DB.Insert(
 			ctx,
 			id,
@@ -360,17 +380,15 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 			return
 		}
 		category = "internal_server_error"
-	}
 
-	// A timeout can hide a committed insert. Resolve it on the primary under
-	// a fresh deadline before deciding whether the archive is safe to delete.
-	cleanup, stop := context.WithTimeout(
-		telemetry.Continue(context.Background(), ctx),
-		5*time.Second,
-	)
-	defer stop()
+		// A timeout can hide a committed insert. Resolve it on the primary under
+		// a fresh deadline before deciding whether the archive is safe to delete.
+		cleanup, stop := context.WithTimeout(
+			telemetry.Continue(context.Background(), ctx),
+			5*time.Second,
+		)
+		defer stop()
 
-	if insertAttempted {
 		stored, err := s.DB.CheckPublication(
 			cleanup,
 			id,
@@ -405,9 +423,7 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 		}
 	}
 
-	if err := s.Objects.Delete(cleanup, id); err != nil {
-		s.Error(cleanup, "s3", "delete_object", err)
-	}
+	discardUpload = true
 	return
 }
 

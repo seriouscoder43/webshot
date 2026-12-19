@@ -79,7 +79,7 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 	if err != nil || lock == nil {
 		return err
 	}
-	defer store.UnlockAttempt(lock, id)
+	defer lock.Unlock()
 
 	a, err := r.DB.Attempt(ctx, id)
 	if err != nil || !a.Reserved || a.Revoked {
@@ -95,15 +95,15 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 			return nil // Result handling will revoke this worker on the next pass.
 		}
 		if a.PodUID != "" || a.CreationRequested {
-			return r.failBeforeStart(ctx, a.ID, fmt.Errorf("capture pod creation or existence is unconfirmed"))
+			return failBeforeStart(ctx, lock, fmt.Errorf("capture pod creation or existence is unconfirmed"))
 		}
-		return r.createPod(ctx, a)
+		return r.createPod(ctx, a, lock)
 	}
 	if err != nil {
 		return err
 	}
 	if p.Metadata.UID == "" || (a.PodUID != "" && a.PodUID != p.Metadata.UID) {
-		return r.failBeforeStart(ctx, a.ID, fmt.Errorf("capture pod identity mismatch"))
+		return failBeforeStart(ctx, lock, fmt.Errorf("capture pod identity mismatch"))
 	}
 	if err = r.recordPod(ctx, a, p); err != nil {
 		return err
@@ -111,7 +111,7 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 	a.PodUID = p.Metadata.UID
 	if podStopped(p) {
 		if a.Deadline.IsZero() {
-			return r.failBeforeStart(ctx, a.ID, p.CaptureFailure())
+			return failBeforeStart(ctx, lock, p.CaptureFailure())
 		}
 		return nil
 	}
@@ -120,12 +120,12 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 	}
 
 	if a.Deadline.IsZero() {
-		if err = r.checkPolicy(ctx, a); err != nil {
+		if err = r.checkPolicy(ctx, a, lock); err != nil {
 			return err
 		}
 		deadline := p.Status.StartTime.Add(r.Config.Crawler.RunTimeout + r.Config.Crawler.Overhead)
 		if !time.Now().Before(deadline) {
-			return r.failBeforeStart(ctx, a.ID, context.DeadlineExceeded)
+			return failBeforeStart(ctx, lock, context.DeadlineExceeded)
 		}
 		// Persist activation before the required Secret can exist. A canceled
 		// unactivated attempt can never have started a container.
@@ -137,8 +137,8 @@ func (r *Runner) advance(ctx context.Context, id uuid.UUID) error {
 	return r.Kube.Grant(ctx, a)
 }
 
-func (r *Runner) createPod(ctx context.Context, a store.Attempt) error {
-	if err := r.checkPolicy(ctx, a); err != nil {
+func (r *Runner) createPod(ctx context.Context, a store.Attempt, lock *store.AttemptLock) error {
+	if err := r.checkPolicy(ctx, a, lock); err != nil {
 		return err
 	}
 
@@ -155,7 +155,7 @@ func (r *Runner) createPod(ctx context.Context, a store.Attempt) error {
 				return errors.Join(err, resetErr)
 			}
 		}
-		return r.failBeforeStart(ctx, a.ID, err)
+		return failBeforeStart(ctx, lock, err)
 	}
 	return r.recordPod(ctx, a, p)
 }
@@ -174,22 +174,22 @@ func (r *Runner) recordPod(ctx context.Context, a store.Attempt, p kube.Pod) err
 	return err
 }
 
-func (r *Runner) checkPolicy(ctx context.Context, a store.Attempt) error {
+func (r *Runner) checkPolicy(ctx context.Context, a store.Attempt, lock *store.AttemptLock) error {
 	l, err := link.Parse(a.Link)
 	if err != nil {
-		return r.failBeforeStart(ctx, a.ID, err)
+		return failBeforeStart(ctx, lock, err)
 	}
 	reason, err := r.DB.Policy(ctx, l.Prefix(), r.Config.AllowlistOnly)
 	if err != nil {
 		return err
 	}
 	if reason != "" {
-		return r.failBeforeStart(ctx, a.ID, capture.PolicyFailure(reason))
+		return failBeforeStart(ctx, lock, capture.PolicyFailure(reason))
 	}
 	return nil
 }
 
-func (r *Runner) failBeforeStart(ctx context.Context, id uuid.UUID, cause error) error {
+func failBeforeStart(ctx context.Context, lock *store.AttemptLock, cause error) error {
 	_, message := capture.PublicFailure(cause)
-	return errors.Join(cause, r.DB.Finish(ctx, id, nil, "crawler_failed", message))
+	return errors.Join(cause, lock.Finish(ctx, nil, "crawler_failed", message))
 }

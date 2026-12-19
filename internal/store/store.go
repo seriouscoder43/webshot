@@ -370,15 +370,14 @@ func (s *Store) CreateJob(
 
 // Finish records a terminal result or failure on the job row. The attempt's
 // reservation is released by the separate worker cleanup path.
-func (s *Store) Finish(
+func (l *AttemptLock) Finish(
 	ctx context.Context,
-	id uuid.UUID,
 	result *Capture,
 	category, message string,
 ) error {
 	name := "update_crawl_job_failed"
 	args := []any{
-		id,
+		l.id,
 		category,
 		message,
 	}
@@ -386,7 +385,7 @@ func (s *Store) Finish(
 	if result != nil {
 		name = "update_crawl_job_succeeded"
 		args = []any{
-			id,
+			l.id,
 			result.CreatedAt,
 			result.ID,
 		}
@@ -395,7 +394,7 @@ func (s *Store) Finish(
 	var got uuid.UUID
 	var duration int64
 
-	return s.Shared.QueryRow(
+	return l.conn.QueryRow(
 		ctx,
 		sql.Query(name),
 		args...,

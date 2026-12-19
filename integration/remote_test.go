@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"encoding/pem"
@@ -22,6 +23,9 @@ import (
 	"github.com/seriouscoder43/webshot/internal/kube"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/remote"
+	"github.com/seriouscoder43/webshot/internal/service"
+	"github.com/seriouscoder43/webshot/internal/store"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
@@ -152,9 +156,9 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 	}
 }
 
-func TestPersistedCaptureResultRecovery(t *testing.T) {
-	db, c := database(t)
-	a := gatewayAttempt(t, db)
+func submitCaptureResult(t *testing.T, r *remote.Runner) (store.Attempt, link.Link) {
+	t.Helper()
+	a := gatewayAttempt(t, r.DB)
 	l, err := link.Parse(a.Link)
 	if err != nil {
 		t.Fatal(err)
@@ -181,20 +185,30 @@ func TestPersistedCaptureResultRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err = db.Shared.Exec(
-		t.Context(),
-		"update capture_attempt set result=$2,revoked=true where job_id=$1",
-		a.ID,
-		b,
-	); err != nil {
-		t.Fatal(err)
+	req := httptest.NewRequest(http.MethodPut, "/v1/result", bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+a.Token)
+	w := httptest.NewRecorder()
+	r.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("submit result: %d %s", w.Code, w.Body)
 	}
 
-	// A result accepted before restart must not need a live worker or a valid token.
+	a, err = r.DB.Attempt(t.Context(), a.ID)
+	if err != nil || !a.Revoked || len(a.Result) == 0 {
+		t.Fatalf("accepted result: revoked=%v bytes=%d err=%v", a.Revoked, len(a.Result), err)
+	}
+	return a, l
+}
+
+func TestPersistedCaptureResultRecovery(t *testing.T) {
+	db, c := database(t)
 	r := &remote.Runner{
 		Config: c,
 		DB:     db,
 	}
+	a, l := submitCaptureResult(t, r)
+
+	// A result accepted before restart must not need a live worker or a valid token.
 	got, err := r.Capture(capture.WithJob(t.Context(), a.ID), l)
 	if err != nil || len(got.WACZ) == 0 {
 		t.Fatalf("recovered result: %v", err)
@@ -231,6 +245,163 @@ func TestPersistedCaptureResultRecovery(t *testing.T) {
 		if err == nil || code != tc.code || message != tc.message {
 			t.Fatalf("recovered failure %q: %q %q, %v", tc.code, code, message, err)
 		}
+	}
+}
+
+func acquireAttemptLock(t *testing.T, db *store.Store, id uuid.UUID) *store.AttemptLock {
+	t.Helper()
+	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
+		lock, err := db.LockAttempt(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lock != nil {
+			return lock
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("could not acquire the attempt lock")
+	return nil
+}
+
+func TestAttemptWritesAfterDisconnect(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+	a, _ := submitCaptureResult(t, &remote.Runner{Config: c, DB: db})
+	gate := gateDatabase(t, &c.PG.SharedDSN)
+
+	// A disconnect can precede the very first monitor ping.
+	first := acquireAttemptLock(t, openTestStore(t, c), a.ID)
+	defer first.Unlock()
+	gate.Disconnect()
+	second := acquireAttemptLock(t, openTestStore(t, c), a.ID)
+	defer second.Unlock()
+	if err := first.Finish(ctx, nil, "crawler_failed", "capture failed"); err == nil {
+		t.Fatal("disconnected coordinator finalized the job")
+	}
+
+	if err := second.Finish(ctx, nil, "crawler_failed", "capture failed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Revoke(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// The worker can finish cleanup after the coordinator lost its session.
+	gate.Disconnect()
+	third := acquireAttemptLock(t, db, a.ID)
+	defer third.Unlock()
+	if err := second.Release(ctx); err == nil {
+		t.Fatal("disconnected coordinator released the reservation")
+	}
+	saved, err := db.Attempt(ctx, a.ID)
+	if err != nil || !saved.Reserved || !bytes.Equal(saved.Result, a.Result) {
+		t.Fatalf("accepted result lost: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
+	}
+}
+
+type blockedUpload struct {
+	*objects
+	started, canceled chan struct{}
+	lateSuccess       bool
+}
+
+func (o *blockedUpload) Put(ctx context.Context, id uuid.UUID, data []byte) error {
+	if o.lateSuccess {
+		if err := o.objects.Put(ctx, id, data); err != nil {
+			return err
+		}
+	}
+	close(o.started)
+	<-ctx.Done()
+	close(o.canceled)
+	if o.lateSuccess {
+		return nil
+	}
+	return ctx.Err()
+}
+
+func TestCaptureLosesAttemptLock(t *testing.T) {
+	t.Run("upload canceled", func(t *testing.T) {
+		testCaptureLosesAttemptLock(t, false)
+	})
+	t.Run("late upload success", func(t *testing.T) {
+		testCaptureLosesAttemptLock(t, true)
+	})
+}
+
+func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+	recovery := &remote.Runner{Config: c, DB: db}
+	a, _ := submitCaptureResult(t, recovery)
+
+	gate := gateDatabase(t, &c.PG.SharedDSN)
+	writer := openTestStore(t, c)
+	runner := &remote.Runner{Config: c, DB: writer}
+	upload := &blockedUpload{
+		objects:     &objects{data: make(map[uuid.UUID][]byte)},
+		started:     make(chan struct{}),
+		canceled:    make(chan struct{}),
+		lateSuccess: lateSuccess,
+	}
+	s := service.New(
+		ctx,
+		c,
+		writer,
+		upload,
+		testCrawler{captureFunc: runner.Capture, db: writer},
+		noop.NewTracerProvider().Tracer("test"),
+	)
+	t.Cleanup(s.Stop)
+	select {
+	case <-upload.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upload did not start")
+	}
+
+	// Keep the new owner idle until the old coordinator has finished unwinding.
+	gate.Disconnect()
+	lock := acquireAttemptLock(t, db, a.ID)
+	select {
+	case <-upload.canceled:
+	case <-time.After(5 * time.Second):
+		t.Error("lost lock did not cancel the upload")
+	}
+	s.Stop()
+	lock.Unlock()
+
+	job, err := db.Job(ctx, a.ID)
+	if err != nil || job.Status != "running" {
+		t.Fatalf("old coordinator finalized the job: %+v %v", job, err)
+	}
+	saved, err := db.Attempt(ctx, a.ID)
+	if err != nil || !saved.Reserved || !bytes.Equal(saved.Result, a.Result) {
+		t.Fatalf("accepted result lost: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
+	}
+	if lateSuccess && upload.count() != 1 {
+		t.Fatal("old coordinator deleted the shared archive after losing the lock")
+	}
+
+	next := service.New(
+		ctx,
+		recovery.Config,
+		db,
+		upload.objects,
+		testCrawler{captureFunc: recovery.Capture, db: db},
+		noop.NewTracerProvider().Tracer("test"),
+	)
+	t.Cleanup(next.Stop)
+	done := terminal(t, &fixture{db: db}, a.ID)
+	next.Stop()
+	if done.Result == nil || done.Result.ID != a.ID || upload.count() != 1 {
+		t.Fatalf("recovered capture: %+v", done)
+	}
+	saved, err = db.Attempt(ctx, a.ID)
+	if err != nil || saved.Reserved || len(saved.Result) != 0 {
+		t.Fatalf("recovered job still reserved: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
 	}
 }
 

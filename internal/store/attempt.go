@@ -111,13 +111,19 @@ func (s *Store) StartAttempt(ctx context.Context, a Attempt, deadline time.Time)
 	return err == nil, err
 }
 
-// LockAttempt acquires the session lock for execution and recovery across replicas.
-// A nil connection with no error means another session holds the lock. The caller
-// owns a successful connection until it calls UnlockAttempt.
+// AttemptLock keeps terminal writes on the PostgreSQL session that owns the
+// advisory lock. If that session drops, another replica can resume the attempt.
+type AttemptLock struct {
+	id   uuid.UUID
+	conn *pgxpool.Conn
+}
+
+// LockAttempt returns nil without error if another session holds the lock.
+// The caller must call Unlock after a successful acquisition.
 func (s *Store) LockAttempt(
 	ctx context.Context,
 	id uuid.UUID,
-) (*pgxpool.Conn, error) {
+) (*AttemptLock, error) {
 	c, err := s.Shared.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -130,20 +136,56 @@ func (s *Store) LockAttempt(
 		return nil, err
 	}
 
-	return c, nil
+	return &AttemptLock{id: id, conn: c}, nil
 }
 
-// UnlockAttempt uses its own deadline so a canceled capture can release the lock.
+// Unlock uses its own deadline so a canceled capture can release the lock.
 // If unlocking fails, closing the session keeps a held lock out of the pool.
-func UnlockAttempt(c *pgxpool.Conn, id uuid.UUID) {
+func (l *AttemptLock) Unlock() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if _, err := c.Exec(ctx, sql.Query("unlock_capture_attempt"), id.String()); err != nil {
-		_ = c.Conn().Close(ctx)
+	if _, err := l.conn.Exec(ctx, sql.Query("unlock_capture_attempt"), l.id.String()); err != nil {
+		_ = l.conn.Conn().Close(ctx)
 	}
 
-	c.Release()
+	l.conn.Release()
+}
+
+// Monitor cancels work if the session drops during capture processing.
+// Stop the monitor before using the connection for any other operation.
+func (l *AttemptLock) Monitor(ctx context.Context) (context.Context, func() error) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				// Canceling an in-flight ping can close a healthy session
+				// just before we need it to record the outcome.
+				ping, stop := context.WithTimeout(context.Background(), time.Second)
+				err = l.conn.Ping(ping)
+				stop()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	return ctx, func() error {
+		cancel()
+		<-done
+		return err
+	}
 }
 
 // Reservation is the small snapshot used to reconcile live and retiring workers.
@@ -173,9 +215,15 @@ func (s *Store) Revoke(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// Revoke confirms ownership before worker cleanup starts.
+func (l *AttemptLock) Revoke(ctx context.Context) error {
+	_, err := l.conn.Exec(ctx, sql.Query("revoke_capture_attempt"), l.id)
+	return err
+}
+
 // Release returns the reservation and discards the worker result. The caller
 // must establish that worker cleanup is complete before releasing capacity.
-func (s *Store) Release(ctx context.Context, id uuid.UUID) error {
-	_, err := s.Shared.Exec(ctx, sql.Query("release_capture_attempt"), id)
+func (l *AttemptLock) Release(ctx context.Context) error {
+	_, err := l.conn.Exec(ctx, sql.Query("release_capture_attempt"), l.id)
 	return err
 }
