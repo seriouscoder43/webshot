@@ -819,6 +819,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 				l,
 				make([]byte, 32),
 				"https://"+l.Key,
+				f.svc.Config.AllowlistOnly,
 			); e != nil {
 				t.Fatal(e)
 			}

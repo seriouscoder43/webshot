@@ -358,69 +358,62 @@ func (s *Service) run(
 		return
 	}
 
-	// Policy can change while the browser runs or the upload is in progress.
-	reason, runErr = s.DB.Policy(
+	// Insert rechecks policy before committing the new capture.
+	result, runErr = s.DB.Insert(
 		ctx,
-		l.Prefix(),
+		id,
+		l,
+		a.Hash,
+		a.ReplayURL,
 		s.Config.AllowlistOnly,
 	)
-	if runErr == nil && reason != "" {
-		runErr = capture.PolicyFailure(reason)
+	if runErr == nil {
+		return
+	}
+	if _, denied := errors.AsType[*capture.Failure](runErr); denied {
+		discardUpload = true
+		return
+	}
+	category = "internal_server_error"
+
+	// A timeout can hide a committed insert. Resolve it on the primary under
+	// a fresh deadline before deciding whether the archive is safe to delete.
+	cleanup, stop := context.WithTimeout(
+		telemetry.Continue(context.Background(), ctx),
+		5*time.Second,
+	)
+	defer stop()
+	stored, err := s.DB.CheckPublication(
+		cleanup,
+		id,
+		l,
+		a.Hash,
+		a.ReplayURL,
+	)
+	if err != nil {
+		slog.ErrorContext(
+			cleanup,
+			"retaining archive with unverified metadata",
+			"id",
+			id,
+			"error",
+			err,
+		)
+		runErr = errors.Join(runErr, err)
+		return
 	}
 
-	if runErr == nil {
-		result, runErr = s.DB.Insert(
-			ctx,
-			id,
-			l,
-			a.Hash,
-			a.ReplayURL,
-		)
-		if runErr == nil {
-			return
-		}
-		category = "internal_server_error"
-
-		// A timeout can hide a committed insert. Resolve it on the primary under
-		// a fresh deadline before deciding whether the archive is safe to delete.
-		cleanup, stop := context.WithTimeout(
-			telemetry.Continue(context.Background(), ctx),
-			5*time.Second,
-		)
-		defer stop()
-
-		stored, err := s.DB.CheckPublication(
+	if stored != nil {
+		slog.WarnContext(
 			cleanup,
+			"recovered committed capture after insert error",
+			"id",
 			id,
-			l,
-			a.Hash,
-			a.ReplayURL,
+			"error",
+			runErr,
 		)
-		if err != nil {
-			slog.ErrorContext(
-				cleanup,
-				"retaining archive with unverified metadata",
-				"id",
-				id,
-				"error",
-				err,
-			)
-			runErr = errors.Join(runErr, err)
-			return
-		}
-
-		if stored != nil {
-			slog.WarnContext(
-				cleanup,
-				"recovered committed capture after insert error",
-				"id",
-				id,
-				"error",
-				runErr,
-			)
-			result, runErr = stored, nil
-			return
-		}
+		result, runErr = stored, nil
+		return
 	}
 
 	discardUpload = true
@@ -473,6 +466,10 @@ func (s *Service) Deny(ctx context.Context, prefix string) error {
 }
 
 func (s *Service) purge(ctx context.Context, prefix string) error {
+	if err := s.DB.WaitForPublications(ctx, prefix); err != nil {
+		return err
+	}
+
 	for {
 		ids, err := s.DB.PurgeIDs(
 			ctx,

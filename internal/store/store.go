@@ -481,28 +481,58 @@ func (s *Store) withPublicationLock(
 	)
 }
 
+// Bound the number of advisory locks per publication even for deeply nested
+// paths. Deeper prefixes share a lock but the purge query matches the full tree.
+const purgeLockDepth = 8
+
 func (s *Store) Insert(
 	ctx context.Context,
 	id uuid.UUID,
 	l link.Link,
 	hash []byte,
 	replay string,
+	allowlistOnly bool,
 ) (*Capture, error) {
 	c := &Capture{
 		Link:      l.Key,
 		ReplayURL: replay,
 	}
+	prefix := l.Prefix()
+	tree := link.Tree(prefix)
 	err := s.withPublicationLock(ctx, id, func(tx pgx.Tx) error {
-		return tx.QueryRow(
+		err := tx.QueryRow(
 			ctx,
 			sql.Query("insert_capture"),
 			id,
 			l.Key,
-			l.Prefix(),
-			link.Tree(l.Prefix()),
+			prefix,
+			tree,
 			hash,
 			replay,
 		).Scan(&c.ID, &c.CreatedAt)
+		if err != nil {
+			return err
+		}
+
+		// The row is still private. Hold shared locks on its ancestor prefixes
+		// while reading policy from the other database and committing the row.
+		if _, err := tx.Exec(
+			ctx,
+			sql.Query("lock_capture_purge_shared"),
+			tree,
+			purgeLockDepth,
+		); err != nil {
+			return err
+		}
+
+		reason, err := s.Policy(ctx, prefix, allowlistOnly)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			return capture.PolicyFailure(reason)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -543,6 +573,19 @@ func (s *Store) CheckPublication(
 	}
 
 	return c, nil
+}
+
+// WaitForPublications runs after the deny has committed. The exclusive lock
+// lasts one statement. The following scan gets a fresh snapshot that includes
+// every publication that could have passed the previous policy.
+func (s *Store) WaitForPublications(ctx context.Context, prefix string) error {
+	_, err := s.Capture.Exec(
+		ctx,
+		sql.Query("lock_capture_purge"),
+		link.Tree(prefix),
+		purgeLockDepth,
+	)
+	return err
 }
 
 func (s *Store) PurgeIDs(
