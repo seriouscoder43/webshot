@@ -21,6 +21,7 @@ import (
 
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/capture"
+	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/store"
@@ -109,6 +110,16 @@ type fixture struct {
 func newFixture(t *testing.T, crawl captureFunc) *fixture {
 	t.Helper()
 	db, c := database(t)
+	return newFixtureWithStore(t, db, c, crawl)
+}
+
+func newFixtureWithStore(
+	t *testing.T,
+	db *store.Store,
+	c config.Config,
+	crawl captureFunc,
+) *fixture {
+	t.Helper()
 	obj := &objects{data: make(map[uuid.UUID][]byte)}
 
 	if crawl == nil {
@@ -706,6 +717,94 @@ func TestDeduplication(t *testing.T) {
 	}
 }
 
+func gateCaptureDB(t *testing.T, c config.Config) (*store.Store, *testsupport.Gate) {
+	t.Helper()
+	upstream, err := url.Parse(c.PG.CaptureDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gate, err := testsupport.NewGate(t.Context(), upstream.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gate.Close)
+
+	upstream.Host = gate.Address()
+	c.PG.CaptureDSN = upstream.String()
+	tracer := noop.NewTracerProvider().Tracer("test")
+	writer, err := store.Open(t.Context(), c, tracer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(writer.Close)
+
+	return writer, gate
+}
+
+func TestCaptureInsertLostReply(t *testing.T) {
+	t.Run("committed", func(t *testing.T) {
+		testCaptureInsertLostReply(t, false)
+	})
+	t.Run("verification unavailable", func(t *testing.T) {
+		testCaptureInsertLostReply(t, true)
+	})
+}
+
+func testCaptureInsertLostReply(t *testing.T, unavailable bool) {
+	t.Parallel()
+	db, c := database(t)
+	c.LinkRatelimit = 0
+	writer, gate := gateCaptureDB(t, c)
+	f := newFixtureWithStore(t, writer, c, nil)
+
+	const key = "example.com/lost-reply"
+
+	// Observe the committed row through a separate pool while the reply to
+	// the writer is still in transit. Drop only the writer's connection.
+	gate.Delay(0, 250*time.Millisecond)
+	job := create(t, f, key)
+
+	var stored *store.Capture
+	for until := time.Now().Add(10 * time.Second); time.Now().Before(until); {
+		var err error
+		stored, err = db.ByID(t.Context(), job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if stored == nil {
+		t.Fatal("capture insert did not commit")
+	}
+	gate.Refuse(unavailable)
+	gate.Disconnect()
+	gate.Delay(0, 0)
+
+	first := terminal(t, f, job.ID)
+	if unavailable {
+		if first.Status != "failed" || first.Result != nil {
+			t.Fatalf("unverified capture reported as published: %+v", first)
+		}
+		gate.Refuse(false)
+	} else if first.Result == nil || first.Result.ID != stored.ID ||
+		!first.Result.CreatedAt.Equal(stored.CreatedAt) {
+		t.Fatalf("committed capture not recovered: %+v", first)
+	}
+
+	if f.objects.count() != 1 {
+		t.Fatal("committed archive deleted after lost reply")
+	}
+
+	second := terminal(t, f, create(t, f, key).ID)
+	if second.ID == first.ID || second.Result == nil || second.Result.ID != stored.ID || f.objects.count() != 1 {
+		t.Fatalf("deduplication after lost reply: job=%+v, objects=%d", second, f.objects.count())
+	}
+}
+
 func TestPaginationRoundTrip(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
@@ -837,35 +936,14 @@ func TestPaginationRoundTrip(t *testing.T) {
 
 func TestDatabaseFaultRecovery(t *testing.T) {
 	t.Parallel()
-	db, c := database(t)
-	upstream, _ := url.Parse(c.PG.CaptureDSN)
-	gate, e := testsupport.NewGate(t.Context(), upstream.Host)
-	if e != nil {
-		t.Fatal(e)
-	}
-
-	defer gate.Close()
-
-	upstream.Host = gate.Address()
-	c.PG.CaptureDSN = upstream.String()
-	faulted, e := store.Open(
-		t.Context(),
-		c,
-		noop.NewTracerProvider().Tracer("test"),
-	)
-	if e != nil {
-		t.Fatal(e)
-	}
-
-	defer faulted.Close()
-
-	_ = db
+	_, c := database(t)
+	faulted, gate := gateCaptureDB(t, c)
 	gate.Delay(time.Second, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 
 	started := time.Now()
-	_, e = faulted.LinkPage(
+	_, e := faulted.LinkPage(
 		ctx,
 		"example.com",
 		"",

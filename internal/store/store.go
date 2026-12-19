@@ -460,6 +460,28 @@ func (s *Store) ByHash(
 	return c, err
 }
 
+// The writer must hold this lock before it can send COMMIT. If the reply is
+// lost, a reader taking the same lock waits for that transaction to finish.
+// READ COMMITTED gives the following statement a fresh snapshot after the wait.
+func (s *Store) withPublicationLock(
+	ctx context.Context,
+	id uuid.UUID,
+	fn func(pgx.Tx) error,
+) error {
+	return pgx.BeginTxFunc(
+		ctx,
+		s.Capture,
+		pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, sql.Query("lock_capture_publication"), id.String()); err != nil {
+				return err
+			}
+
+			return fn(tx)
+		},
+	)
+}
+
 func (s *Store) Insert(
 	ctx context.Context,
 	id uuid.UUID,
@@ -471,22 +493,57 @@ func (s *Store) Insert(
 		Link:      l.Key,
 		ReplayURL: replay,
 	}
-	err := s.Capture.QueryRow(
-		ctx,
-		sql.Query("insert_capture"),
-		id,
-		l.Key,
-		l.Prefix(),
-		link.Tree(l.Prefix()),
-		hash,
-		replay,
-	).
-		Scan(
-			&c.ID,
-			&c.CreatedAt,
-		)
+	err := s.withPublicationLock(ctx, id, func(tx pgx.Tx) error {
+		return tx.QueryRow(
+			ctx,
+			sql.Query("insert_capture"),
+			id,
+			l.Key,
+			l.Prefix(),
+			link.Tree(l.Prefix()),
+			hash,
+			replay,
+		).Scan(&c.ID, &c.CreatedAt)
+	})
+	if err != nil {
+		return nil, err
+	}
 
-	return c, err
+	return c, nil
+}
+
+// CheckPublication resolves an insert error. Only a nil capture with no error
+// confirms that the upload has no published metadata.
+func (s *Store) CheckPublication(
+	ctx context.Context,
+	id uuid.UUID,
+	l link.Link,
+	hash []byte,
+	replay string,
+) (*Capture, error) {
+	c := &Capture{ID: id, Link: l.Key, ReplayURL: replay}
+	var matches bool
+	err := s.withPublicationLock(ctx, id, func(tx pgx.Tx) error {
+		return tx.QueryRow(
+			ctx,
+			sql.Query("check_capture_publication"),
+			id,
+			l.Key,
+			hash,
+			replay,
+		).Scan(&c.CreatedAt, &matches)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !matches {
+		return nil, fmt.Errorf("capture %s has different metadata", id)
+	}
+
+	return c, nil
 }
 
 func (s *Store) PurgeIDs(

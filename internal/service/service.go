@@ -347,7 +347,8 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 		runErr = capture.PolicyFailure(reason)
 	}
 
-	if runErr == nil {
+	insertAttempted := runErr == nil
+	if insertAttempted {
 		result, runErr = s.DB.Insert(
 			ctx,
 			id,
@@ -355,28 +356,57 @@ func (s *Service) run(ctx context.Context, job *store.Job, l link.Link) (finishe
 			a.Hash,
 			a.ReplayURL,
 		)
-		if runErr != nil {
-			category = "internal_server_error"
+		if runErr == nil {
+			return
+		}
+		category = "internal_server_error"
+	}
+
+	// A timeout can hide a committed insert. Resolve it on the primary under
+	// a fresh deadline before deciding whether the archive is safe to delete.
+	cleanup, stop := context.WithTimeout(
+		telemetry.Continue(context.Background(), ctx),
+		5*time.Second,
+	)
+	defer stop()
+
+	if insertAttempted {
+		stored, err := s.DB.CheckPublication(
+			cleanup,
+			id,
+			l,
+			a.Hash,
+			a.ReplayURL,
+		)
+		if err != nil {
+			slog.ErrorContext(
+				cleanup,
+				"retaining archive with unverified metadata",
+				"id",
+				id,
+				"error",
+				err,
+			)
+			runErr = errors.Join(runErr, err)
+			return
+		}
+
+		if stored != nil {
+			slog.WarnContext(
+				cleanup,
+				"recovered committed capture after insert error",
+				"id",
+				id,
+				"error",
+				runErr,
+			)
+			result, runErr = stored, nil
+			return
 		}
 	}
 
-	if runErr != nil {
-		// An unsuccessful publish leaves the uploaded object to delete. Use a
-		// fresh deadline so this cleanup can run after the capture times out.
-		cleanup, cancel := context.WithTimeout(
-			telemetry.Continue(context.Background(), ctx),
-			5*time.Second,
-		)
-		defer cancel()
-
-		if err := s.Objects.Delete(cleanup, id); err != nil {
-			s.Error(
-				ctx,
-				"s3",
-				"delete_object",
-				err,
-			)
-		}
+	if err := s.Objects.Delete(cleanup, id); err != nil {
+		s.Error(cleanup, "s3", "delete_object", err)
 	}
 	return
 }
