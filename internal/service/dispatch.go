@@ -7,8 +7,8 @@ import (
 
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/telemetry"
 	sql "github.com/seriouscoder43/webshot/sql"
-	"go.opentelemetry.io/otel/propagation"
 )
 
 // reap revokes access before asking Kubernetes to stop the worker. If cleanup
@@ -119,7 +119,7 @@ func (s *Service) complete(id uuid.UUID) {
 			return
 		}
 
-		jobCtx := (propagation.TraceContext{}).Extract(ctx, propagation.MapCarrier{"traceparent": parent})
+		jobCtx := telemetry.WithTraceparent(ctx, parent)
 		l, err := link.Parse(j.Link)
 		if err != nil {
 			if err = lock.Finish(jobCtx, nil, "crawler_failed", "invalid queued link"); err != nil {

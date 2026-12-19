@@ -176,6 +176,20 @@ affected prefix trees from the stored keys. Keep `webshotd` and `egressd`
 stopped until both migrations finish. Older binaries encode long URL
 components differently and can match unrelated paths.
 
+Capture metadata migration V0004 adds `archive_deletion` and shared state
+migration V0007 adds `purge_request`. Give the `webshotd` role select, insert,
+update and delete access to both tables before restarting the daemons.
+Resubmit any unfinished purges from older releases through the admin endpoint.
+The migrations leave existing deny rules alone.
+
+After the upgrade, `deny-and-purge` returns 202 once the deny rule and purge
+request commit together. Each scan moves up to `purge.delete_batch_size`
+capture IDs at a time from visible metadata to the deletion queue.
+`purge.job_timeout_sec` bounds each scan attempt and each individual archive
+delete. A timeout or restart leaves unfinished work available for retry.
+An archive can remain accessible through its direct S3 URL until deletion
+succeeds.
+
 Kubernetes deadlines assume a functioning node runtime. For unconfirmed termination,
 identify the persisted attempt, pod UID and node; recover the kubelet or fence the
 node and prove the processes cannot run before an audited reservation release.

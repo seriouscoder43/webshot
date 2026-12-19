@@ -4,7 +4,9 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -15,7 +17,256 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 )
+
+type purgeObjects struct {
+	*objects
+	beforeDelete func(context.Context, uuid.UUID) error
+}
+
+func (o *purgeObjects) Delete(ctx context.Context, id uuid.UUID) error {
+	if err := o.beforeDelete(ctx, id); err != nil {
+		return err
+	}
+	return o.objects.Delete(ctx, id)
+}
+
+func seedPurge(t *testing.T, db *store.Store, count int) (link.Link, *objects) {
+	t.Helper()
+	ctx := t.Context()
+	l, err := link.Parse("example.com/edition")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	obj := &objects{data: make(map[uuid.UUID][]byte)}
+	for range count {
+		id := uuid.New()
+		if _, err := db.Insert(
+			ctx,
+			id,
+			l,
+			make([]byte, 32),
+			l.URL(true),
+			false,
+		); err != nil {
+			t.Fatal(err)
+		}
+		if err := obj.Put(ctx, id, []byte("archive")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return l, obj
+}
+
+func TestPurgeRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+
+	// A failure to persist the request must roll back the deny rule too.
+	if _, err := db.Shared.Exec(ctx, `
+		alter table purge_request add constraint reject_prefix check (prefix_key <> 'com.example/rejected')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RequestPurge(ctx, "com.example/rejected"); err == nil {
+		t.Fatal("accepted a purge that could not be queued")
+	}
+	if listed, err := db.Listed(ctx, "com.example/rejected", false); err != nil || listed {
+		t.Fatalf("deny rule after rejected purge: listed=%v err=%v", listed, err)
+	}
+
+	// A new request for the same prefix can arrive as a replica finishes
+	// its scan. The old acknowledgement must leave the new request intact.
+	const prefix = "com.example/news"
+	if err := db.RequestPurge(ctx, prefix); err != nil {
+		t.Fatal(err)
+	}
+	first, err := db.ClaimPurge(ctx, c.Purge.Timeout)
+	if err != nil || first == nil {
+		t.Fatalf("first purge: %v %v", first, err)
+	}
+	if err := db.RequestPurge(ctx, prefix); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishPurge(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := db.ClaimPurge(ctx, c.Purge.Timeout)
+	if err != nil || second == nil || second.ID == first.ID || second.Prefix != prefix {
+		t.Fatalf("second purge: %v %v", second, err)
+	}
+}
+
+func TestSlowPurgeProgress(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+	c.Purge.Timeout = time.Second
+	c.Purge.DeleteBatchSize = 5
+	l, archives := seedPurge(t, db, 5)
+
+	var calls atomic.Int32
+	started := make(chan uuid.UUID, 1)
+	obj := &purgeObjects{
+		objects: archives,
+		beforeDelete: func(ctx context.Context, id uuid.UUID) error {
+			if calls.Add(1) == 1 {
+				started <- id
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(400 * time.Millisecond):
+				return nil
+			}
+		},
+	}
+
+	s := service.New(
+		ctx,
+		c,
+		db,
+		obj,
+		testCrawler{db: db},
+		noop.NewTracerProvider().Tracer("test"),
+	)
+	defer s.Stop()
+	if err := s.Deny(ctx, l.Prefix()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-started:
+		if row, err := db.ByID(ctx, id); err != nil || row != nil {
+			t.Errorf("pending deletion still visible: %+v %v", row, err)
+		}
+		if row, err := db.ByHash(ctx, l.Key, make([]byte, 32)); err != nil || row != nil {
+			t.Errorf("pending deletion available for reuse: %+v %v", row, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("purge did not start")
+	}
+	waitForPurge(t, db)
+	if obj.count() != 0 || calls.Load() != 5 {
+		t.Fatalf("remaining archives=%d, delete calls=%d", obj.count(), calls.Load())
+	}
+}
+
+func TestPurgeRetriesOnlyUnfinishedArchives(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+	c.Purge.Timeout = time.Second
+	c.Purge.DeleteBatchSize = 2
+	l, archives := seedPurge(t, db, 4)
+
+	// Complete one delete, let the next exhaust its deadline, and require
+	// progress through the rest of the prefix without another admin request.
+	var timedOut uuid.UUID
+	calls := make(map[uuid.UUID]int)
+	obj := &purgeObjects{
+		objects: archives,
+		beforeDelete: func(ctx context.Context, id uuid.UUID) error {
+			calls[id]++
+			if len(calls) == 2 && calls[id] == 1 {
+				<-ctx.Done()
+				timedOut = id
+				return ctx.Err()
+			}
+			return nil
+		},
+	}
+	s := service.New(
+		ctx,
+		c,
+		db,
+		obj,
+		testCrawler{db: db},
+		noop.NewTracerProvider().Tracer("test"),
+	)
+	defer s.Stop()
+	if err := s.Deny(ctx, l.Prefix()); err != nil {
+		t.Fatal(err)
+	}
+	waitForPurge(t, db)
+	s.Stop()
+
+	if archives.count() != 0 || len(calls) != 4 || calls[timedOut] != 2 {
+		t.Fatalf("remaining archives=%d, timed out=%v, delete calls=%v", archives.count(), timedOut, calls)
+	}
+	for id, n := range calls {
+		if id != timedOut && n != 1 {
+			t.Errorf("successfully deleted archive %v was retried %d times", id, n-1)
+		}
+	}
+}
+
+func TestPurgeResumesAfterRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+	c.Purge.Timeout = time.Second
+	l, archives := seedPurge(t, db, 1)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	defer provider.Shutdown(context.Background())
+	tracer := provider.Tracer("test")
+
+	// Simulate a replica disappearing just after claiming the prefix.
+	request, span := tracer.Start(ctx, "deny")
+	err := db.RequestPurge(request, l.Prefix())
+	span.End()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := db.ClaimPurge(ctx, c.Purge.Timeout); err != nil || p == nil {
+		t.Fatalf("claim purge: %v %v", p, err)
+	}
+
+	// Stop the next replica while S3 is busy. The archive key must survive
+	// even though the capture can no longer be looked up.
+	started := make(chan uuid.UUID, 1)
+	obj := &purgeObjects{
+		objects: archives,
+		beforeDelete: func(ctx context.Context, id uuid.UUID) error {
+			started <- id
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	s := service.New(ctx, c, db, obj, testCrawler{db: db}, tracer)
+	defer s.Stop()
+	select {
+	case id := <-started:
+		s.Stop()
+		if row, err := db.ByID(ctx, id); err != nil || row != nil || archives.count() != 1 {
+			t.Fatalf("interrupted deletion: row=%v objects=%d err=%v", row, archives.count(), err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("abandoned purge was not resumed")
+	}
+	if err := s.Deny(ctx, l.Prefix()); !errors.Is(err, service.ErrStopping) {
+		t.Fatalf("deny after shutdown: %v", err)
+	}
+
+	other := openTestStore(t, c)
+	next := service.New(ctx, c, other, archives, testCrawler{db: other}, tracer)
+	defer next.Stop()
+	waitForPurge(t, other)
+	next.Stop()
+	if archives.count() != 0 {
+		t.Fatal("archive survived restart")
+	}
+	for _, ended := range recorder.Ended() {
+		if ended.Name() == "capture.delete_archive" && ended.Status().Code != codes.Error &&
+			ended.SpanContext().TraceID() == span.SpanContext().TraceID() {
+			return
+		}
+	}
+	t.Fatal("resumed deletion lost the request trace")
+}
 
 func TestLongSegmentPurgeAndPolicy(t *testing.T) {
 	t.Parallel()
@@ -133,9 +384,6 @@ func testPurgeDuringPublication(t *testing.T, target, prefix string, atCommit bo
 	writer := waitForBlockedSession(t, db, tx.Conn().PgConn().PID())
 
 	// Deny the parent path through a second replica with independent pools.
-	recorder := tracetest.NewSpanRecorder()
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	defer provider.Shutdown(context.Background())
 	other := openTestStore(t, c)
 	admin := service.New(
 		ctx,
@@ -143,7 +391,7 @@ func testPurgeDuringPublication(t *testing.T, target, prefix string, atCommit bo
 		other,
 		f.objects,
 		f.svc.Crawler,
-		provider.Tracer("test"),
+		noop.NewTracerProvider().Tracer("test"),
 	)
 	defer admin.Stop()
 	deny := func(raw string) {
@@ -159,20 +407,19 @@ func testPurgeDuringPublication(t *testing.T, target, prefix string, atCommit bo
 
 	// A stalled commit must not consume the purge timeout of a sibling path.
 	deny("example.com/sports")
-	waitForPurge(t, recorder)
-	recorder.Reset()
+	waitForPurge(t, db)
 
 	deny(prefix)
 	if atCommit {
 		waitForBlockedSession(t, db, writer)
 	} else {
-		waitForPurge(t, recorder)
+		waitForPurge(t, db)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if atCommit {
-		waitForPurge(t, recorder)
+		waitForPurge(t, db)
 	}
 
 	done := terminal(t, f, job.ID)
@@ -212,16 +459,26 @@ func waitForBlockedSession(t *testing.T, db *store.Store, blocker uint32) uint32
 	return 0
 }
 
-func waitForPurge(t *testing.T, recorder *tracetest.SpanRecorder) {
+// Either replica can claim work. Check the prefix queue first because an
+// empty archive queue alone could mean the scan has yet to start.
+func waitForPurge(t *testing.T, db *store.Store) {
 	t.Helper()
+	ctx := t.Context()
+	const requests = "select exists (select from purge_request)"
+	const deletions = "select exists (select from archive_deletion)"
+
 	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
-		for _, span := range recorder.Ended() {
-			if span.Name() == "capture.purge" {
-				if span.Status().Code == codes.Error {
-					t.Fatal("purge failed")
-				}
-				return
+		var pending bool
+		if err := db.Shared.QueryRow(ctx, requests).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if !pending {
+			if err := db.Capture.QueryRow(ctx, deletions).Scan(&pending); err != nil {
+				t.Fatal(err)
 			}
+		}
+		if !pending {
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

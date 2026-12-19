@@ -13,8 +13,8 @@ import (
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
+	"github.com/seriouscoder43/webshot/internal/telemetry"
 	sql "github.com/seriouscoder43/webshot/sql"
-	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -56,6 +56,8 @@ type Store struct {
 	Capture, Shared *pgxpool.Pool
 }
 
+type checkPublicationKey struct{}
+
 // Open checks both primary endpoints and their schema contracts before
 // returning either pool to the service.
 func Open(
@@ -73,6 +75,12 @@ func Open(
 		cfg.MaxConns = c.PG.MaxConnections
 		cfg.MinConns = 1
 		cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+		// A lost commit reply can mean other connections dropped too,
+		// including one just used by the purge worker. Always ping before
+		// checking publication. Keep pgx's usual idle threshold otherwise.
+		cfg.ShouldPing = func(ctx context.Context, p pgxpool.ShouldPingParams) bool {
+			return p.IdleDuration > time.Second || ctx.Value(checkPublicationKey{}) != nil
+		}
 		// Check writability on every new connection, including reconnects.
 		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 			var readonly string
@@ -344,8 +352,6 @@ func (s *Store) CreateJob(
 		return nil, false, ErrQueueFull
 	}
 
-	carrier := propagation.MapCarrier{}
-	(propagation.TraceContext{}).Inject(ctx, carrier)
 	j := &Job{
 		ID:     uuid.New(),
 		Link:   key,
@@ -357,7 +363,7 @@ func (s *Store) CreateJob(
 		sql.Query("insert_crawl_job"),
 		j.ID,
 		key,
-		carrier.Get("traceparent"),
+		telemetry.Traceparent(ctx),
 	).
 		Scan(
 			&j.CreatedAt,
@@ -552,6 +558,7 @@ func (s *Store) CheckPublication(
 ) (*Capture, error) {
 	c := &Capture{ID: id, Link: l.Key, ReplayURL: replay}
 	var matches bool
+	ctx = context.WithValue(ctx, checkPublicationKey{}, true)
 	err := s.withPublicationLock(ctx, id, func(tx pgx.Tx) error {
 		return tx.QueryRow(
 			ctx,
@@ -606,19 +613,9 @@ func (s *Store) PurgeIDs(
 	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }
 
-func (s *Store) DeleteCaptures(ctx context.Context, ids []uuid.UUID) error {
-	_, err := s.Capture.Exec(
-		ctx,
-		sql.Query("delete_captures_by_ids"),
-		ids,
-	)
-
-	return err
-}
-
 const (
-	captureSchemaVersion = 2
-	SharedSchemaVersion  = 3
+	captureSchemaVersion = 3
+	SharedSchemaVersion  = 4
 )
 
 // CheckSchema rejects absent and incompatible schemas before a daemon serves work.

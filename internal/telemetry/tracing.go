@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -79,6 +80,17 @@ func Continue(lifetime, parent context.Context) context.Context {
 		lifetime,
 		trace.SpanContextFromContext(parent),
 	)
+}
+
+// Traceparent records the trace identity for work another replica may claim.
+func Traceparent(ctx context.Context) string {
+	carrier := propagation.MapCarrier{}
+	(propagation.TraceContext{}).Inject(ctx, carrier)
+	return carrier.Get("traceparent")
+}
+
+func WithTraceparent(ctx context.Context, parent string) context.Context {
+	return (propagation.TraceContext{}).Extract(ctx, propagation.MapCarrier{"traceparent": parent})
 }
 
 // Fail deliberately excludes error messages: driver and browser errors can

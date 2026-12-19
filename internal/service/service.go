@@ -49,6 +49,8 @@ type Service struct {
 	mu        sync.Mutex
 	stopping  bool
 	wg        sync.WaitGroup
+	purges    chan struct{}
+	deletions chan struct{}
 	Registry  *prometheus.Registry
 	jobs      prometheus.Counter
 	captures  *prometheus.CounterVec
@@ -56,7 +58,7 @@ type Service struct {
 	errors    *prometheus.CounterVec
 }
 
-// New starts job dispatch and retention cleanup under parent. Call Stop to
+// New starts job dispatch, purges and retention cleanup under parent. Call Stop to
 // join background work before closing the database and object clients.
 func New(
 	parent context.Context,
@@ -68,14 +70,16 @@ func New(
 ) *Service {
 	ctx, cancel := context.WithCancel(parent)
 	s := &Service{
-		tracer:   tracer,
-		Config:   c,
-		DB:       db,
-		Objects:  objects,
-		Crawler:  crawler,
-		ctx:      ctx,
-		cancel:   cancel,
-		Registry: prometheus.NewRegistry(),
+		tracer:    tracer,
+		Config:    c,
+		DB:        db,
+		Objects:   objects,
+		Crawler:   crawler,
+		ctx:       ctx,
+		cancel:    cancel,
+		purges:    make(chan struct{}, 1),
+		deletions: make(chan struct{}, 1),
+		Registry:  prometheus.NewRegistry(),
 	}
 	s.jobs = prometheus.NewCounter(
 		prometheus.CounterOpts{
@@ -118,6 +122,12 @@ func New(
 	)
 	s.wg.Go(s.cleanup)
 	s.wg.Go(s.dispatch)
+	s.wg.Go(func() {
+		s.purgeWorker(s.purges, s.stagePurge)
+	})
+	s.wg.Go(func() {
+		s.purgeWorker(s.deletions, s.deleteArchive)
+	})
 
 	return s
 }
@@ -418,84 +428,6 @@ func (s *Service) run(
 
 	discardUpload = true
 	return
-}
-
-// Deny records the policy change synchronously and schedules a bounded purge
-// under the service lifetime with the request's trace identity.
-func (s *Service) Deny(ctx context.Context, prefix string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.stopping {
-		return ErrStopping
-	}
-
-	if err := s.DB.AddPrefix(
-		ctx,
-		prefix,
-		false,
-	); err != nil {
-		return err
-	}
-
-	parent := telemetry.Continue(s.ctx, ctx)
-	s.wg.Go(
-		func() {
-			ctx, span := s.tracer.Start(parent, "capture.purge")
-			defer span.End()
-
-			ctx, cancel := context.WithTimeout(
-				ctx,
-				s.Config.Purge.Timeout,
-			)
-			defer cancel()
-
-			if err := s.purge(ctx, prefix); err != nil {
-				telemetry.Fail(span, err)
-				s.Error(
-					ctx,
-					"s3",
-					"purge",
-					err,
-				)
-			}
-		},
-	)
-
-	return nil
-}
-
-func (s *Service) purge(ctx context.Context, prefix string) error {
-	if err := s.DB.WaitForPublications(ctx, prefix); err != nil {
-		return err
-	}
-
-	for {
-		ids, err := s.DB.PurgeIDs(
-			ctx,
-			prefix,
-			s.Config.Purge.DeleteBatchSize,
-		)
-		if err != nil {
-			return err
-		}
-
-		if len(ids) == 0 {
-			return nil
-		}
-
-		for _, id := range ids {
-			if err = s.Objects.Delete(ctx, id); err != nil {
-				return err
-			}
-		}
-
-		// Remove metadata only after every object in the batch has been deleted.
-		// A failed batch retains the IDs for a subsequent purge.
-		if err = s.DB.DeleteCaptures(ctx, ids); err != nil {
-			return err
-		}
-	}
 }
 
 func (s *Service) cleanup() {
