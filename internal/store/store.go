@@ -105,7 +105,7 @@ func Open(
 
 		return pool, nil
 	}
-	a, err := open(c.PG.CaptureDSN, "capture_meta_db", 1)
+	a, err := open(c.PG.CaptureDSN, "capture_meta_db", captureSchemaVersion)
 	if err != nil {
 		return nil, fmt.Errorf("capture database: %w", err)
 	}
@@ -616,7 +616,10 @@ func (s *Store) DeleteCaptures(ctx context.Context, ids []uuid.UUID) error {
 	return err
 }
 
-const SharedSchemaVersion = 2
+const (
+	captureSchemaVersion = 2
+	SharedSchemaVersion  = 3
+)
 
 // CheckSchema rejects absent and incompatible schemas before a daemon serves work.
 func CheckSchema(ctx context.Context, pool *pgxpool.Pool, want int) error {

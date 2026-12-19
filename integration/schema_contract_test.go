@@ -3,36 +3,106 @@
 package integration
 
 import (
-	"github.com/seriouscoder43/webshot/internal/store"
-	"go.opentelemetry.io/otel/trace/noop"
+	"strings"
 	"testing"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/seriouscoder43/webshot/internal/link"
+	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/sql"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestSchemaContractRefusesIncompatibleDatabase(t *testing.T) {
 	db, c := database(t)
+	ctx := t.Context()
+	checkRejected := func(name string) {
+		t.Helper()
+		reopened, err := store.Open(ctx, c, noop.NewTracerProvider().Tracer("schema-test"))
+		if err == nil {
+			reopened.Close()
+			t.Fatalf("daemon accepted incompatible %s schema", name)
+		}
+	}
 
-	if _, err := db.Shared.Exec(
-		t.Context(),
-		"UPDATE webshot_schema_contract SET version=1",
-	); err != nil {
+	if _, err := db.Capture.Exec(ctx, "update webshot_schema_contract set version = version - 1"); err != nil {
+		t.Fatal(err)
+	}
+	checkRejected("capture")
+	if _, err := db.Capture.Exec(ctx, "update webshot_schema_contract set version = version + 1"); err != nil {
 		t.Fatal(err)
 	}
 
-	reopened, err := store.Open(
-		t.Context(),
-		c,
-		noop.NewTracerProvider().Tracer("schema-test"),
-	)
-	if err == nil {
-		reopened.Close()
-		t.Fatal("daemon accepted incompatible shared schema")
+	if _, err := db.Shared.Exec(ctx, "update webshot_schema_contract set version = version - 1"); err != nil {
+		t.Fatal(err)
 	}
+	checkRejected("shared")
 
-	if _, err := db.Shared.Exec(t.Context(), "DROP TABLE webshot_schema_contract"); err != nil {
+	if _, err := db.Shared.Exec(ctx, "drop table webshot_schema_contract"); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := store.CheckSchema(t.Context(), db.Shared, store.SharedSchemaVersion); err == nil {
+	if err := store.CheckSchema(ctx, db.Shared, store.SharedSchemaVersion); err == nil {
 		t.Fatal("daemon accepted unmigrated schema")
+	}
+}
+
+func TestPrefixTreeMigration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	chunk := strings.Repeat("a", 127)
+	joined, err := link.Parse("example.com/a.b//" + chunk + chunk + "tail//")
+	if err != nil {
+		t.Fatal(err)
+	}
+	split, err := link.Parse("example.com/a.b//" + chunk + "/" + chunk + "/tail//")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Both links had the same tree. Only prefix_key retained the separators.
+	oldTree := "h.x636f6d.x6578616d706c65.p.x612e62.x" +
+		strings.Repeat(".x"+strings.Repeat("61", 127), 2) + ".x7461696c.x"
+	rows := map[uuid.UUID]link.Link{uuid.New(): joined, uuid.New(): split}
+	db, _ := databaseWithSeed(t, func(path string, conn *pgx.Conn) {
+		switch path {
+		case "schema/capture_meta_db/migrations/V0003__prefix_tree.sql":
+			for id, l := range rows {
+				if _, err := conn.Exec(
+					ctx,
+					sql.Query("insert_capture"),
+					id,
+					l.Key,
+					l.Prefix(),
+					oldTree,
+					make([]byte, 32),
+					l.URL(true),
+				); err != nil {
+					t.Fatal(err)
+				}
+			}
+		case "schema/shared_state_db/migrations/V0006__prefix_tree.sql":
+			for _, name := range []string{"insert_allowlist_prefix", "insert_denylist_prefix"} {
+				if _, err := conn.Exec(ctx, sql.Query(name), joined.Prefix(), oldTree, "test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
+
+	for id, l := range rows {
+		ids, err := db.PurgeIDs(ctx, l.Prefix(), 10)
+		if err != nil || len(ids) != 1 || ids[0] != id {
+			t.Fatalf("migrated purge selected %v, want only %v: %v", ids, id, err)
+		}
+	}
+	for _, allow := range []bool{false, true} {
+		if listed, err := db.Listed(ctx, joined.Prefix(), allow); err != nil || !listed {
+			t.Fatalf("migrated policy missing: %v", err)
+		}
+		if listed, err := db.Listed(ctx, split.Prefix(), allow); err != nil || listed {
+			t.Fatalf("migrated policy matched a different path: %v", err)
+		}
 	}
 }

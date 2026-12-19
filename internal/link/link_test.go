@@ -169,3 +169,24 @@ func TestPrefix(t *testing.T) {
 		t.Fatal("prefix segments collided")
 	}
 }
+
+func TestTreeComponentBoundaries(t *testing.T) {
+	for _, n := range []int{126, 127, 128, 254, 255} {
+		part := strings.Repeat("a", n)
+		for _, tc := range []struct{ prefix, separator string }{
+			{"com.example/", "/"},
+			{"com.", "."},
+		} {
+			key := tc.prefix + part
+			parent := Tree(key)
+			child := Tree(key + tc.separator + "child")
+			longer := Tree(key + "child")
+			if !strings.HasPrefix(child, parent+".") {
+				t.Errorf("missing ancestor at %d bytes before %q", n, tc.separator)
+			}
+			if child == longer || strings.HasPrefix(longer, parent+".") {
+				t.Errorf("component boundary lost at %d bytes before %q", n, tc.separator)
+			}
+		}
+	}
+}

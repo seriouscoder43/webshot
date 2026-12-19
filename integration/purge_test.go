@@ -4,8 +4,10 @@ package integration
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/service"
@@ -14,6 +16,69 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
+
+func TestLongSegmentPurgeAndPolicy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, c := database(t)
+	base := "example.com/" + strings.Repeat("a", 127)
+	parse := func(raw string) link.Link {
+		t.Helper()
+		l, err := link.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+
+	parent := parse(base)
+	child := parse(base + "/child")
+	longer := parse(base + "child")
+	childID, longerID := uuid.New(), uuid.New()
+	for id, l := range map[uuid.UUID]link.Link{childID: child, longerID: longer} {
+		if _, err := db.Insert(
+			ctx,
+			id,
+			l,
+			make([]byte, 32),
+			l.URL(true),
+			c.AllowlistOnly,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		prefix link.Link
+		want   uuid.UUID
+	}{
+		{parent, childID},
+		{child, childID},
+		{longer, longerID},
+	} {
+		ids, err := db.PurgeIDs(ctx, tc.prefix.Prefix(), 10)
+		if err != nil || len(ids) != 1 || ids[0] != tc.want {
+			t.Errorf("purge for %q selected %v, want only %v: %v", tc.prefix.Key, ids, tc.want, err)
+		}
+	}
+
+	for _, allow := range []bool{false, true} {
+		if err := db.AddPrefix(ctx, parent.Prefix(), allow); err != nil {
+			t.Fatal(err)
+		}
+		if listed, err := db.Listed(ctx, child.Prefix(), allow); err != nil || !listed {
+			t.Fatalf("child missed parent policy: %v", err)
+		}
+		if listed, err := db.Listed(ctx, longer.Prefix(), allow); err != nil || listed {
+			t.Fatalf("longer segment inherited parent policy: %v", err)
+		}
+		for _, l := range []link.Link{child, longer} {
+			if err := db.AddPrefix(ctx, l.Prefix(), allow); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
 
 func TestPurgeDuringPublication(t *testing.T) {
 	const article = "example.com/news/daily/2026/12/19/article?edition=2"

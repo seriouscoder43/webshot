@@ -114,25 +114,23 @@ func (l Link) Prefix() string {
 }
 
 // Tree encodes a policy prefix as PostgreSQL ltree labels for ancestor checks.
-// The p marker separates hostname labels from path segments. Long components
-// span several hex labels to bound the width of each label.
+// The p marker separates hostname labels from path segments. A c label
+// continues the same component, and x ends it, including an empty component.
 func Tree(prefix string) string {
+	const chunkBytes = 127
+
 	host, path, hasPath := strings.Cut(prefix, "/")
 	var b strings.Builder
 	b.WriteString("h")
 	appendPart := func(s string) {
-		if s == "" {
-			b.WriteString(".x")
-
-			return
+		for len(s) > chunkBytes {
+			b.WriteString(".c")
+			b.WriteString(hex.EncodeToString([]byte(s[:chunkBytes])))
+			s = s[chunkBytes:]
 		}
 
-		for len(s) > 0 {
-			n := min(len(s), 127)
-			b.WriteString(".x")
-			b.WriteString(hex.EncodeToString([]byte(s[:n])))
-			s = s[n:]
-		}
+		b.WriteString(".x")
+		b.WriteString(hex.EncodeToString([]byte(s)))
 	}
 
 	for label := range strings.SplitSeq(host, ".") {

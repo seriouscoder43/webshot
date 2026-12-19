@@ -171,6 +171,11 @@ Production teardown likewise requires an explicit drained maintenance operation.
 Remove `capture.concurrency` from instance values when upgrading to scheduling
 based on per-pod resource requests.
 
+Capture metadata migration V0003 and shared state migration V0006 rebuild
+affected prefix trees from the stored keys. Keep `webshotd` and `egressd`
+stopped until both migrations finish. Older binaries encode long URL
+components differently and can match unrelated paths.
+
 Kubernetes deadlines assume a functioning node runtime. For unconfirmed termination,
 identify the persisted attempt, pod UID and node; recover the kubelet or fence the
 node and prove the processes cannot run before an audited reservation release.

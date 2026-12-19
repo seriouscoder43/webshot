@@ -143,6 +143,15 @@ func TestMain(m *testing.M) {
 
 func database(t *testing.T) (*store.Store, config.Config) {
 	t.Helper()
+	return databaseWithSeed(t, nil)
+}
+
+// databaseWithSeed allows upgrade tests to insert rows under an earlier schema.
+func databaseWithSeed(
+	t *testing.T,
+	beforeMigration func(string, *pgx.Conn),
+) (*store.Store, config.Config) {
+	t.Helper()
 	c := config.Defaults()
 	c.StateDir = t.TempDir()
 	c.LinkRatelimit = 60 * time.Second
@@ -204,11 +213,15 @@ func database(t *testing.T) (*store.Store, config.Config) {
 		}
 
 		for _, file := range files {
-			b, e := sql.Files.ReadFile("schema/" + schema + "/migrations/" + file.Name())
+			path := "schema/" + schema + "/migrations/" + file.Name()
+			b, e := sql.Files.ReadFile(path)
 			if e != nil {
 				t.Fatal(e)
 			}
 
+			if beforeMigration != nil {
+				beforeMigration(path, conn)
+			}
 			if _, e = conn.Exec(ctx, string(b)); e != nil {
 				t.Fatal(e)
 			}
