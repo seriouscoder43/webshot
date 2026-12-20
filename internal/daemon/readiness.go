@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/certificates"
 	"github.com/seriouscoder43/webshot/internal/storage"
 )
@@ -33,7 +32,7 @@ func waitForCredentials(ctx context.Context, objects *storage.Client) error {
 	}
 }
 
-func withReadiness(next http.Handler, c capture.Config, objects *storage.Client) http.Handler {
+func withReadiness(next http.Handler, egressCA string, objects *storage.Client) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health/ready" {
 			if err := objects.CheckCredentials(r.Context()); err != nil {
@@ -41,13 +40,7 @@ func withReadiness(next http.Handler, c capture.Config, objects *storage.Client)
 				return
 			}
 
-			// Check the mounted files before the admin handler checks the database.
-			if _, err := certificates.Load(c.TLSCert, c.TLSKey, false); err != nil {
-				http.Error(w, "TLS unavailable", http.StatusServiceUnavailable)
-				return
-			}
-
-			if _, err := certificates.PublicCA(c.EgressCA); err != nil {
+			if _, err := certificates.PublicCA(egressCA); err != nil {
 				http.Error(w, "egress trust unavailable", http.StatusServiceUnavailable)
 				return
 			}

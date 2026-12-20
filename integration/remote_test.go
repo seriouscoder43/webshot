@@ -120,7 +120,7 @@ func newQueuedCapture(t *testing.T) *queuedCapture {
 	t.Cleanup(api.Close)
 
 	dir := t.TempDir()
-	tokenPath, caPath := filepath.Join(dir, "token"), filepath.Join(dir, "ca.crt")
+	tokenPath, caPath := filepath.Join(dir, "token"), filepath.Join(dir, "egress-ca.crt")
 	ca, _ := gatewayCertificate(t)
 	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Certificate[0]}), 0600); err != nil {
 		t.Fatal(err)
@@ -138,8 +138,7 @@ func newQueuedCapture(t *testing.T) *queuedCapture {
 				Generation:  "first",
 				Namespace:   "captures",
 				TokenFile:   tokenPath,
-				ProtocolURL: "https://127.0.0.1:8443",
-				ProtocolCA:  caPath,
+				ProtocolURL: "http://127.0.0.1:8082",
 				EgressCA:    caPath,
 			},
 		},

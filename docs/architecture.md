@@ -12,7 +12,7 @@ limits traffic. `webshotd` builds the WACZ archive and saves the capture.
 | --- | --- | --- |
 | `webshotd` | `public` | Public API, search and replay |
 | `webshotd` | `admin` | Admin API, metrics and readiness |
-| `webshotd` | `capture` | Capture protocol for assignments, policy checks and attempt results |
+| `webshotd` | `capture` | Private HTTP on port 8082 for assignments, policy checks and attempt results |
 | `egressd` | `proxy` | Outbound HTTP and HTTPS proxy for Chromium |
 
 In production the operator's public Gateway terminates TLS, limits incoming
@@ -26,12 +26,14 @@ S3, the Kubernetes API, nodes, metadata endpoints, DNS, other Pods or the
 Internet. `webshotd` resolves the two Service names and supplies IP addresses.
 
 The only credential in a capture Pod is a random attempt token. `captured`
-uses it for the capture protocol and for proxy authentication. Its immutable
-Secret also contains the CA certificates for verifying `webshotd` (`ca.crt`)
-and trusting HTTPS inspection by `egressd` (`egress-ca.crt`). Private CA keys
-stay outside the Pod. cert-manager manages internal TLS. Each certificate and
-key pair is read from one projected Secret revision so renewal cannot mix
-revisions. Invalid replacements cause TLS operations to fail.
+uses it for the capture protocol and for proxy authentication. Both send the
+token over HTTP. The cluster network must protect these connections from
+interception and tampering, including traffic between nodes.
+
+The Pod's immutable Secret contains the token and the public `egress-ca.crt`
+certificate. Chromium trusts this CA for HTTPS inspection. Only `egressd`
+mounts the signing key. It reads the certificate and key from one projected
+Secret revision so renewal cannot mix revisions.
 
 `egressd` resolves destination names, checks addresses, verifies upstream TLS
 and enforces domain and path rules inside HTTPS requests independently of

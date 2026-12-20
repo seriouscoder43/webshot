@@ -4,11 +4,12 @@ package kube
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -133,13 +134,38 @@ func (p Pod) CaptureFailure() error {
 	return &capture.Failure{Code: "worker_exited"}
 }
 
-func New(s capture.Config) (*Client, error) {
-	h, err := capture.HTTPClient(s.CAFile)
+// HTTPClient trusts the mounted Kubernetes CA and keeps authenticated
+// requests on the API server by refusing redirects.
+func HTTPClient(caFile string, timeout time.Duration) (*http.Client, error) {
+	b, err := os.ReadFile(caFile)
 	if err != nil {
 		return nil, err
 	}
 
-	h.Timeout = 5 * time.Second
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(b) {
+		return nil, fmt.Errorf("invalid Kubernetes CA")
+	}
+
+	return &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				RootCAs:    pool,
+				MinVersion: tls.VersionTLS12,
+			},
+		},
+		Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
+}
+
+func New(s capture.Config) (*Client, error) {
+	h, err := HTTPClient(s.CAFile, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
 
 	return &Client{
 		h,
@@ -264,29 +290,20 @@ func (c *Client) Create(
 	lifetime time.Duration,
 ) (Pod, error) {
 	cfg := c.Config
-	protocol, err := url.Parse(cfg.ProtocolURL)
+	server, err := capture.ResolveServiceURL(ctx, cfg.ProtocolURL)
 	if err != nil {
-		return Pod{}, preparationError{err}
+		return Pod{}, preparationError{fmt.Errorf("resolve webshotd Service IP: %w", err)}
 	}
 
-	addresses, err := net.DefaultResolver.LookupNetIP(
-		ctx,
-		"ip4",
-		protocol.Hostname(),
-	)
-	if err != nil || len(addresses) != 1 {
-		return Pod{}, preparationError{fmt.Errorf("resolve webshotd Service IP: %v", err)}
-	}
-
-	cfg.ProtocolIP = addresses[0].String()
+	cfg.ProtocolURL = server
 	var p Pod
 	err = c.request(ctx, "POST", "pods", Manifest(cfg, a, lifetime), &p)
 
 	return p, err
 }
 
-// Grant creates an immutable Secret with the attempt token and CA certificates
-// for webshotd and egressd after the attempt deadline has been recorded.
+// Grant creates an immutable Secret with the attempt token and the egressd
+// CA certificate after the attempt deadline has been recorded.
 func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
 	var old struct {
 		Data map[string][]byte `json:"data"`
@@ -299,11 +316,6 @@ func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
 		return nil
 	}
 	if !errors.Is(err, ErrNotFound) {
-		return err
-	}
-
-	ca, err := certificates.PublicCA(c.Config.ProtocolCA)
-	if err != nil {
 		return err
 	}
 
@@ -320,7 +332,6 @@ func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
 		"immutable":  true,
 		"stringData": map[string]string{
 			"token":         a.Token,
-			"ca.crt":        string(ca),
 			"egress-ca.crt": string(egressCA),
 		},
 	}
@@ -435,12 +446,8 @@ func Manifest(
 				"args": []string{
 					"--server",
 					s.ProtocolURL,
-					"--server-ip",
-					s.ProtocolIP,
 					"--token-file",
 					"/attempt/token",
-					"--ca",
-					"/attempt/ca.crt",
 					"--browser-ca",
 					"/attempt/egress-ca.crt",
 				},

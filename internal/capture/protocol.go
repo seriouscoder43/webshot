@@ -3,13 +3,11 @@ package capture
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -61,37 +59,30 @@ func (o Options) Config() config.Config {
 	return c
 }
 
-// HTTPClient uses the supplied CA for internal TLS and returns redirect
-// responses directly so authenticated requests stay on the configured endpoint.
-func HTTPClient(ca string) (*http.Client, error) {
-	b, err := os.ReadFile(ca)
-	if err != nil {
-		return nil, err
-	}
-
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(b) {
-		return nil, fmt.Errorf("invalid internal CA")
-	}
-
-	return &http.Client{
-		Transport: &http.Transport{
-			Proxy: nil,
-			TLSClientConfig: &tls.Config{
-				RootCAs:    pool,
-				MinVersion: tls.VersionTLS12,
-			},
-		},
-		Timeout: 80 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}, nil
-}
-
 type Client struct {
 	HTTP        *http.Client
 	Base, Token string
+}
+
+// NewClient connects directly to the resolved webshotd Service. Never send
+// the attempt token through a proxy or follow a redirect.
+func NewClient(server, token string) (*Client, error) {
+	endpoint, err := serviceURL(server)
+	if err != nil || net.ParseIP(endpoint.Hostname()).To4() == nil {
+		return nil, fmt.Errorf("capture endpoint must be an HTTP URL with a Service IPv4 address")
+	}
+
+	return &Client{
+		Base:  server,
+		Token: token,
+		HTTP: &http.Client{
+			Transport: &http.Transport{},
+			Timeout:   80 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}, nil
 }
 
 // Request authenticates to webshotd with the attempt token. The caller closes

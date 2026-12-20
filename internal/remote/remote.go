@@ -7,9 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -258,25 +256,12 @@ func (r *Runner) assignment(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	proxy, err := url.Parse(r.CaptureConfig.ProxyURL)
+	proxy, err := capture.ResolveServiceURL(req.Context(), r.CaptureConfig.ProxyURL)
 	if err != nil {
-		http.Error(w, "invalid proxy", 503)
-		return
-	}
-
-	// webshotd resolves the egressd Service to one IPv4 address because
-	// capture Pods cannot query DNS.
-	addresses, err := net.DefaultResolver.LookupNetIP(
-		req.Context(),
-		"ip4",
-		proxy.Hostname(),
-	)
-	if err != nil || len(addresses) != 1 {
 		http.Error(w, "proxy unavailable", 503)
 		return
 	}
 
-	proxy.Host = net.JoinHostPort(addresses[0].String(), proxy.Port())
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.MarshalWrite(
 		w,
@@ -284,7 +269,7 @@ func (r *Runner) assignment(w http.ResponseWriter, req *http.Request) {
 			ID:       a.JobID,
 			Link:     a.Link,
 			Deadline: a.Deadline,
-			Proxy:    proxy.String(),
+			Proxy:    proxy,
 			Options:  capture.OptionsFrom(r.Config),
 		},
 	)

@@ -61,18 +61,9 @@ func run() error {
 		}
 	}
 
-	ca, err := certificates.Load(s.CACert, s.CAKey, true)
+	ca, err := certificates.LoadCA(s.CACert, s.CAKey)
 	if err != nil {
 		return err
-	}
-
-	cert, err := x509.ParseCertificate(ca.Certificate[0])
-	if err != nil {
-		return err
-	}
-
-	if !cert.IsCA || time.Now().After(cert.NotAfter) {
-		return fmt.Errorf("valid signing CA required")
 	}
 
 	var roots *x509.CertPool
@@ -143,11 +134,7 @@ func run() error {
 		DB:     &store.Store{Shared: db},
 		CA:     ca,
 		LoadCA: func() (tls.Certificate, error) {
-			return certificates.Load(
-				s.CACert,
-				s.CAKey,
-				true,
-			)
+			return certificates.LoadCA(s.CACert, s.CAKey)
 		},
 		Instance: uuid.New().String(),
 		Roots:    roots,
@@ -156,7 +143,7 @@ func run() error {
 	server := &http.Server{
 		Addr: s.Listen,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, err := certificates.Load(s.CACert, s.CAKey, true); err != nil {
+			if _, err := certificates.LoadCA(s.CACert, s.CAKey); err != nil {
 				http.Error(w, "CA unavailable", 503)
 				return
 			}

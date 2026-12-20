@@ -54,7 +54,7 @@ Kubernetes Pod admission and scheduling both require the current
 [verification generation](architecture.md#node-verification-and-deployment).
 Keep both checks in place when troubleshooting.
 
-## Credentials and internal TLS
+## Credentials and capture traffic
 
 Create credential Secrets in namespace `webshot` using your secret-management
 service. You can sync `foundation` first to create the namespace.
@@ -77,12 +77,17 @@ Keep credential values out of Helm values and release history. If a change
 requires new database connections, plan to restart the affected Deployments.
 Updating Secret files leaves the existing connection pools open.
 
-cert-manager maintains separate CAs for the `webshotd` capture protocol and
-`egressd` HTTPS inspection. Protocol leaf certificates rotate automatically.
-CA renewal retains the key. `webshotd` and `egressd` read each certificate
-and key from the same projected Secret revision. An invalid replacement fails
-readiness and new TLS operations. Each capture Pod receives its attempt token
-and both CA certificates. CA private keys stay outside capture Pods.
+The capture protocol uses private HTTP on `webshotd` port 8082. The attempt
+token, assignments and results travel in cleartext at this layer. Proxy
+authentication also sends the token over HTTP. Keep both ports private and
+provide authenticated encryption between nodes whenever these connections
+cross an untrusted network. Network policies limit which Pods can connect.
+
+cert-manager maintains the CA for HTTPS inspection by `egressd`. Renewal
+retains the CA key. Each capture Pod receives its attempt token and the
+public CA certificate. Only `egressd` mounts the CA key and reads it from
+the same projected Secret revision as the certificate. An invalid CA
+replacement fails readiness.
 
 Before replacing a CA key or trust root, stop accepting `POST /v1/capture`
 requests and let outstanding attempts finish or terminate them. Replace the

@@ -12,10 +12,9 @@ import (
 	"time"
 )
 
-// Load pins the certificate and key to the same projected Secret revision so
-// rotation cannot mix them. It requires a current certificate whose IsCA
-// value matches ca.
-func Load(certPath, keyPath string, ca bool) (tls.Certificate, error) {
+// LoadCA reads the current egressd CA and its key from the same projected
+// Secret revision so rotation cannot mix them.
+func LoadCA(certPath, keyPath string) (tls.Certificate, error) {
 	if filepath.Dir(certPath) != filepath.Dir(keyPath) {
 		return tls.Certificate{}, fmt.Errorf("TLS certificate and key must share a directory")
 	}
@@ -38,8 +37,8 @@ func Load(certPath, keyPath string, ca bool) (tls.Certificate, error) {
 		return cert, err
 	}
 
-	if time.Now().Before(leaf.NotBefore) || !time.Now().Before(leaf.NotAfter) || leaf.IsCA != ca {
-		return cert, fmt.Errorf("TLS certificate validity or purpose mismatch")
+	if !leaf.IsCA || time.Now().Before(leaf.NotBefore) || !time.Now().Before(leaf.NotAfter) {
+		return cert, fmt.Errorf("invalid or expired signing CA")
 	}
 
 	cert.Leaf = leaf

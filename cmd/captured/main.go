@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -25,9 +23,7 @@ import (
 
 func run() error {
 	server := flag.String("server", "", "webshotd capture protocol URL")
-	serverIP := flag.String("server-ip", "", "webshotd Service IP")
 	tokenFile := flag.String("token-file", "", "attempt token file")
-	ca := flag.String("ca", "", "CA certificate for the webshotd capture protocol")
 	browserCA := flag.String("browser-ca", "", "CA certificate for HTTPS inspection by egressd")
 	denyDNS := flag.String(
 		"deny-dns",
@@ -138,49 +134,17 @@ func run() error {
 		return nil
 	}
 
-	endpoint, err := url.Parse(*server)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" {
-		return fmt.Errorf("HTTPS protocol endpoint required")
-	}
-
 	token, err := os.ReadFile(*tokenFile)
 	if err != nil {
 		return err
 	}
 
-	h, err := capture.HTTPClient(*ca)
+	c, err := capture.NewClient(*server, strings.TrimSpace(string(token)))
 	if err != nil {
 		return err
 	}
+	defer c.HTTP.CloseIdleConnections()
 
-	defer h.CloseIdleConnections()
-
-	if net.ParseIP(*serverIP) == nil {
-		return fmt.Errorf("webshotd Service IP required")
-	}
-
-	// Dial the webshotd Service IP while preserving the URL's
-	// DNS name for certificate verification.
-	h.Transport.(*http.Transport).DialContext = func(
-		ctx context.Context,
-		network, address string,
-	) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil || host != endpoint.Hostname() {
-			return nil, fmt.Errorf("unexpected protocol destination")
-		}
-
-		return (&net.Dialer{}).DialContext(
-			ctx,
-			network,
-			net.JoinHostPort(*serverIP, port),
-		)
-	}
-	c := capture.Client{
-		HTTP:  h,
-		Base:  *server,
-		Token: strings.TrimSpace(string(token)),
-	}
 	ctx, cancel := signal.NotifyContext(
 		context.Background(),
 		syscall.SIGTERM,

@@ -126,8 +126,8 @@ and `capture`. Waiting for resources on a busy VM counts toward the
 Database credentials come from mounted Secret files. The S3 credential writer
 or a mounted Secret supplies the rotating S3 credential file. Development
 uses `s3-credential-fixture` as the writer. cert-manager creates and renews
-internal certificates. See [self-hosting](selfhost.md) for production
-prerequisites and maintenance.
+the `egressd` CA and development fixture certificates. See
+[self-hosting](selfhost.md) for production prerequisites and maintenance.
 
 ## Project tasks
 

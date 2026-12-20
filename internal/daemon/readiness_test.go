@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/testsupport"
@@ -26,34 +25,23 @@ func TestReadinessTracksCredentialFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := x509.MarshalPKCS8PrivateKey(private)
+
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, public, private)
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
-	writePEM := func(name, kind string, data []byte) string {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		block := &pem.Block{Type: kind, Bytes: data}
-		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	writeCertificate := func(name string, ca bool) string {
-		t.Helper()
-		tmpl := &x509.Certificate{
-			SerialNumber:          big.NewInt(1),
-			NotBefore:             now.Add(-time.Hour),
-			NotAfter:              now.Add(time.Hour),
-			BasicConstraintsValid: true,
-			IsCA:                  ca,
-		}
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, public, private)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return writePEM(name, "CERTIFICATE", der)
+	egressCA := filepath.Join(dir, "egress-ca.crt")
+	block := &pem.Block{Type: "CERTIFICATE", Bytes: der}
+	if err := os.WriteFile(egressCA, pem.EncodeToMemory(block), 0600); err != nil {
+		t.Fatal(err)
 	}
 
 	c := config.Defaults()
@@ -61,11 +49,7 @@ func TestReadinessTracksCredentialFile(t *testing.T) {
 	objects := storage.New(c, noop.NewTracerProvider().Tracer("test"))
 	admin := withReadiness(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	}), capture.Config{
-		TLSCert:  writeCertificate("tls.crt", false),
-		TLSKey:   writePEM("tls.key", "PRIVATE KEY", key),
-		EgressCA: writeCertificate("egress-ca.crt", true),
-	}, objects)
+	}), egressCA, objects)
 
 	check := func(want int) {
 		t.Helper()

@@ -23,11 +23,8 @@
   "kubernetes_api" "https://kubernetes.default.svc"
   "kubernetes_token_file" "/kube/token"
   "kubernetes_ca_file" "/kube/ca.crt"
-  "protocol_url" "https://webshotd.webshot.svc:8443"
-  "protocol_listen" "0.0.0.0:8443"
-  "tls_cert" "/tls/tls.crt"
-  "tls_key" "/tls/tls.key"
-  "protocol_ca" "/tls/ca.crt"
+  "protocol_url" "http://webshotd.webshot.svc:8082"
+  "protocol_listen" "0.0.0.0:8082"
   "egress_ca" "/egress-public/ca.crt"
   "proxy_url" "http://egressd.webshot.svc:8080"
   "seccomp_profile" (include "webshot.profile" .)

@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/kube"
 )
 
 const eligibility = "webshot.io/capture-isolation"
@@ -147,11 +147,10 @@ func load(path string) (Config, client, error) {
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(s.Generation) || s.Image == "" || s.PrepareImage == "" {
 		return s, client{}, fmt.Errorf("invalid verification configuration")
 	}
-	h, err := capture.HTTPClient("/kube/ca.crt")
+	h, err := kube.HTTPClient("/kube/ca.crt", 10*time.Second)
 	if err != nil {
 		return s, client{}, err
 	}
-	h.Timeout = 10 * time.Second
 	return s, client{http: h, api: "https://kubernetes.default.svc", tokenFile: "/kube/token"}, nil
 }
 
@@ -385,7 +384,7 @@ func (c client) verify(ctx context.Context, s Config, n node) error {
 	if err != nil {
 		return err
 	}
-	protocol, err := resolve(ctx, "webshotd.webshot.svc:8443")
+	protocol, err := resolve(ctx, "webshotd.webshot.svc:8082")
 	if err != nil {
 		return err
 	}

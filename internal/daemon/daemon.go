@@ -3,7 +3,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
-	"github.com/seriouscoder43/webshot/internal/certificates"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/kube"
 	"github.com/seriouscoder43/webshot/internal/link"
@@ -108,7 +106,7 @@ func Run(ctx context.Context, c config.Config) error {
 	public, admin := svc.Handlers()
 	handlers := []http.Handler{
 		public,
-		withReadiness(admin, captureConfig, objects),
+		withReadiness(admin, captureConfig.EgressCA, objects),
 		runner.Handler(),
 	}
 	var servers []*http.Server
@@ -170,27 +168,7 @@ func Run(ctx context.Context, c config.Config) error {
 
 	for i, s := range servers {
 		go func() {
-			var err error
-
-			if i == 2 {
-				s.TLSConfig = &tls.Config{
-					MinVersion: tls.VersionTLS12,
-					GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-						// Pick up projected Secret rotation on each handshake.
-						cert, err := certificates.Load(
-							captureConfig.TLSCert,
-							captureConfig.TLSKey,
-							false,
-						)
-						return &cert, err
-					},
-				}
-				err = s.ServeTLS(listeners[i], "", "")
-			} else {
-				err = s.Serve(listeners[i])
-			}
-
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := s.Serve(listeners[i]); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				failed <- err
 			}
 		}()

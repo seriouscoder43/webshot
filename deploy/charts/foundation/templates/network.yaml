@@ -23,7 +23,7 @@ spec:
             k8s:program: webshotd
       toPorts:
         - ports:
-            - port: '8443'
+            - port: '8082'
               protocol: TCP
   egressDeny:
     - toEntities:
@@ -74,7 +74,7 @@ spec:
             matchLabels:
               program: captured
       ports:
-        - port: 8443
+        - port: 8082
           protocol: TCP
     - from:
         - namespaceSelector:
@@ -164,7 +164,7 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from: [{podSelector: {matchLabels: {program: verify}}}]
-      ports: [{port: 8080}, {port: 8443}]
+      ports: [{port: 8080}, {port: 8082}]
 
 ---
 apiVersion: cilium.io/v2
@@ -192,7 +192,7 @@ spec:
             k8s:program: webshotd
       toPorts:
         - ports:
-            - port: '8443'
+            - port: '8082'
               protocol: TCP
   egressDeny:
     - toEntities:

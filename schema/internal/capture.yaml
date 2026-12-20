@@ -2,8 +2,9 @@ openapi: 3.0.3
 info:
   title: Webshot Capture Protocol
   description: |
-    The capture Pod runs `captured`, which authenticates to `webshotd` with
-    the attempt token. All requests share the attempt deadline.
+    The capture Pod runs `captured`, which connects to the private HTTP port
+    of `webshotd` and authenticates with the attempt token. All requests share
+    the attempt deadline.
   version: 2.0.0
 security:
   - attempt: []

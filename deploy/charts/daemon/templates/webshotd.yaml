@@ -40,7 +40,7 @@ spec:
         - name: admin
           containerPort: 8081
         - name: capture
-          containerPort: 8443
+          containerPort: 8082
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -58,9 +58,6 @@ spec:
         volumeMounts:
         - name: config
           mountPath: /config
-          readOnly: true
-        - name: tls
-          mountPath: /tls
           readOnly: true
         - name: work
           mountPath: /work
@@ -137,10 +134,6 @@ spec:
       - name: config
         configMap:
           name: webshot-config
-      - name: tls
-        secret:
-          secretName: webshotd-tls
-          defaultMode: 288
       - name: work
         emptyDir:
           sizeLimit: 256Mi

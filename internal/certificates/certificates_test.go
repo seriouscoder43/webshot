@@ -29,9 +29,11 @@ func TestProjectedRenewal(t *testing.T) {
 		}
 
 		cert := &x509.Certificate{
-			SerialNumber: big.NewInt(serial),
-			NotBefore:    time.Now().Add(-time.Hour),
-			NotAfter:     expires,
+			SerialNumber:          big.NewInt(serial),
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              expires,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
 		}
 		der, err := x509.CreateCertificate(
 			rand.Reader,
@@ -91,10 +93,9 @@ func TestProjectedRenewal(t *testing.T) {
 	activate("one")
 	load := func() int64 {
 		t.Helper()
-		cert, err := Load(
+		cert, err := LoadCA(
 			filepath.Join(dir, "tls.crt"),
 			filepath.Join(dir, "tls.key"),
-			false,
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -114,10 +115,9 @@ func TestProjectedRenewal(t *testing.T) {
 
 	activate("expired")
 
-	if _, err := Load(
+	if _, err := LoadCA(
 		filepath.Join(dir, "tls.crt"),
 		filepath.Join(dir, "tls.key"),
-		false,
 	); err == nil {
 		t.Fatal("expired replacement used stale material")
 	}
@@ -132,10 +132,9 @@ func TestProjectedRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Load(
+	if _, err := LoadCA(
 		filepath.Join(dir, "tls.crt"),
 		filepath.Join(dir, "tls.key"),
-		false,
 	); err == nil {
 		t.Fatal("invalid replacement used stale material")
 	}

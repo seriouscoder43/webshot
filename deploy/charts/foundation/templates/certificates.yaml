@@ -2,7 +2,7 @@ apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata: {name: selfsigned, namespace: webshot}
 spec: {selfSigned: {}}
-{{- $cas := list "protocol-ca" "egressd-tls" }}
+{{- $cas := list "egressd-tls" }}
 {{- if .Values.dev }}{{ $cas = append $cas "fixture-ca" }}{{- end }}
 {{- range $cas }}
 ---
@@ -19,22 +19,6 @@ spec:
   usages: [cert sign, crl sign, digital signature]
   issuerRef: {name: selfsigned, kind: Issuer}
 {{- end }}
----
-apiVersion: cert-manager.io/v1
-kind: Issuer
-metadata: {name: protocol, namespace: webshot}
-spec: {ca: {secretName: protocol-ca}}
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata: {name: webshotd-tls, namespace: webshot}
-spec:
-  secretName: webshotd-tls
-  dnsNames: [webshotd.webshot.svc]
-  duration: 720h
-  renewBefore: 168h
-  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
-  issuerRef: {name: protocol, kind: Issuer}
 {{- if .Values.dev }}
 ---
 apiVersion: cert-manager.io/v1
