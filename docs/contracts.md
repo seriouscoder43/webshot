@@ -13,9 +13,7 @@ preparing a commit.
 | Shared request and error types | `schema/common/common.yaml` |
 
 Run `go generate ./internal/api` to generate Go types from the public,
-shared and capture protocol schemas. The generator uses oapi-codegen and
-`uuid.UUID`. `webshotd` uses standard JSON v2 and rejects unknown request
-fields.
+shared and capture protocol schemas. 
 
 Update each schema together with the affected handlers and queries. Check
 query parameters and returned columns. Update the tests in the relevant Go

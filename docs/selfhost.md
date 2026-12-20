@@ -4,7 +4,7 @@
 `deploy/values/instance.example.yaml` to `deploy/values/instance.yaml` and fill in
 the Kubernetes context, immutable image digests, archive bucket settings, Secret
 names, public hostname, database and storage endpoints for the isolation
-verifier, and the [telemetry endpoint](observability.md).
+verifier, and the [telemetry endpoint](observability.md#collection-and-export).
 Install Helm and Helmfile. Deploy with `helmfile -e prod sync`. This needs
 no Nix, locally generated certificates or generated `build/prod` directory.
 Use `helmfile -e prod template` to review the manifests first.
@@ -38,7 +38,7 @@ bundles built from the same source revision.
 go run ./cmd/proj publish-images ./images-amd64 ./images-arm64 registry.example/webshot ./images.yaml
 ```
 
-Run this from the repository with the [pinned Go toolchain](go.md), Skopeo
+Run this from the repository with the [pinned Go toolchain](../devenv.nix), Skopeo
 and Crane. Configure registry authentication first. The command validates
 both native image sets, publishes the production images, checks each index
 and replaces the output values after all checks succeed.
@@ -233,7 +233,8 @@ For new jobs, `capture.timeoutSeconds` limits each browser run. The
 [job timeout](architecture.md#limits-and-failures) is the sum of
 `capture.timeoutSeconds` and `capture.overheadSeconds`. Allow for queueing,
 Pod startup and upload when sizing the overhead. Monitor
-`capture_queue_pending` and the [capture traces](tracing.md) for queue delays.
+`capture_queue_pending` and the [`capture.wait` span](observability.md#reading-a-capture-trace)
+for queue delays.
 
 The prefix tree migrations for
 [capture metadata](../sql/schema/capture_meta_db/migrations/V0003__prefix_tree.sql)
@@ -282,5 +283,5 @@ recreate the releases and resources under the current names. Renaming them
 requires a fresh deployment.
 
 Set `route.namespace` to the public Gateway's namespace. See
-[observability](observability.md) for the `component`
+[capture metrics](observability.md#capture-metrics) for the `component`
 field in operation failure logs and metrics.

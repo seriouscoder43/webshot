@@ -4,7 +4,7 @@
 and creates a Kubernetes Pod for each capture attempt. Inside the capture Pod,
 `captured` runs Chromium and sends the collected responses to `webshotd`.
 Chromium reaches websites through `egressd`, which checks destinations and
-limits traffic. `webshotd` builds the WACZ archive and saves the capture.
+limits traffic. `webshotd` builds the archive and saves it.
 
 ## Requests and network access
 
@@ -17,33 +17,28 @@ limits traffic. `webshotd` builds the WACZ archive and saves the capture.
 
 In production the operator's public Gateway terminates TLS, limits incoming
 requests and routes only to the public port on `webshotd`. PostgreSQL and S3
-are external. Replay clients download WACZ files directly from S3.
+are external. Replay clients download archives directly from S3.
 
-Development and production use the same capture isolation. Assume an attacker
-controls the entire `captured` container. Cilium lets capture Pods reach only
+Assume an attacker controls the entire `captured` container. Policy lets capture Pods reach only
 the capture protocol and `egressd`. They have no direct access to PostgreSQL,
 S3, the Kubernetes API, nodes, metadata endpoints, DNS, other Pods or the
-Internet. `webshotd` resolves the two Service names and supplies IP addresses.
+Internet.
 
 The only credential in a capture Pod is a random attempt token. `captured`
-uses it for the capture protocol and for proxy authentication. Both send the
-token over HTTP. The cluster network must protect these connections from
-interception and tampering, including traffic between nodes.
+uses it for the capture protocol and for proxy authentication.
 
 The Pod's immutable Secret contains the token and the public `egress-ca.crt`
 certificate. Chromium trusts this CA for HTTPS inspection. Only `egressd`
-mounts the signing key. It reads the certificate and key from one projected
-Secret revision so renewal cannot mix revisions.
+mounts the signing key.
 
 `egressd` resolves destination names, checks addresses, verifies upstream TLS
-and enforces domain and path rules inside HTTPS requests independently of
-Chromium's events. It rejects unsupported tunnels and protocol upgrades. The
-`egressd-cluster-destinations` Cilium policy also blocks HTTP and HTTPS to
+and enforces domain and path rules inside HTTPS requests.
+The `egressd-cluster-destinations` policy also blocks HTTP and HTTPS to
 nodes and cluster endpoints, including those with public addresses.
 
 ## From capture job to stored capture
 
-1. Submit a job. `POST /v1/capture` returns the latest job for the normalized
+1. Submit a job. `POST /v1/capture` returns the latest job for the
    link if it falls within the per-link rate limit, even if it failed.
    Outside that window, `webshotd` queues a new `pending` job in `crawl_job`
    and records its deadline if there is room.
@@ -66,18 +61,17 @@ nodes and cluster endpoints, including those with public addresses.
 5. Process the attempt result. `webshotd` stores the responses or failure
    in PostgreSQL and revokes the token in one update. For a successful browser
    run, `webshotd` validates the responses, builds the WACZ and computes a
-   content hash. A match on normalized link and content hash reuses an existing
+   content hash. A match on link and content hash reuses an existing
    capture. For new content, `webshotd` uploads `<capture UUID>.wacz` to S3,
    rechecks policy and commits the metadata to PostgreSQL.
 6. Finish the job. Poll `/v1/capture/jobs/{uuid}` with the job UUID.
    A `succeeded` job returns the stored capture UUID in `result.uuid`. Use
-   that UUID for replay. A `failed` job returns an error. Pod cleanup can
+   that UUID for replay. A `webshotdfailed` job returns an error. Pod cleanup can
    continue after either status appears.
 
 PostgreSQL advisory locks let one `webshotd` replica at a time schedule or
-finish an attempt. The browser runs without holding a lock. If the replica
-loses its PostgreSQL session, another replica can resume from the saved
-attempt and use the same S3 key.
+finish an attempt.  If the replica loses its PostgreSQL session, another
+replica can resume from the saved attempt and use the same S3 key.
 
 ## Limits and failures
 
@@ -140,8 +134,7 @@ ptrace, BPF, perf, keyrings, mounts, io_uring and other privileged operations.
 Before starting Chromium, `captured` reads `/proc/net/if_inet6` and waits
 within the startup timeout for tentative Pod addresses to finish initialization.
 This prevents address changes from interrupting resource loads. Kubernetes
-manages cgroups and process termination. Isolation depends on the kernel,
-kubelet, container runtime and network enforcement.
+manages cgroups and process termination.
 
 ## Node verification and deployment
 
@@ -167,7 +160,6 @@ same job keeps its queue position and deadline and receives a fresh attempt.
 Another replica can resume interrupted cleanup. A running job keeps its Pod.
 
 - Designated. The operator labels capture nodes `webshot.io/capture-node=true`.
-  Linux amd64 and arm64 nodes can share a cluster.
 - Prepared. The `webshot-profile` DaemonSet runs `prepare-node` as root
   without a Kubernetes token. It mounts only the Webshot seccomp directory
   from the host and installs the profile atomically under its own digest.

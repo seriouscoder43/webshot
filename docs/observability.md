@@ -1,70 +1,82 @@
 # Observability
 
-Every environment runs an OpenTelemetry Collector DaemonSet in the
-`otel-collector` release and `webshot-observability` namespace. Each node's
-[collector](../deploy/observability/collector-values.yaml.gotmpl) forwards
-logs, metrics and traces to `observability.otlpEndpoint` over OTLP/HTTP.
+Open the Grafana URL from [`proj:devUp`](workflows.md). In Explore, use Tempo
+for traces, Prometheus for metrics and Loki for logs. Development allows
+anonymous Grafana admin access and stores telemetry only for the life of
+the [`lgtm` Pod](../deploy/charts/foundation/templates/dev-lgtm.yaml).
 
-- Traces. `webshotd` sends spans to the collector Service configured in
-  `daemon.tracing.endpoint`. See [tracing](tracing.md).
-- Metrics. The collector scrapes `/service/monitor` on the `admin` port of each
-  `webshotd` Pod on its node. The `webshotd` NetworkPolicy admits traffic on
-  that port only from collector Pods.
-- Logs. The collector tails `/var/log/pods` for the `webshot` and
-  `webshot-capture` namespaces. It parses `webshotd` JSON log lines into
-  records with level, time, message and trace context.
+## Reading a capture trace
 
-The collector attaches the namespace, Pod, Deployment and node to each
-signal. It reads Pod logs as root through read-only hostPath mounts, with
-all Linux capabilities dropped. Its namespace uses the `privileged` Pod
-Security level. If the backend remains unreachable after retries, the collector drops
-telemetry. Captures continue.
+Find a sampled `webshotd` trace using the HTTP log's `trace_id` or the job
+UUID in `webshot.job.id`. The job continues its submission trace after the
+request ends, even if another replica finishes it.
+
+| Span | What it measures |
+| --- | --- |
+| `capture.job` | Job creation through final status, including queue time, browser runs and any S3 upload |
+| `capture.wait` | Job creation until the job enters `running` |
+| `capture.browser` | Reading and validating results, checking Pod status if needed and building the WACZ in `webshotd` |
+
+For Chromium startup and response collection, check capture Pod logs.
+`captured` exports no spans. `webshotd` also traces PostgreSQL connection
+waits and queries, S3 uploads and deletes, purges and cleanup.
+
+Match spans to JSON logs by `trace_id` and `span_id`. HTTP spans use route
+templates. Completion logs include method, route, status and duration.
+HTTP spans record 4xx responses without marking them as server errors.
+Failed spans record status and error type. Spans omit raw errors, request
+bodies, captured URLs, SQL text and arguments, and credentials.
 
 ## Capture metrics
 
-Each `webshotd` replica reads the same counts from PostgreSQL on each scrape.
-Summing these gauges across replicas counts the same work multiple times.
+The collector scrapes each local `webshotd` Pod at `/service/monitor` every
+15 seconds. The [NetworkPolicy](../deploy/charts/foundation/templates/network.yaml)
+restricts the `admin` port to collector Pods.
 
-| Gauge | What it counts |
+**Do not sum gauges across replicas.** Each reads the same PostgreSQL counts.
+
+| Shared gauge | What it counts |
 | --- | --- |
 | `capture_queue_pending` | Pending jobs, including those waiting for a Pod to start |
-| `capture_reservations` | Attempts with `reserved` set, including finished jobs awaiting Pod cleanup |
+| `capture_reservations` | Reserved attempts, including those awaiting Pod cleanup |
 | `capture_termination_unconfirmed` | Reserved attempts for finished jobs without confirmed Pod termination |
 
-Each replica also reports its own counters. `capture_jobs_created_total` counts
-new jobs. `capture_captures_total` counts jobs that the replica finishes after
-they start running, including failures and jobs that reuse a stored capture.
-`capture_duration_ms_sum` adds the time from job start to finish in milliseconds.
-The [job span](tracing.md#reading-a-capture-trace) also includes the queue wait.
+| Counter per replica | What it counts |
+| --- | --- |
+| `capture_jobs_created_total` | New jobs |
+| `capture_captures_total` | Jobs finished after entering `running`, including failures and reused captures |
+| `capture_duration_ms_sum` | Total milliseconds from start to finish, excluding queue time |
+| `errors_total` | Operation failures by `component` and `op` |
 
-The `result` label on the completion and duration counters corresponds to
-`status` in the API and `webshot.job.outcome` in traces. For `errors_total`,
-`component` and `op` correspond to `component` and `operation` in logs.
-`component="crawler", op="run"` covers the whole job processing step. Check
-the error details for database and S3 failures as well as browser errors.
+The `result` label on completion and duration counters matches API `status`
+and trace attribute `webshot.job.outcome`. For `errors_total`, match `component` and
+`op` to `component` and `operation` in logs. `component="crawler", op="run"`
+includes database, S3 and browser failures.
 
-## Development
+## Collection and export
 
-The dev environment also runs `grafana/otel-lgtm` (Grafana with Prometheus,
-Loki and Tempo) as the `lgtm` Deployment in `webshot-observability`, and points
-the collector at it. Its data uses an `emptyDir` and disappears with the Pod.
-`proj:devUp` prints the local Grafana URL. Grafana allows anonymous admin
-access. Explore lists Tempo for traces, Prometheus for metrics such as
-`capture_captures_total`, and Loki for logs.
+The [OpenTelemetry Collector](../deploy/observability/collector-values.yaml.gotmpl)
+runs on each node as the `otel-collector` DaemonSet. It tags signals with
+namespace, Pod, Deployment and node.
+It reads `webshot` and `webshot-capture` logs from read-only `/var/log/pods`
+mounts as root with all capabilities dropped. Its `webshot-observability`
+namespace uses `privileged` Pod Security.
 
-The [`lgtm` Deployment](../deploy/charts/foundation/templates/dev-lgtm.yaml)
-sets `GOMEMLIMIT` so Grafana and Tempo collect garbage before they crowd out
-the Pod's file cache. The collector, `lgtm` and capture Pods share the
-[development VM's resources](../deploy/cluster/vm.json).
+| OTLP/HTTP setting | URL |
+| --- | --- |
+| [`daemon.tracing.endpoint`](../deploy/values/common.yaml) | Full collector URL for `webshotd` protobuf spans, including `/v1/traces`. HTTPS uses the OS trust store. |
+| [`observability.otlpEndpoint`](../deploy/values/instance.example.yaml) | Backend base URL. The collector appends `/v1/traces`, `/v1/metrics` and `/v1/logs`. |
 
-## Production
+Production deploys only the collector. Deployment fails if the backend URL
+in `deploy/values/instance.yaml` is empty or a placeholder. Both URLs require
+HTTP or HTTPS without credentials, queries or fragments. Neither setting
+supports authentication headers.
 
-Production deploys only the collector. Set `observability.otlpEndpoint` in
-`deploy/values/instance.yaml` to the OTLP/HTTP base URL of your telemetry
-backend. See the [instance example](../deploy/values/instance.example.yaml).
+`daemon.tracing.sample_ratio` controls new root traces. `webshotd` honors incoming
+W3C sampling decisions (`traceparent`, `tracestate`). It propagates no baggage
+and sends no client trace headers to captured sites. Setting
+`daemon.tracing.enabled` to `false` suppresses all spans but keeps trace IDs in logs.
 
-The collector appends `/v1/traces`, `/v1/metrics` and `/v1/logs`. The endpoint is
-required. Deployment fails while it is empty or a placeholder. Credentials in the
-URL are rejected, and authentication headers are not currently exposed.
-The [production values](../deploy/values/prod.yaml) set
-`daemon.tracing.sample_ratio` for new root traces.
+The [exporter](../internal/telemetry/tracing.go) logs failures, drops new
+spans when its queue fills and has five seconds to flush on shutdown.
+The collector drops telemetry after exhausting retries. Captures continue.
