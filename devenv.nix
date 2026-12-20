@@ -461,13 +461,13 @@ in {
       "proj:devRegistryDelete" =
         (task "${proj} vm exec systemctl stop docker-registry.service && ${proj} vm exec find /var/lib/docker-registry -mindepth 1 -delete")
         // {wantedBy = [];};
-      "proj:devClean" =
+      "proj:devCleanPreview" =
         (cleanTask false)
         // {
           wantedBy = [];
           showOutput = true;
         };
-      "proj:devCleanApply" =
+      "proj:devClean" =
         (cleanTask true)
         // {
           wantedBy = [];

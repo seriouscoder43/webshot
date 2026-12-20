@@ -96,7 +96,7 @@ Dev and CI [push with Skopeo](../cmd/proj/images.go) when an image or its
 digest record is missing. A digest mismatch or failed push stops the task.
 Once all images match, the task atomically replaces `build/dev/images.yaml`.
 
-Preview obsolete Webshot images with `proj:devClean`. Run `proj:devCleanApply`
+Preview obsolete Webshot images with `proj:devCleanPreview`. Run `proj:devClean`
 to remove unused node images and registry manifests. [Cleanup](../cmd/proj/clean.go)
 protects Helm, Pod and runtime references and the current build, including
 partial pushes. It stops the registry for garbage collection and restarts it.

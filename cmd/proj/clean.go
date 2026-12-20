@@ -266,7 +266,7 @@ func cleanImages(ctx context.Context, root, policy string, apply bool) error {
 	}
 	fmt.Print(nodeText.String())
 	if !apply {
-		fmt.Println("Preview only. Run proj:devCleanApply to remove the listed images.")
+		fmt.Println("Preview only. Run proj:devClean to remove the listed images.")
 		return nil
 	}
 	for _, image := range obsolete {
