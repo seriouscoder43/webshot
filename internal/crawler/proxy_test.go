@@ -54,6 +54,9 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 		raw, code string
 	}{
 		{"https://example.com/path", "denylist"},
+		{"ws://example.com/path", "denylist"},
+		{"wss://127.0.0.1/path", "invalid_url"},
+		{"https://example.com/%zz", "invalid_url"},
 		{"file:///etc/passwd", "invalid_url"},
 		{"http://127.0.0.1/", "invalid_url"},
 		{"https://[::1]/", "invalid_url"},
@@ -66,20 +69,32 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 	}
 
 	p.config.HTTPSOnly = true
-	p.policy = policyFunc(
-		func(
-			context.Context,
-			string,
-			bool,
-		) (string, error) {
-			return "", nil
-		},
-	)
+	p.policy = policyFunc(func(_ context.Context, prefix string, _ bool) (string, error) {
+		if prefix != "com.example/path" {
+			t.Errorf("policy prefix = %q", prefix)
+		}
 
-	err := p.allowed(t.Context(), "http://example.com")
-	code, message := capture.PublicFailure(err)
-	if err == nil || code != "https_required" || message != "non-HTTPS fetch blocked" {
-		t.Fatalf("HTTPS-only policy reason: %q, %v", message, err)
+		return "", nil
+	})
+
+	for _, raw := range []string{
+		"http://example.com/path?next=https://example.com",
+		"ws://example.com/path",
+	} {
+		err := p.allowed(t.Context(), raw)
+		code, message := capture.PublicFailure(err)
+		if code != "https_required" || message != "non-HTTPS fetch blocked" {
+			t.Fatalf("HTTPS-only policy for %s: %q, %v", raw, message, err)
+		}
+	}
+
+	for _, raw := range []string{
+		"https://example.com/path",
+		"wss://Example.com:8443/x/../path/?q=1",
+	} {
+		if err := p.allowed(t.Context(), raw); err != nil {
+			t.Errorf("HTTPS-only policy for %s: %v", raw, err)
+		}
 	}
 
 	for _, tc := range []struct {

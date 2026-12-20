@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 )
@@ -28,7 +27,7 @@ func TestGatesAreIsolated(t *testing.T) {
 				)
 				defer upstream.Close()
 
-				gate, err := NewGate(t.Context(), strings.TrimPrefix(upstream.URL, "http://"))
+				gate, err := NewGate(t.Context(), upstream.Listener.Addr().String())
 				if err != nil {
 					t.Fatal(err)
 				}

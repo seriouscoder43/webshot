@@ -2,7 +2,7 @@ package crawler
 
 import (
 	"context"
-	"strings"
+	"net/url"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
@@ -21,21 +21,26 @@ type proxy struct {
 // allowed checks browser requests early so denied subresources can be recorded.
 // egressd checks policy independently before forwarding each request.
 func (p *proxy) allowed(ctx context.Context, raw string) error {
-	normalized := raw
-
-	if suffix, ok := strings.CutPrefix(raw, "ws://"); ok {
-		normalized = "http://" + suffix
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return &capture.Failure{Code: "invalid_url", Cause: link.ErrInvalid}
 	}
 
-	if suffix, ok := strings.CutPrefix(raw, "wss://"); ok {
-		normalized = "https://" + suffix
+	// Check WebSocket handshakes against the corresponding HTTP policy.
+	switch u.Scheme {
+	case "ws":
+		u.Scheme = "http"
+		raw = u.String()
+	case "wss":
+		u.Scheme = "https"
+		raw = u.String()
 	}
 
-	if p.config.HTTPSOnly && !strings.HasPrefix(normalized, "https://") {
+	if p.config.HTTPSOnly && u.Scheme != "https" {
 		return &capture.Failure{Code: "https_required"}
 	}
 
-	l, err := link.Parse(normalized)
+	l, err := link.Parse(raw)
 	if err != nil {
 		return &capture.Failure{Code: "invalid_url", Cause: err}
 	}

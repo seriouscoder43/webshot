@@ -129,7 +129,7 @@ func newFixtureWithStore(
 			return archive.Result{
 				WACZ:      []byte("archive"),
 				Hash:      sum[:],
-				ReplayURL: "https://" + l.Key,
+				ReplayURL: l.URL(true),
 			}, nil
 		}
 	}
@@ -908,7 +908,7 @@ func TestPaginationRoundTrip(t *testing.T) {
 				uuid.New(),
 				l,
 				make([]byte, 32),
-				"https://"+l.Key,
+				l.URL(true),
 				f.svc.Config.AllowlistOnly,
 			); e != nil {
 				t.Fatal(e)

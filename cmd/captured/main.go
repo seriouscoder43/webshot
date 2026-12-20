@@ -138,7 +138,8 @@ func run() error {
 		return nil
 	}
 
-	if !strings.HasPrefix(*server, "https://") {
+	endpoint, err := url.Parse(*server)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" {
 		return fmt.Errorf("HTTPS protocol endpoint required")
 	}
 
@@ -153,11 +154,6 @@ func run() error {
 	}
 
 	defer h.CloseIdleConnections()
-
-	endpoint, err := url.Parse(*server)
-	if err != nil {
-		return err
-	}
 
 	if net.ParseIP(*serverIP) == nil {
 		return fmt.Errorf("webshotd Service IP required")

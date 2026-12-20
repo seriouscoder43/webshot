@@ -144,26 +144,43 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 	return nil
 }
 
-func (g *Gateway) policy(ctx context.Context, raw string) error {
-	if g.Config.HTTPSOnly && !strings.HasPrefix(raw, "https://") {
-		return errors.New("HTTPS required")
+// destination uses the same canonical URL for policy and transport.
+func (g *Gateway) destination(ctx context.Context, u *url.URL) (*url.URL, error) {
+	raw := u.String()
+	if len(raw) > g.Config.URLBytesMax {
+		return nil, errors.New("unsupported proxy request")
 	}
 
-	l, err := link.Parse(raw)
+	canonical, err := whatwg.Parse(raw)
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	if g.Config.HTTPSOnly && canonical.Scheme() != "https" {
+		return nil, errors.New("HTTPS required")
+	}
+
+	href := canonical.Href(false)
+	normalized, err := url.Parse(href)
+	if err != nil {
+		return nil, err
+	}
+
+	l, err := link.Parse(href)
+	if err != nil {
+		return nil, err
 	}
 
 	reason, err := g.DB.Policy(ctx, l.Prefix(), g.Config.AllowlistOnly)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if reason != "" {
-		return errors.New(reason)
+		return nil, errors.New(reason)
 	}
 
-	return nil
+	return normalized, nil
 }
 
 func (g *Gateway) dial(
@@ -342,23 +359,12 @@ func (g *Gateway) forward(
 		return nil, err
 	}
 
-	if r.Method == "CONNECT" || r.Header.Get("Upgrade") != "" || r.URL.User != nil || len(r.URL.String()) > g.Config.URLBytesMax {
+	if r.Method == "CONNECT" || r.Header.Get("Upgrade") != "" || r.URL.User != nil {
 		return nil, errors.New("unsupported proxy request")
 	}
 
-	// Use the canonical URL as the input to both policy and transport so
-	// they agree on the destination.
-	canonical, err := whatwg.Parse(r.URL.String())
+	normalized, err := g.destination(ctx, r.URL)
 	if err != nil {
-		return nil, err
-	}
-
-	normalized, err := url.Parse(canonical.Href(false))
-	if err != nil {
-		return nil, err
-	}
-
-	if err := g.policy(ctx, normalized.String()); err != nil {
 		return nil, err
 	}
 
