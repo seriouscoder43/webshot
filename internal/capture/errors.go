@@ -110,7 +110,7 @@ func SafeFailureMessage(message string) bool {
 	return false
 }
 
-func PolicyFailure(reason string) error {
+func PolicyFailure(reason string) *Failure {
 	code := "crawler_failed"
 	switch reason {
 	case "link matches a denylist rule":

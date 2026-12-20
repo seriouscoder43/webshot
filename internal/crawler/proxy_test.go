@@ -61,10 +61,9 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 		{"http://127.0.0.1/", "invalid_url"},
 		{"https://[::1]/", "invalid_url"},
 	} {
-		err := p.allowed(t.Context(), tc.raw)
-		code, _ := capture.PublicFailure(err)
-		if err == nil || code != tc.code {
-			t.Errorf("policy for %s: %q, %v", tc.raw, code, err)
+		rejection, err := p.check(t.Context(), tc.raw)
+		if err != nil || rejection == nil || rejection.Code != tc.code {
+			t.Errorf("policy for %s: rejection %v, error %v", tc.raw, rejection, err)
 		}
 	}
 
@@ -81,10 +80,12 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 		"http://example.com/path?next=https://example.com",
 		"ws://example.com/path",
 	} {
-		err := p.allowed(t.Context(), raw)
-		code, message := capture.PublicFailure(err)
-		if code != "https_required" || message != "non-HTTPS fetch blocked" {
-			t.Fatalf("HTTPS-only policy for %s: %q, %v", raw, message, err)
+		rejection, err := p.check(t.Context(), raw)
+		if err != nil || rejection == nil || rejection.Code != "https_required" {
+			t.Fatalf("HTTPS-only policy for %s: rejection %v, error %v", raw, rejection, err)
+		}
+		if _, message := capture.PublicFailure(rejection); message != "non-HTTPS fetch blocked" {
+			t.Fatalf("HTTPS-only rejection message: %q", message)
 		}
 	}
 
@@ -92,8 +93,8 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 		"https://example.com/path",
 		"wss://Example.com:8443/x/../path/?q=1",
 	} {
-		if err := p.allowed(t.Context(), raw); err != nil {
-			t.Errorf("HTTPS-only policy for %s: %v", raw, err)
+		if rejection, err := p.check(t.Context(), raw); err != nil || rejection != nil {
+			t.Errorf("HTTPS-only policy for %s: rejection %v, error %v", raw, rejection, err)
 		}
 	}
 

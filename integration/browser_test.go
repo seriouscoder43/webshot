@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"flag"
 	"io"
+	"io/fs"
 	"net/http"
 	"strings"
 	"testing"
@@ -226,10 +227,15 @@ func TestBrowserCaptures(t *testing.T) {
 			"test-target/with-subresource-denylist",
 			false,
 			[]string{
-				"WARC-Target-URI: https://test-target/denylist/style.css",
+				"WARC-Target-URI: https://test-target/denylist/script.js",
+				"WARC-Target-URI: https://test-target/origin-forbidden",
 				"HTTP/1.1 403 Forbidden",
+				"Denied by test-target",
 			},
-			nil,
+			[]string{
+				"WARC-Target-URI: https://test-target/denylist/style.css",
+				"link matches a denylist rule",
+			},
 		},
 	} {
 		t.Run(
@@ -273,22 +279,34 @@ func TestBrowserCaptures(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				var warc []byte
+				pages, err := fs.ReadFile(z, "pages/pages.jsonl")
+				if err != nil {
+					t.Fatal(err)
+				}
 
-				for _, f := range z.File {
-					if f.Name == "pages/pages.jsonl" && tc.name == "state-isolation" {
-						rc, err := f.Open()
-						if err != nil {
-							t.Fatal(err)
-						}
-
-						b, err := io.ReadAll(rc)
-						rc.Close()
-						if err != nil || !bytes.Contains(b, []byte(`"title":"clean state"`)) {
-							t.Fatalf("state leaked: %s, %v", b, err)
-						}
+				switch tc.name {
+				case "state-isolation":
+					if !bytes.Contains(pages, []byte(`"title":"clean state"`)) {
+						t.Fatalf("state leaked: %s", pages)
+					}
+				case "denylist-assets":
+					if !bytes.Contains(pages, []byte(`"title":"403 with 0 bytes"`)) {
+						t.Fatalf("unexpected policy response in Chromium: %s", pages)
 					}
 
+					index, err := fs.ReadFile(z, "indexes/index.cdx")
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					if bytes.Contains(index, []byte("https://test-target/denylist/style.css")) ||
+						!bytes.Contains(index, []byte("https://test-target/origin-forbidden")) {
+						t.Fatalf("unexpected indexed responses: %s", index)
+					}
+				}
+
+				var warc []byte
+				for _, f := range z.File {
 					if strings.HasSuffix(f.Name, ".warc.gz") {
 						rc, err := f.Open()
 						if err != nil {

@@ -2,7 +2,6 @@ package crawler
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -382,6 +381,10 @@ func (r *Runner) collect(
 					if len(e.Request.URL) > r.Config.URLBytesMax {
 						return &capture.Failure{Code: "url_limit"}
 					}
+					if e.ResponseErrorReason != "" {
+						// This is a response-stage pause. Preserve the network error.
+						return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
+					}
 					if e.ResponseStatusCode != 0 {
 						q := requests[m.Session+":"+string(e.NetworkID)]
 						if q != nil && (e.ResponseStatusCode < 300 || e.ResponseStatusCode >= 400) {
@@ -416,54 +419,53 @@ func (r *Runner) collect(
 
 						return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
 					}
-					if err := p.allowed(eventCtx, e.Request.URL); err != nil {
-						if e.FrameID == frame && e.ResourceType == network.ResourceTypeDocument {
-							return fmt.Errorf("main document policy: %w", err)
-						}
 
-						// Preserve a denied subresource as a synthetic 403 for replay.
-						body := []byte(err.Error() + "\n")
+					rejection, lookupErr := p.check(eventCtx, e.Request.URL)
+
+					// Even a timed-out lookup needs a reply to resume Chromium.
+					replyCtx, cancelReply := command(m.Session)
+					defer cancelReply()
+
+					if lookupErr == nil && rejection == nil {
+						return fetch.ContinueRequest(e.RequestID).
+							WithInterceptResponse(true).
+							Do(replyCtx)
+					}
+
+					// Ignore Network events for requests that never reached the site.
+					if e.NetworkID != "" {
 						key := m.Session + ":" + string(e.NetworkID)
-						if !blocked[key] {
-							out.Resources = append(
-								out.Resources,
-								archive.Response{
-									URL:        e.Request.URL,
-									Method:     e.Request.Method,
-									Status:     403,
-									StatusText: "Forbidden",
-									Headers: map[string]string{
-										"content-type": "text/plain; charset=utf-8",
-									},
-									Body:         body,
-									Time:         time.Now().UTC(),
-									ResourceType: string(e.ResourceType),
-								},
-							)
-						}
-
 						blocked[key] = true
 						delete(requests, key)
-
-						return fetch.FulfillRequest(e.RequestID, 403).WithResponsePhrase("Forbidden").
-							WithResponseHeaders(
-								[]*fetch.HeaderEntry{
-									{
-										Name:  "Content-Type",
-										Value: "text/plain; charset=utf-8",
-									},
-								},
-							).
-							WithBody(
-								base64.StdEncoding.EncodeToString(body),
-							).
-							Do(
-								eventCtx,
-							)
 					}
-					return fetch.ContinueRequest(e.RequestID).WithInterceptResponse(true).Do(
-						eventCtx,
-					)
+
+					main := e.FrameID == frame && e.ResourceType == network.ResourceTypeDocument
+					if lookupErr != nil {
+						if err := fetch.FailRequest(
+							e.RequestID,
+							network.ErrorReasonFailed,
+						).Do(replyCtx); err != nil {
+							return err
+						}
+
+						if main {
+							return fmt.Errorf("main document policy: %w", lookupErr)
+						}
+
+						slog.WarnContext(ctx, "subresource policy lookup failed", "error", lookupErr)
+						return nil
+					}
+
+					// At request stage an omitted body gives Chromium an empty 403.
+					if err := fetch.FulfillRequest(e.RequestID, 403).Do(replyCtx); err != nil {
+						return err
+					}
+
+					if main {
+						return fmt.Errorf("main document policy: %w", rejection)
+					}
+
+					return nil
 				case "Page.loadEventFired":
 					if m.Session == mainSession {
 						// Scrolling can trigger lazy resources during the settle window.

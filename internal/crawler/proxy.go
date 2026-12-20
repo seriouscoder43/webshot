@@ -18,12 +18,15 @@ type proxy struct {
 	policy Policy
 }
 
-// allowed checks browser requests early so denied subresources can be recorded.
-// egressd checks policy independently before forwarding each request.
-func (p *proxy) allowed(ctx context.Context, raw string) error {
+// check returns a rejection with the reason to report for a blocked main
+// document. An error means the policy lookup itself failed.
+func (p *proxy) check(
+	ctx context.Context,
+	raw string,
+) (rejection *capture.Failure, err error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
-		return &capture.Failure{Code: "invalid_url", Cause: link.ErrInvalid}
+		return &capture.Failure{Code: "invalid_url", Cause: link.ErrInvalid}, nil
 	}
 
 	// Check WebSocket handshakes against the corresponding HTTP policy.
@@ -37,12 +40,12 @@ func (p *proxy) allowed(ctx context.Context, raw string) error {
 	}
 
 	if p.config.HTTPSOnly && u.Scheme != "https" {
-		return &capture.Failure{Code: "https_required"}
+		return &capture.Failure{Code: "https_required"}, nil
 	}
 
 	l, err := link.Parse(raw)
 	if err != nil {
-		return &capture.Failure{Code: "invalid_url", Cause: err}
+		return &capture.Failure{Code: "invalid_url", Cause: err}, nil
 	}
 
 	reason, err := p.policy.Policy(
@@ -51,12 +54,12 @@ func (p *proxy) allowed(ctx context.Context, raw string) error {
 		p.config.AllowlistOnly,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if reason != "" {
-		return capture.PolicyFailure(reason)
+		return capture.PolicyFailure(reason), nil
 	}
 
-	return nil
+	return nil, nil
 }
