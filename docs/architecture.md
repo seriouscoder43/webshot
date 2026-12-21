@@ -1,14 +1,14 @@
-# How Webshot captures a page
+# How a page is captured
 
-`webshotd` serves the public and admin APIs. It queues capture jobs in PostgreSQL
-and creates a Kubernetes Pod for each capture attempt. Inside the capture Pod,
-`captured` runs Chromium and sends the collected responses to `webshotd`.
-Chromium reaches websites through `egressd`, which checks destinations and
-limits traffic. `webshotd` builds the archive and saves it.
+The public and admin APIs are served by `webshotd`. Capture jobs are queued
+in PostgreSQL, and a Kubernetes Pod is created for each attempt. Inside the
+Pod, Chromium is launched by `captured`. Browser requests are routed through
+`egressd` for destination checks and traffic limits. The collected responses
+are sent to `webshotd`, where the archive is built and saved.
 
 ## Requests and network access
 
-| Kubernetes Service | [Port name](../deploy/charts/foundation/templates/services.yaml) | Purpose |
+| Kubernetes Service | Port name | Purpose |
 | --- | --- | --- |
 | `webshotd` | `public` | Public API, search and replay |
 | `webshotd` | `admin` | Admin API, metrics and readiness |
@@ -24,59 +24,58 @@ the capture protocol and `egressd`. They have no direct access to PostgreSQL,
 S3, the Kubernetes API, nodes, metadata endpoints, DNS, other Pods or the
 Internet.
 
-The only credential in a capture Pod is a random attempt token. `captured`
-uses it for the capture protocol and for proxy authentication.
+The only credential in a capture Pod is a random attempt token. It is
+used for both the capture protocol and proxy authentication.
 
 The Pod's immutable Secret contains the token and the public `egress-ca.crt`
-certificate. Chromium trusts this CA for HTTPS inspection. Only `egressd`
-mounts the signing key.
+certificate. Chromium trusts this CA for HTTPS inspection. The signing key
+is mounted only in `egressd`.
 
-`egressd` resolves destination names, checks addresses, verifies upstream TLS
-and enforces domain and path rules inside HTTPS requests.
-The `egressd-cluster-destinations` policy also blocks HTTP and HTTPS to
-nodes and cluster endpoints, including those with public addresses.
+In `egressd`, destination names are resolved, addresses are checked and
+upstream TLS is verified. Domain and path rules are enforced even inside
+HTTPS requests. HTTP and HTTPS traffic to nodes and cluster endpoints,
+including those with public addresses, is also blocked by the
+`egressd-cluster-destinations` policy.
 
 ## From capture job to stored capture
 
-1. Submit a job. `POST /v1/capture` returns the latest job for the
-   link if it falls within the per-link rate limit, even if it failed.
-   Outside that window, `webshotd` queues a new `pending` job in `crawl_job`
-   and records its deadline if there is room.
-   [`CreateJob`](../internal/store/store.go) counts jobs with unscheduled Pods
-   toward the queue limit.
-2. Schedule attempts. Each dispatch pass reserves a
-   [batch of pending jobs](../sql/query/select_pending_capture_job.sql)
-   without attempts, oldest first. Each `capture_attempt` has a fresh UUID
-   and token. The Pod and Secret use the name `capture-<attempt UUID>`.
-   `webshotd` records the Pod request and saves the UID Kubernetes returns.
+1. Submit a job. For `POST /v1/capture`, the latest job for the link is
+   returned within the per-link rate limit window, even if it failed.
+   Outside that window, a new `pending` job and its deadline are recorded
+   in `crawl_job` if there is room. Jobs with unscheduled Pods count toward
+   the queue limit.
+2. Schedule attempts. On each dispatch pass, a batch of pending jobs without
+   attempts is reserved, oldest first. Each `capture_attempt` is assigned a
+   fresh UUID and token. The Pod and Secret are named `capture-<attempt UUID>`.
+   The Pod request and the UID returned by Kubernetes are saved by `webshotd`.
    The job stays `pending` while Kubernetes waits for resources on an eligible node.
 3. Start the attempt. Once Kubernetes reports the node and Pod start time,
-   `webshotd` records the attempt deadline and marks the job `running` in one
-   transaction. It then creates the Secret that the container needs to start.
+   the attempt deadline is recorded and the job is marked `running` in one
+   transaction. The Secret needed to start the container is then created.
    The Pod can still be `Pending` when the job becomes `running`.
-4. Collect responses. `captured` requests an assignment from `webshotd` and
-   starts Chromium with the HTTPS URL. If navigation fails without a usable
-   response and policy allows HTTP, it can start a second browser run over
-   HTTP. Both runs and result submission share the attempt deadline.
-5. Process the attempt result. `webshotd` stores the responses or failure
-   in PostgreSQL and revokes the token in one update. For a successful browser
-   run, `webshotd` validates the responses, builds the WACZ and computes a
-   content hash. A match on link and content hash reuses an existing
-   capture. For new content, `webshotd` uploads `<capture UUID>.wacz` to S3,
-   rechecks policy and commits the metadata to PostgreSQL.
+4. Collect responses. An assignment is requested from `webshotd`. In the
+   capture Pod, Chromium is started with the HTTPS URL. If navigation
+   fails without a usable response and policy allows HTTP, a second browser
+   run can be started over HTTP. Both runs and result submission share the
+   attempt deadline.
+5. Process the attempt result. The result is stored in PostgreSQL and
+   the token is revoked in one update. After a successful
+   run, the responses are validated, the WACZ is built and a content hash
+   is computed in `webshotd`. An existing capture is reused if both the link
+   and hash match. For new content, `<capture UUID>.wacz` is uploaded to S3
+   and policy is rechecked before the metadata is committed to PostgreSQL.
 6. Finish the job. Poll `/v1/capture/jobs/{uuid}` with the job UUID.
-   A `succeeded` job returns the stored capture UUID in `result.uuid`. Use
-   that UUID for replay. A `webshotdfailed` job returns an error. Pod cleanup can
-   continue after either status appears.
+   For a `succeeded` job, the stored capture UUID is returned in `result.uuid`.
+   Use that UUID for replay. For a `failed` job, an error is returned.
+   Pod cleanup can continue after either status appears.
 
-PostgreSQL advisory locks let one `webshotd` replica at a time schedule or
-finish an attempt.  If the replica loses its PostgreSQL session, another
-replica can resume from the saved attempt and use the same S3 key.
+With PostgreSQL advisory locks, an attempt can be scheduled or finished
+by only one `webshotd` replica at a time. If the PostgreSQL session is lost,
+the saved attempt can be resumed on another replica with the same S3 key.
 
 ## Limits and failures
 
-The [shared Helm values](../deploy/values/common.yaml) and
-[production overrides](../deploy/values/prod.yaml) set the capture limits.
+The shared Helm values and production overrides set the capture limits.
 `capture.timeoutSeconds` limits each browser run. At submission PostgreSQL
 adds `capture.timeoutSeconds` and `capture.overheadSeconds` to the job creation
 time. The queue, Pod startup, browser runs, result submission, WACZ creation,
@@ -93,31 +92,32 @@ after the deadline.
 The capture size limit applies to each encoded response, all decoded bodies
 together, decoded bodies plus headers during validation, and the final WACZ.
 The traffic limit counts request bodies, plain HTTP response bodies and TLS
-writes including framing. On first use, the proxy binds the attempt token to
-the current `egressd` instance ID. A restarted `egressd` has a new ID and
-rejects tokens bound to its predecessor. It records traffic in PostgreSQL
-before forwarding bytes so reconnecting cannot reset the counter.
+writes including framing. On first use, the attempt token is bound to the
+current `egressd` instance ID. After a restart, a new ID is assigned and
+tokens bound to the previous instance are rejected. Traffic is recorded in
+PostgreSQL before bytes are forwarded so reconnecting cannot reset the counter.
 
-During collection, `egressd` calculates the traffic limit from `capture.sizeMiB`
-and `capture.networkRatio`. It blocks traffic that would exceed that limit.
-`webshotd` checks the ratio against the actual WACZ size after compression.
+During collection, the traffic limit is calculated in `egressd` from
+`capture.sizeMiB` and `capture.networkRatio`. Traffic above that limit is
+blocked. After compression, the ratio is checked against the actual WACZ
+size in `webshotd`.
 Kubernetes reports memory exhaustion as `OOMKilled`. Public errors use
 predefined messages, HTTP status codes or known Chromium network errors.
 Raw diagnostics can contain URLs, paths or page content and stay in logs.
 
 ## Pod termination and cleanup
 
-Expiry, cancellation or a submitted result ends access. `webshotd` asks
-Kubernetes to stop the Pod. A job failure, a health check or a missing Pod
-alone cannot prove that the processes stopped.
+On expiry, cancellation or result submission, access is revoked and a Pod
+termination request is sent to Kubernetes. A job failure, a health check or
+a missing Pod alone cannot prove that the processes stopped.
 
-A Pod finalizer preserves termination evidence. `webshotd` checks the terminal
-Pod phase, container IDs and finish times. A synthetic unknown container
-status cannot confirm termination. If the attempt was revoked before it
+A Pod finalizer preserves termination evidence. The terminal Pod phase,
+container IDs and finish times are checked by `webshotd`. A synthetic unknown
+container status cannot confirm termination. If the attempt was revoked before it
 received an attempt deadline, the container could never have received its Secret.
-`webshotd` records confirmation before removing the finalizer. It deletes
-the Secret and releases the reservation by clearing `reserved` and discarding
-the saved attempt result.
+Confirmation is recorded before the finalizer is removed. The Secret is
+then deleted and the reservation is released by clearing `reserved` and
+discarding the saved attempt result.
 
 An uncertain Pod creation or a missing Pod on an unreachable node can leave
 an attempt reserved. Confirm termination or fence the node before manually
@@ -131,33 +131,33 @@ privilege escalation disabled, a read-only root, limited scratch memory and
 a mandatory seccomp profile. The profile blocks creating or joining namespaces,
 ptrace, BPF, perf, keyrings, mounts, io_uring and other privileged operations.
 `clone3` returns ENOSYS so ordinary process creation uses filtered `clone`.
-Before starting Chromium, `captured` reads `/proc/net/if_inet6` and waits
-within the startup timeout for tentative Pod addresses to finish initialization.
+Before Chromium is started, `/proc/net/if_inet6` is checked in `captured`.
+Tentative Pod addresses must finish initialization within the startup timeout.
 This prevents address changes from interrupting resource loads. Kubernetes
 manages cgroups and process termination.
 
 ## Node verification and deployment
 
 Helmfile orders the `foundation`, `initialization` and `daemon` releases.
-Helm renders YAML configuration from shared values. `webshotd` and `egressd`
-read the mounted files and check their [database schema versions](contracts.md)
-before serving requests. The [migration Job](../deploy/charts/initialization/templates/migrate.yaml)
-sets its deadline with `activeDeadlineSeconds`.
+Helm renders YAML configuration from shared values. In `webshotd` and
+`egressd`, the mounted files are read and [database schema versions](contracts.md)
+are checked before requests are served. The migration Job sets its deadline with
+`activeDeadlineSeconds`.
 
-The [verification generation](../deploy/charts/foundation/templates/_generation.tpl)
-hashes the `captured`, `prepare-node` and `verify-isolation` images, capture
-CPU, memory and scratch limits, verification settings and the seccomp,
-network, RBAC and quota files. Tracing and storage settings leave the
-generation unchanged. Before migration and rollout, `foundation`
+The verification generation hashes the `captured`, `prepare-node` and
+`verify-isolation` images, capture CPU, memory and scratch limits,
+verification settings and the seccomp, network, RBAC and quota files.
+Tracing and storage settings leave the generation unchanged.
+Before migration and rollout, `foundation`
 installs the Pod admission rule that requires the current generation in each
 capture Pod's node selector. The scheduler can then place a capture Pod only
 on a node with the matching label.
 
 If a pending job's Pod has an obsolete generation or runtime limit,
-`webshotd` checks its UID, records replacement intent and revokes the token
-under the job lock. Once cleanup succeeds, it removes that attempt. The
-same job keeps its queue position and deadline and receives a fresh attempt.
-Another replica can resume interrupted cleanup. A running job keeps its Pod.
+its UID is checked, replacement intent is recorded and the token is revoked
+under the job lock. After cleanup, the attempt is replaced without changing
+the job's queue position or deadline. Interrupted cleanup can be resumed
+by another replica. A running job keeps its Pod.
 
 - Designated. The operator labels capture nodes `webshot.io/capture-node=true`.
 - Prepared. The `webshot-profile` DaemonSet runs `prepare-node` as root
@@ -166,13 +166,12 @@ Another replica can resume interrupted cleanup. A running job keeps its Pod.
 - Verified. The `isolation-verifier` Deployment runs `verify-isolation`
   in controller mode with the `isolation-verifier` ServiceAccount. It checks
   each node with credential-free `captured --probe` Pods. A probe waits for
-  resources on its target node and counts against the
-  [probe quota](../deploy/charts/foundation/templates/quota.yaml) until
+  resources on its target node and counts against the probe quota until
   the verifier confirms termination and removes the finalizer.
 - Eligible. The verifier labels nodes `webshot.io/capture-isolation=<generation>`
   after all designated nodes pass on startup. It checks new nodes individually
   and removes eligibility on reboot, readiness loss, profile installation
-  failure or expiry of the [verification period](../internal/isolation/controller.go).
+  failure or expiry of the verification period.
 
 The `webshot-verify-<generation>-<revision>` Job runs `verify-isolation` in
 wait mode with the read-only `verification-gate` ServiceAccount. Deployment

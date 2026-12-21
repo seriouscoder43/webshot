@@ -26,7 +26,6 @@ import (
 	"time"
 	"uuid"
 
-	whatwg "github.com/nlnwa/whatwg-url/url"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
@@ -151,27 +150,22 @@ func (g *Gateway) destination(ctx context.Context, u *url.URL) (*url.URL, error)
 		return nil, errors.New("unsupported proxy request")
 	}
 
-	canonical, err := whatwg.Parse(raw)
+	canonical, err := link.ParseRequest(raw)
 	if err != nil {
 		return nil, err
 	}
 
-	if g.Config.HTTPSOnly && canonical.Scheme() != "https" {
+	if g.Config.HTTPSOnly && canonical.Scheme != "https" {
 		return nil, errors.New("HTTPS required")
 	}
 
-	href := canonical.Href(false)
+	href := canonical.Href()
 	normalized, err := url.Parse(href)
 	if err != nil {
 		return nil, err
 	}
 
-	l, err := link.Parse(href)
-	if err != nil {
-		return nil, err
-	}
-
-	reason, err := g.DB.Policy(ctx, l.Prefix(), g.Config.AllowlistOnly)
+	reason, err := g.DB.Policy(ctx, canonical.Link, g.Config.AllowlistOnly)
 	if err != nil {
 		return nil, err
 	}

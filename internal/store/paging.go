@@ -156,7 +156,8 @@ func (s *Store) rowsForLink(
 // to break timestamp ties. Tokens continue from the first or last returned row.
 func (s *Store) LinkPage(
 	ctx context.Context,
-	key, token string,
+	l link.Link,
+	token string,
 	limit int,
 ) (Page, error) {
 	p := Page{Items: []Capture{}}
@@ -168,7 +169,7 @@ func (s *Store) LinkPage(
 	// Read one extra row to detect another page in the requested direction.
 	rows, err := s.rowsForLink(
 		ctx,
-		key,
+		l.Key,
 		limit+1,
 		c,
 	)
@@ -258,10 +259,12 @@ func (s *Store) prefixLinks(
 // to perLink captures from each. Tokens can resume within the boundary link.
 func (s *Store) PrefixPage(
 	ctx context.Context,
-	prefix, token string,
+	l link.Link,
+	token string,
 	linksMax, perLink int,
 ) (Page, error) {
 	p := Page{Items: []Capture{}}
+	prefix := l.Key
 	c, err := decodeCursor(token, &prefix)
 	if err != nil {
 		return p, err

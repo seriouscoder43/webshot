@@ -32,45 +32,9 @@ func (e CaptureJobStatus) Valid() bool {
 	}
 }
 
-// Defines values for PaginationCursorD.
-const (
-	PaginationCursorDNext     PaginationCursorD = "next"
-	PaginationCursorDPrevious PaginationCursorD = "previous"
-)
-
-// Valid indicates whether the value is a known member of the PaginationCursorD enum.
-func (e PaginationCursorD) Valid() bool {
-	switch e {
-	case PaginationCursorDNext:
-		return true
-	case PaginationCursorDPrevious:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for PaginationPrefixCursorD.
-const (
-	PaginationPrefixCursorDNext     PaginationPrefixCursorD = "next"
-	PaginationPrefixCursorDPrevious PaginationPrefixCursorD = "previous"
-)
-
-// Valid indicates whether the value is a known member of the PaginationPrefixCursorD enum.
-func (e PaginationPrefixCursorD) Valid() bool {
-	switch e {
-	case PaginationPrefixCursorDNext:
-		return true
-	case PaginationPrefixCursorDPrevious:
-		return true
-	default:
-		return false
-	}
-}
-
 // CaptureDetails Metadata and download URL for a stored capture.
 //
-// Example: {"created_at":"2025-11-11T12:34:56+00:00","link":"example.com/a","storage_url":"https://storage.yandexcloud.net/webshot/123e4567-e89b-12d3-a456-426614174000.wacz","uuid":"123e4567-e89b-12d3-a456-426614174000"}
+// Example: {"created_at":"2025-11-11T12:34:56+00:00","link":"example.com/a","storage_url":"https://archives.example.com/123e4567-e89b-12d3-a456-426614174000.wacz","uuid":"123e4567-e89b-12d3-a456-426614174000"}
 type CaptureDetails struct {
 	CreatedAt time.Time `json:"created_at"`
 
@@ -116,18 +80,9 @@ type CaptureJob struct {
 // CaptureJobStatus Capture job status. Poll while pending or running.
 type CaptureJobStatus string
 
-// CreateCaptureRequest Link submitted for capture.
-type CreateCaptureRequest struct {
-	// Link Submit an HTTP or HTTPS URL or a hostname with an optional path and query.
-	// IP addresses and leading slashes are invalid. Webshot normalizes the
-	// hostname and removes credentials, scheme, port, fragment and a trailing
-	// slash. The normalized link retains the query for storage and search.
-	Link externalRef0.Link `json:"link"`
-}
-
 // PagedFindCapturesByLinkResponse One page of captures for an exact normalized link.
 //
-// Example: {"items":[{"created_at":"2025-11-11T12:34:56+00:00","uuid":"123e4567-e89b-12d3-a456-426614174000"}],"next_page_token":"eyJ0IjoxNjk5ODMyMDAwMDAwLCJpIjoiMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAwIn0"}
+// Example: {"items":[{"created_at":"2025-11-11T12:34:56+00:00","uuid":"123e4567-e89b-12d3-a456-426614174000"}]}
 type PagedFindCapturesByLinkResponse struct {
 	Items             []UuidWithTime `json:"items"`
 	NextPageToken     *string        `json:"next_page_token,omitempty"`
@@ -140,44 +95,6 @@ type PagedFindCapturesByPrefixResponse struct {
 	NextPageToken     *string            `json:"next_page_token,omitempty"`
 	PreviousPageToken *string            `json:"previous_page_token,omitempty"`
 }
-
-// PaginationCursor Cursor encoded in an exact search page token.
-type PaginationCursor struct {
-	// D Search direction from the page boundary.
-	D PaginationCursorD `json:"d"`
-
-	// I Capture UUID at the page boundary.
-	I uuid.UUID `json:"i"`
-
-	// T Capture creation time in microseconds since the Unix epoch.
-	//
-	// Example: 1763037596000000
-	T int64 `json:"t"`
-}
-
-// PaginationCursorD Search direction from the page boundary.
-type PaginationCursorD string
-
-// PaginationPrefixCursor Cursor encoded in a prefix search page token.
-type PaginationPrefixCursor struct {
-	// D Search direction from the page boundary.
-	D PaginationPrefixCursorD `json:"d"`
-
-	// I Capture UUID when the page ends partway through a link.
-	I *uuid.UUID `json:"i,omitempty"`
-
-	// L Normalized link at the page boundary.
-	L string `json:"l"`
-
-	// P Normalized search prefix.
-	P string `json:"p"`
-
-	// T Creation time of the capture at the page boundary in microseconds since the Unix epoch.
-	T *int64 `json:"t,omitempty"`
-}
-
-// PaginationPrefixCursorD Search direction from the page boundary.
-type PaginationPrefixCursorD string
 
 // UuidWithTime Stored capture UUID and creation time.
 type UuidWithTime struct {
@@ -216,4 +133,4 @@ type ListCapturesByPrefixParams struct {
 }
 
 // CreateCaptureJSONRequestBody defines body for CreateCapture for application/json ContentType.
-type CreateCaptureJSONRequestBody = CreateCaptureRequest
+type CreateCaptureJSONRequestBody = externalRef0.LinkRequest

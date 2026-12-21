@@ -69,7 +69,7 @@ func gatewayCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 
 func gatewayAttempt(t *testing.T, db *store.Store) store.Attempt {
 	t.Helper()
-	j, _, err := db.CreateJob(t.Context(), "test-target", 0, time.Minute)
+	j, _, err := db.CreateJob(t.Context(), mustLink(t, "test-target"), 0, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,13 +92,19 @@ func gatewayAttempt(t *testing.T, db *store.Store) store.Attempt {
 func TestEgressdEnforcesHTTPSPolicy(t *testing.T) {
 	db, c := database(t)
 	ca, roots := gatewayCertificate(t)
+	const resource = "/img//logo.svg?next=//"
 	var hits atomic.Int64
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(
 		w http.ResponseWriter,
 		r *http.Request,
 	) {
 		hits.Add(1)
-		_, _ = io.WriteString(w, "upstream content")
+		if r.URL.Path == "/redirect" {
+			w.Header().Set("Location", "https://test-target"+resource)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, r.RequestURI)
 	}))
 	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{ca}}
 	upstream.StartTLS()
@@ -128,35 +134,36 @@ func TestEgressdEnforcesHTTPSPolicy(t *testing.T) {
 		Transport: tr,
 		Timeout:   5 * time.Second,
 	}
-	l, _ := link.Parse("test-target/private")
-
-	if err := db.AddPrefix(t.Context(), l.Prefix(), false); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{"/private", "/img//denied.svg"} {
+		l := mustLink(t, "test-target"+path)
+		if err := db.AddPrefix(t.Context(), l, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for _, tc := range []struct {
 		path   string
 		status int
 		hits   int64
+		want   string
 	}{
-		{
-			"/private",
-			403,
-			0,
-		},
-		{
-			"/public",
-			200,
-			1,
-		},
+		{"/private", 403, 0, ""},
+		{"/public", 200, 1, "/public"},
+		{"/img/denied.svg", 403, 1, ""},
+		{"/img///denied.svg", 403, 1, ""},
+		{resource, 200, 2, "/img/logo.svg?next=//"},
+		{"/redirect", 200, 4, "/img/logo.svg?next=//"},
 	} {
 		r, err := client.Get("https://test-target" + tc.path)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		_, err = io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
 		r.Body.Close()
+		if tc.want != "" && string(body) != tc.want {
+			t.Fatalf("upstream received %q, want %q", body, tc.want)
+		}
 		if err != nil || r.StatusCode != tc.status || hits.Load() != tc.hits {
 			t.Fatalf(
 				"%s: status=%d hits=%d err=%v",
@@ -177,7 +184,7 @@ func TestEgressdEnforcesHTTPSPolicy(t *testing.T) {
 		t.Fatal("egressd accepted a revoked attempt token")
 	}
 
-	if hits.Load() != 1 {
+	if hits.Load() != 4 {
 		t.Fatal("revoked capture reached upstream")
 	}
 }
@@ -291,7 +298,7 @@ func TestGatewayAllowlistAndHTTPSOnly(t *testing.T) {
 
 	allowed, _ := link.Parse("test-target/allowed")
 
-	if err := db.AddPrefix(t.Context(), allowed.Prefix(), true); err != nil {
+	if err := db.AddPrefix(t.Context(), allowed, true); err != nil {
 		t.Fatal(err)
 	}
 

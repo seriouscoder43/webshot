@@ -91,14 +91,12 @@ func TestPrefixTreeMigration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	chunk := strings.Repeat("a", 127)
-	joined, err := link.Parse("example.com/a.b//" + chunk + chunk + "tail//")
-	if err != nil {
-		t.Fatal(err)
+	// Historical rows include empty segments that new captures collapse.
+	historical := func(path string) link.Link {
+		return link.Link{Host: "example.com", Path: path, Key: "example.com" + strings.TrimSuffix(path, "/")}
 	}
-	split, err := link.Parse("example.com/a.b//" + chunk + "/" + chunk + "/tail//")
-	if err != nil {
-		t.Fatal(err)
-	}
+	joined := historical("/a.b//" + chunk + chunk + "tail//")
+	split := historical("/a.b//" + chunk + "/" + chunk + "/tail//")
 
 	// Both links had the same tree. Only prefix_key retained the separators.
 	oldTree := "h.x636f6d.x6578616d706c65.p.x612e62.x" +
@@ -137,10 +135,10 @@ func TestPrefixTreeMigration(t *testing.T) {
 		}
 	}
 	for _, allow := range []bool{false, true} {
-		if listed, err := db.Listed(ctx, joined.Prefix(), allow); err != nil || !listed {
+		if listed, err := db.Listed(ctx, joined, allow); err != nil || !listed {
 			t.Fatalf("migrated policy missing: %v", err)
 		}
-		if listed, err := db.Listed(ctx, split.Prefix(), allow); err != nil || listed {
+		if listed, err := db.Listed(ctx, split, allow); err != nil || listed {
 			t.Fatalf("migrated policy matched a different path: %v", err)
 		}
 	}

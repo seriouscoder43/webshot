@@ -2,14 +2,18 @@ openapi: 3.0.3
 info:
   title: Webshot Admin API
   description: |
-    A policy prefix matches whole hostname labels and path segments. A host
-    rule for `example.com` covers its subdomains. A rule for `example.com/news`
-    matches `example.com/news/today` but excludes `example.com/newsletter`.
-    The scheme, port, query and fragment do not affect policy matching.
+    Policy prefixes are matched against whole hostname labels and path segments.
+    Subdomains are covered by a rule for `example.com`. Under a rule for
+    `example.com/news`, `example.com/news/today` is included and
+    `example.com/newsletter` is excluded.
 
-    Each check looks at one list. In ordinary mode an allowlist match takes
-    precedence over a denylist match. In allowlist-only mode a link needs an
-    allowlist match and a denylist match blocks it.
+    Paths are normalized the same way for rules, captures, redirects and
+    resources. For example, `/img//logo.svg` is treated as `/img/logo.svg`.
+    The scheme, port, query, fragment and final path slash are ignored.
+
+    For captures, a link that matches both lists is normally allowed.
+    In allowlist-only mode, an allowlist match is required and links
+    matching any denylist rule are blocked.
   version: unversioned
 servers:
   - url: /
@@ -18,7 +22,7 @@ paths:
     post:
       operationId: checkAllowlist
       summary: Check for an allowlist match
-      description: Checks the link against allowlist policy prefixes only.
+      description: The link is checked against the allowlist only.
       requestBody:
         required: true
         content:
@@ -53,7 +57,7 @@ paths:
     post:
       operationId: addAllowlistPrefix
       summary: Add a policy prefix to the allowlist
-      description: Adds the policy prefix derived from the link if it is absent.
+      description: The policy prefix derived from the link is added if absent.
       requestBody:
         required: true
         content:
@@ -86,7 +90,7 @@ paths:
     post:
       operationId: removeAllowlistPrefix
       summary: Remove a policy prefix from the allowlist
-      description: Removes the exact rule derived from the link if present. Broader rules can still match.
+      description: Only the exact rule derived from the link is removed. Broader rules can still match.
       requestBody:
         required: true
         content:
@@ -119,7 +123,7 @@ paths:
     post:
       operationId: checkDenylist
       summary: Check for a denylist match
-      description: Checks the link against denylist policy prefixes only.
+      description: The link is checked against the denylist only.
       requestBody:
         required: true
         content:
@@ -155,10 +159,10 @@ paths:
       operationId: denyAndPurgePrefix
       summary: Add a denylist rule and queue a purge
       description: |
-        Commits the deny rule and the purge request for the link's policy
-        prefix together. A background scan removes matching capture metadata
-        and queues the WACZ files for deletion. Direct download URLs can still
-        work until S3 deletion succeeds.
+        The deny rule and purge request are saved together. Matching capture
+        metadata is removed in the background, and the WACZ files are queued
+        for deletion. Direct download URLs may remain usable until the files
+        are deleted.
       requestBody:
         required: true
         content:

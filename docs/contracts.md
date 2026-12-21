@@ -30,8 +30,9 @@ routing. The migration Job runs pgmigrate with its native YAML settings.
 pgmigrate tracks migration history.
 
 Each database has a `webshot_schema_contract` row with the schema version
-expected by the Go commands. At startup `webshotd` checks the capture metadata
-database (`capture_meta_db`) and the shared state database (`shared_state_db`).
-`egressd` checks only shared state. For an incompatible change, increase the
-affected database's version in a migration and update `captureSchemaVersion`
-or `SharedSchemaVersion` in `internal/store` in the same change.
+expected by the Go commands. At startup, both the capture metadata database
+(`capture_meta_db`) and the shared state database (`shared_state_db`) are
+checked by `webshotd`. Only shared state is checked by `egressd`.
+For an incompatible change, increase the affected database's version in a
+migration and update `captureSchemaVersion` or `SharedSchemaVersion` in
+`internal/store` in the same change.

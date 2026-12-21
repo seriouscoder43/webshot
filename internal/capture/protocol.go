@@ -112,13 +112,13 @@ func (c Client) Request(
 	return resp, nil
 }
 
-// Policy asks webshotd to check a policy prefix using its own allowlist mode.
+// Policy asks webshotd to check a link using its own allowlist mode.
 func (c Client) Policy(
 	ctx context.Context,
-	prefix string,
+	l link.Link,
 	_ bool,
 ) (string, error) {
-	b, err := json.Marshal(PolicyRequest{Prefix: prefix})
+	b, err := json.Marshal(PolicyRequest{Link: l.Host + l.Path})
 	if err != nil {
 		return "", err
 	}
@@ -169,7 +169,7 @@ func Validate(r Result, c config.Config) error {
 		return &Failure{Code: "metadata_limit"}
 	}
 
-	if _, err := link.Parse(e.SeedURL); err != nil {
+	if _, err := link.ParseRequest(e.SeedURL); err != nil {
 		return &Failure{Code: "invalid_url", Cause: err}
 	}
 
@@ -186,7 +186,7 @@ func Validate(r Result, c config.Config) error {
 			return &Failure{Code: "invalid_url"}
 		}
 
-		if _, err := link.Parse(v.URL); err != nil {
+		if _, err := link.ParseRequest(v.URL); err != nil {
 			return &Failure{Code: "invalid_url", Cause: err}
 		}
 

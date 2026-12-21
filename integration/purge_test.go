@@ -71,31 +71,32 @@ func TestPurgeRequest(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RequestPurge(ctx, "com.example/rejected"); err == nil {
+	rejected := mustLink(t, "example.com/rejected")
+	if err := db.RequestPurge(ctx, rejected); err == nil {
 		t.Fatal("accepted a purge that could not be queued")
 	}
-	if listed, err := db.Listed(ctx, "com.example/rejected", false); err != nil || listed {
+	if listed, err := db.Listed(ctx, rejected, false); err != nil || listed {
 		t.Fatalf("deny rule after rejected purge: listed=%v err=%v", listed, err)
 	}
 
 	// A new request for the same prefix can arrive as a replica finishes
 	// its scan. The old acknowledgement must leave the new request intact.
-	const prefix = "com.example/news"
-	if err := db.RequestPurge(ctx, prefix); err != nil {
+	l := mustLink(t, "example.com/news")
+	if err := db.RequestPurge(ctx, l); err != nil {
 		t.Fatal(err)
 	}
 	first, err := db.ClaimPurge(ctx, c.Purge.Timeout)
 	if err != nil || first == nil {
 		t.Fatalf("first purge: %v %v", first, err)
 	}
-	if err := db.RequestPurge(ctx, prefix); err != nil {
+	if err := db.RequestPurge(ctx, l); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.FinishPurge(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
 	second, err := db.ClaimPurge(ctx, c.Purge.Timeout)
-	if err != nil || second == nil || second.ID == first.ID || second.Prefix != prefix {
+	if err != nil || second == nil || second.ID == first.ID || second.Prefix != l.Prefix() {
 		t.Fatalf("second purge: %v %v", second, err)
 	}
 }
@@ -134,7 +135,7 @@ func TestSlowPurgeProgress(t *testing.T) {
 		noop.NewTracerProvider().Tracer("test"),
 	)
 	defer s.Stop()
-	if err := s.Deny(ctx, l.Prefix()); err != nil {
+	if err := s.Deny(ctx, l); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -142,7 +143,7 @@ func TestSlowPurgeProgress(t *testing.T) {
 		if row, err := db.ByID(ctx, id); err != nil || row != nil {
 			t.Errorf("pending deletion still visible: %+v %v", row, err)
 		}
-		if row, err := db.ByHash(ctx, l.Key, make([]byte, 32)); err != nil || row != nil {
+		if row, err := db.ByHash(ctx, l, make([]byte, 32)); err != nil || row != nil {
 			t.Errorf("pending deletion available for reuse: %+v %v", row, err)
 		}
 	case <-time.After(5 * time.Second):
@@ -187,7 +188,7 @@ func TestPurgeRetriesOnlyUnfinishedArchives(t *testing.T) {
 		noop.NewTracerProvider().Tracer("test"),
 	)
 	defer s.Stop()
-	if err := s.Deny(ctx, l.Prefix()); err != nil {
+	if err := s.Deny(ctx, l); err != nil {
 		t.Fatal(err)
 	}
 	waitForPurge(t, db)
@@ -216,7 +217,7 @@ func TestPurgeResumesAfterRestart(t *testing.T) {
 
 	// Simulate a webshotd replica stopping just after it claims a purge request.
 	request, span := tracer.Start(ctx, "deny")
-	err := db.RequestPurge(request, l.Prefix())
+	err := db.RequestPurge(request, l)
 	span.End()
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +248,7 @@ func TestPurgeResumesAfterRestart(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("abandoned purge was not resumed")
 	}
-	if err := s.Deny(ctx, l.Prefix()); !errors.Is(err, service.ErrStopping) {
+	if err := s.Deny(ctx, l); !errors.Is(err, service.ErrStopping) {
 		t.Fatalf("deny after shutdown: %v", err)
 	}
 
@@ -314,17 +315,17 @@ func TestLongSegmentPurgeAndPolicy(t *testing.T) {
 	}
 
 	for _, allow := range []bool{false, true} {
-		if err := db.AddPrefix(ctx, parent.Prefix(), allow); err != nil {
+		if err := db.AddPrefix(ctx, parent, allow); err != nil {
 			t.Fatal(err)
 		}
-		if listed, err := db.Listed(ctx, child.Prefix(), allow); err != nil || !listed {
+		if listed, err := db.Listed(ctx, child, allow); err != nil || !listed {
 			t.Fatalf("child missed parent policy: %v", err)
 		}
-		if listed, err := db.Listed(ctx, longer.Prefix(), allow); err != nil || listed {
+		if listed, err := db.Listed(ctx, longer, allow); err != nil || listed {
 			t.Fatalf("longer segment inherited parent policy: %v", err)
 		}
 		for _, l := range []link.Link{child, longer} {
-			if err := db.AddPrefix(ctx, l.Prefix(), allow); err != nil {
+			if err := db.AddPrefix(ctx, l, allow); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -400,7 +401,7 @@ func testPurgeDuringPublication(t *testing.T, target, prefix string, atCommit bo
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := admin.Deny(ctx, parent.Prefix()); err != nil {
+		if err := admin.Deny(ctx, parent); err != nil {
 			t.Fatal(err)
 		}
 	}

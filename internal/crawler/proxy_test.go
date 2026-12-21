@@ -18,36 +18,18 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
-type policyFunc func(
-	context.Context,
-	string,
-	bool,
-) (string, error)
+type policyFunc func(context.Context, link.Link, bool) (string, error)
 
-func (f policyFunc) Policy(
-	ctx context.Context,
-	prefix string,
-	only bool,
-) (string, error) {
-	return f(
-		ctx,
-		prefix,
-		only,
-	)
+func (f policyFunc) Policy(ctx context.Context, l link.Link, only bool) (string, error) {
+	return f(ctx, l, only)
 }
 
 func TestProxyChecksURLBeforeDial(t *testing.T) {
 	p := &proxy{
 		config: config.Defaults(),
-		policy: policyFunc(
-			func(
-				context.Context,
-				string,
-				bool,
-			) (string, error) {
-				return "link matches a denylist rule", nil
-			},
-		),
+		policy: policyFunc(func(context.Context, link.Link, bool) (string, error) {
+			return "link matches a denylist rule", nil
+		}),
 	}
 
 	for _, tc := range []struct {
@@ -61,14 +43,15 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 		{"http://127.0.0.1/", "invalid_url"},
 		{"https://[::1]/", "invalid_url"},
 	} {
-		rejection, err := p.check(t.Context(), tc.raw)
+		_, rejection, err := p.check(t.Context(), tc.raw)
 		if err != nil || rejection == nil || rejection.Code != tc.code {
 			t.Errorf("policy for %s: rejection %v, error %v", tc.raw, rejection, err)
 		}
 	}
 
 	p.config.HTTPSOnly = true
-	p.policy = policyFunc(func(_ context.Context, prefix string, _ bool) (string, error) {
+	p.policy = policyFunc(func(_ context.Context, l link.Link, _ bool) (string, error) {
+		prefix := l.Prefix()
 		if prefix != "com.example/path" {
 			t.Errorf("policy prefix = %q", prefix)
 		}
@@ -80,7 +63,7 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 		"http://example.com/path?next=https://example.com",
 		"ws://example.com/path",
 	} {
-		rejection, err := p.check(t.Context(), raw)
+		_, rejection, err := p.check(t.Context(), raw)
 		if err != nil || rejection == nil || rejection.Code != "https_required" {
 			t.Fatalf("HTTPS-only policy for %s: rejection %v, error %v", raw, rejection, err)
 		}
@@ -93,9 +76,21 @@ func TestProxyChecksURLBeforeDial(t *testing.T) {
 		"https://example.com/path",
 		"wss://Example.com:8443/x/../path/?q=1",
 	} {
-		if rejection, err := p.check(t.Context(), raw); err != nil || rejection != nil {
+		if _, rejection, err := p.check(t.Context(), raw); err != nil || rejection != nil {
 			t.Errorf("HTTPS-only policy for %s: rejection %v, error %v", raw, rejection, err)
 		}
+	}
+
+	p.policy = policyFunc(func(_ context.Context, l link.Link, _ bool) (string, error) {
+		prefix := l.Prefix()
+		if prefix != "com.example/img/logo.svg" {
+			t.Errorf("resource prefix = %q", prefix)
+		}
+		return "", nil
+	})
+	target, rejection, err := p.check(t.Context(), "https://example.com/img//logo.svg?next=//")
+	if target != "https://example.com/img/logo.svg?next=//" || rejection != nil || err != nil {
+		t.Fatalf("resource check: %q, %v, %v", target, rejection, err)
 	}
 
 	for _, tc := range []struct {

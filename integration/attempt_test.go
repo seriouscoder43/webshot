@@ -38,7 +38,7 @@ func TestCaptureAttemptsWaitWithoutCountLimit(t *testing.T) {
 	const count = 12
 	var jobs []uuid.UUID
 	for range count {
-		job, _, err := db.CreateJob(t.Context(), "example.com", 0, time.Minute)
+		job, _, err := db.CreateJob(t.Context(), mustLink(t, "example.com"), 0, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +110,7 @@ func TestPendingDeadline(t *testing.T) {
 	db, _ := database(t)
 	create := func() uuid.UUID {
 		t.Helper()
-		job, _, err := db.CreateJob(ctx, "example.com", 0, time.Minute)
+		job, _, err := db.CreateJob(ctx, mustLink(t, "example.com"), 0, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}

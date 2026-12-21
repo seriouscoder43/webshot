@@ -2,9 +2,9 @@ openapi: 3.0.3
 info:
   title: Webshot Capture Protocol
   description: |
-    The capture Pod runs `captured`, which connects to the private HTTP port
-    of `webshotd` and authenticates with the attempt token. All requests share
-    the attempt deadline.
+    Requests from `captured` in the capture Pod are sent to the private HTTP
+    port of `webshotd` and authenticated with the attempt token. The same
+    attempt deadline is applied to all requests.
   version: 2.0.0
 security:
   - attempt: []
@@ -23,14 +23,14 @@ paths:
         '401':
           description: Missing, invalid, expired or revoked attempt token.
         '429':
-          description: This webshotd replica has reached its concurrent capture protocol request limit.
+          description: The limit on concurrent capture requests to this webshotd replica has been reached.
   /v1/policy:
     post:
       operationId: postPolicy
-      summary: Check a policy prefix before a browser request
+      summary: Check a link before a browser request
       responses:
         '200':
-          description: Policy decision for the requested prefix.
+          description: Policy decision for the requested link.
           content:
             application/json:
               schema:
@@ -38,7 +38,7 @@ paths:
         '401':
           description: Missing, invalid, expired or revoked attempt token.
         '429':
-          description: This webshotd replica has reached its concurrent capture protocol request limit.
+          description: The limit on concurrent capture requests to this webshotd replica has been reached.
       requestBody:
         required: true
         content:
@@ -57,7 +57,7 @@ paths:
         '409':
           description: Another submission is in progress, the result was already stored or the attempt expired during submission.
         '429':
-          description: This webshotd replica has reached its concurrent capture protocol request limit.
+          description: The limit on concurrent capture requests to this webshotd replica has been reached.
       requestBody:
         required: true
         content:
@@ -161,15 +161,15 @@ components:
           maxLength: 4096
           x-go-type-skip-optional-pointer: true
     PolicyRequest:
-      description: Policy prefix derived from the browser request URL.
+      description: Link to check before a browser request.
       type: object
       additionalProperties: false
       required:
-        - prefix
+        - link
       properties:
-        prefix:
+        link:
           type: string
-          description: Policy prefix with reversed hostname labels followed by the path.
+          description: Normalized hostname and path without the query.
           maxLength: 32768
     PolicyResponse:
       description: Capture policy decision from webshotd.

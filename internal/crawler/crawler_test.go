@@ -16,10 +16,12 @@ import (
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/link"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
 type fetchCommand struct {
+	URL               string `json:"url"`
 	method            string
 	RequestID         string `json:"requestId"`
 	ResponseCode      int    `json:"responseCode"`
@@ -132,8 +134,8 @@ func collectPolicyEvents(
 	c.Crawler.Settle = 0
 	p := &proxy{
 		config: c,
-		policy: policyFunc(func(_ context.Context, prefix string, _ bool) (string, error) {
-			switch prefix {
+		policy: policyFunc(func(_ context.Context, l link.Link, _ bool) (string, error) {
+			switch l.Prefix() {
 			case "com.example/denied":
 				return "link matches a denylist rule", nil
 			case "com.example/error":
@@ -168,7 +170,7 @@ func TestSubresourcePolicy(t *testing.T) {
 
 		// Network may announce a request after Fetch has already rejected it.
 		cdpEvent("Fetch.requestPaused", `{
-			"requestId":"deny", "networkId":"d", "request":{"url":"https://example.com/denied"}
+			"requestId":"deny", "networkId":"d", "request":{"url":"https://example.com//denied"}
 		}`),
 		cdpEvent("Network.requestWillBeSent", `{
 			"requestId":"d", "request":{"url":"https://example.com/denied", "method":"GET"}
@@ -189,14 +191,14 @@ func TestSubresourcePolicy(t *testing.T) {
 		cdpEvent("Network.loadingFailed", `{"requestId":"e","errorText":"net::ERR_FAILED"}`),
 
 		cdpEvent("Network.requestWillBeSent", `{
-			"requestId":"r", "request":{"url":"https://example.com/real", "method":"GET"}
+			"requestId":"r", "request":{"url":"https://example.com//real", "method":"GET"}
 		}`),
 		cdpEvent("Fetch.requestPaused", `{
-			"requestId":"real", "networkId":"r", "request":{"url":"https://example.com/real"}
+			"requestId":"real", "networkId":"r", "request":{"url":"https://example.com//real"}
 		}`),
 		cdpEvent("Fetch.requestPaused", `{
 			"requestId":"real", "networkId":"r", "responseStatusCode":403,
-			"request":{"url":"https://example.com/real"}
+			"request":{"url":"https://example.com//real"}
 		}`),
 		cdpEvent("Network.loadingFinished", `{"requestId":"r"}`),
 		cdpEvent("Page.loadEventFired", `{}`),
@@ -210,7 +212,7 @@ func TestSubresourcePolicy(t *testing.T) {
 		{method: "Fetch.fulfillRequest", RequestID: "deny", ResponseCode: 403},
 		{method: "Fetch.failRequest", RequestID: "fail", ErrorReason: "Failed"},
 		{method: "Fetch.continueRequest", RequestID: "fail"},
-		{method: "Fetch.continueRequest", RequestID: "real", InterceptResponse: true},
+		{method: "Fetch.continueRequest", RequestID: "real", URL: "https://example.com/real", InterceptResponse: true},
 		{method: "Fetch.continueRequest", RequestID: "real"},
 	}
 	if !slices.Equal(commands, want) {
@@ -220,6 +222,42 @@ func TestSubresourcePolicy(t *testing.T) {
 	if len(out.Resources) != 1 || out.Resources[0].URL != "https://example.com/real" ||
 		out.Resources[0].Status != 403 || string(out.Resources[0].Body) != "from the site" {
 		t.Fatalf("captured resources: %+v", out.Resources)
+	}
+}
+
+func TestRedirectTargetBeforeNetworkEvent(t *testing.T) {
+	// Chromium reuses the Network ID. Fetch can announce the next hop
+	// while that ID still belongs to the preceding response.
+	out, _, err := collectPolicyEvents(t,
+		cdpEvent("Network.requestWillBeSent", `{
+			"requestId":"m", "frameId":"root", "type":"Document",
+			"request":{"url":"https://example.com/", "method":"GET"}
+		}`),
+		cdpEvent("Fetch.requestPaused", `{
+			"requestId":"hop", "networkId":"m",
+			"request":{"url":"https://example.com/end//?q=//"}
+		}`),
+		cdpEvent("Network.requestWillBeSent", `{
+			"requestId":"m", "frameId":"root", "type":"Document",
+			"redirectResponse":{"url":"https://example.com/","status":302},
+			"request":{"url":"https://example.com/end//?q=//", "method":"GET"}
+		}`),
+		cdpEvent("Fetch.requestPaused", `{
+			"requestId":"hop", "networkId":"m", "responseStatusCode":200,
+			"request":{"url":"https://example.com/end//?q=//"}
+		}`),
+		cdpEvent("Network.responseReceived", `{
+			"requestId":"m","response":{"url":"https://example.com/end//?q=//","status":200}
+		}`),
+		cdpEvent("Network.loadingFinished", `{"requestId":"m"}`),
+		cdpEvent("Page.loadEventFired", `{}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Redirects) != 1 || out.Redirects[0].URL != "https://example.com/" ||
+		out.Main.URL != "https://example.com/end/?q=//" {
+		t.Fatalf("unexpected redirect chain: %+v", out)
 	}
 }
 

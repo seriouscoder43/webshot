@@ -30,7 +30,6 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
-	"golang.org/x/text/unicode/norm"
 )
 
 func jsonResponse(
@@ -115,10 +114,7 @@ func optional(s string) *string {
 	return &s
 }
 
-func bodyLink(
-	w http.ResponseWriter,
-	r *http.Request,
-) (link.Link, bool) {
+func bodyLink(w http.ResponseWriter, r *http.Request) (link.Link, bool) {
 	b, err := io.ReadAll(http.MaxBytesReader(
 		w,
 		r.Body,
@@ -134,7 +130,6 @@ func bodyLink(
 		return link.Link{}, false
 	}
 
-	b = norm.NFC.Bytes(b)
 	// Check presence before decoding the Go string so missing and null links
 	// are reported as invalid request bodies.
 	var required map[string]jsontext.Value
@@ -150,8 +145,7 @@ func bodyLink(
 		return link.Link{}, false
 	}
 
-	var v api.CreateCaptureRequest
-
+	var v common.LinkRequest
 	if json.Unmarshal(
 		b,
 		&v,
@@ -168,15 +162,9 @@ func bodyLink(
 
 	l, err := link.Parse(v.Link)
 	if err != nil {
-		fail(
-			w,
-			400,
-			"invalid parameter",
-		)
-
-		return l, false
+		fail(w, 400, "invalid parameter")
+		return link.Link{}, false
 	}
-
 	return l, true
 }
 
@@ -491,7 +479,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 
 	reason, err := s.DB.Policy(
 		r.Context(),
-		l.Prefix(),
+		l,
 		s.Config.AllowlistOnly,
 	)
 	if err != nil {
@@ -541,7 +529,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 
 	p, err := s.DB.LinkPage(
 		r.Context(),
-		l.Key,
+		l,
 		r.URL.Query().Get("page_token"),
 		s.Config.Captures.PageMax,
 	)
@@ -586,7 +574,7 @@ func (s *Service) listPrefix(w http.ResponseWriter, r *http.Request) {
 
 	p, err := s.DB.PrefixPage(
 		r.Context(),
-		l.Key,
+		l,
 		r.URL.Query().Get("page_token"),
 		s.Config.Captures.LinksPerPageMax,
 		s.Config.Captures.PerLinkMax,
@@ -780,7 +768,7 @@ func (s *Service) policy(action string) http.HandlerFunc {
 			var listed bool
 			listed, err = s.DB.Listed(
 				r.Context(),
-				l.Prefix(),
+				l,
 				action == "allowlist/check",
 			)
 			if (action == "allowlist/check" && !listed) ||
@@ -790,13 +778,13 @@ func (s *Service) policy(action string) http.HandlerFunc {
 		case "allowlist/add":
 			err = s.DB.AddPrefix(
 				r.Context(),
-				l.Prefix(),
+				l,
 				true,
 			)
 		case "allowlist/remove":
-			err = s.DB.RemoveAllow(r.Context(), l.Prefix())
+			err = s.DB.RemoveAllow(r.Context(), l)
 		case "denylist/deny-and-purge":
-			err = s.Deny(r.Context(), l.Prefix())
+			err = s.Deny(r.Context(), l)
 			status = 202
 		}
 

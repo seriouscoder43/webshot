@@ -151,7 +151,7 @@ func (s *Store) Close() {
 
 func (s *Store) Listed(
 	ctx context.Context,
-	prefix string,
+	l link.Link,
 	allow bool,
 ) (bool, error) {
 	name := "check_denylist_tree"
@@ -164,7 +164,7 @@ func (s *Store) Listed(
 	err := s.Shared.QueryRow(
 		ctx,
 		sql.Query(name),
-		link.Tree(prefix),
+		link.Tree(l.Prefix()),
 	).
 		Scan(
 			&yes,
@@ -178,12 +178,12 @@ func (s *Store) Listed(
 // match and gives a denylist match precedence.
 func (s *Store) Policy(
 	ctx context.Context,
-	prefix string,
+	l link.Link,
 	allowlistOnly bool,
 ) (string, error) {
 	allow, err := s.Listed(
 		ctx,
-		prefix,
+		l,
 		true,
 	)
 	if err != nil {
@@ -196,7 +196,7 @@ func (s *Store) Policy(
 
 	deny, err := s.Listed(
 		ctx,
-		prefix,
+		l,
 		false,
 	)
 	if err != nil {
@@ -216,9 +216,10 @@ func (s *Store) Policy(
 
 func (s *Store) AddPrefix(
 	ctx context.Context,
-	prefix string,
+	l link.Link,
 	allow bool,
 ) error {
+	prefix := l.Prefix()
 	name, reason := "insert_denylist_prefix", "deny_and_purge"
 
 	if allow {
@@ -236,11 +237,11 @@ func (s *Store) AddPrefix(
 	return err
 }
 
-func (s *Store) RemoveAllow(ctx context.Context, prefix string) error {
+func (s *Store) RemoveAllow(ctx context.Context, l link.Link) error {
 	_, err := s.Shared.Exec(
 		ctx,
 		sql.Query("delete_allowlist_prefix"),
-		prefix,
+		l.Prefix(),
 	)
 
 	return err
@@ -315,9 +316,10 @@ func (s *Store) Job(ctx context.Context, id uuid.UUID) (*Job, error) {
 // if the shared queue has room.
 func (s *Store) CreateJob(
 	ctx context.Context,
-	key string,
+	l link.Link,
 	ratelimit, budget time.Duration,
 ) (*Job, bool, error) {
+	key := l.Key
 	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
 		return nil, false, err
@@ -468,14 +470,14 @@ func (s *Store) ByID(ctx context.Context, id uuid.UUID) (*Capture, error) {
 // returns nil with no error when no capture matches.
 func (s *Store) ByHash(
 	ctx context.Context,
-	key string,
+	l link.Link,
 	hash []byte,
 ) (*Capture, error) {
-	c := &Capture{Link: key}
+	c := &Capture{Link: l.Key}
 	err := s.Capture.QueryRow(
 		ctx,
 		sql.Query("select_capture_by_link_hash"),
-		key,
+		l.Key,
 		hash,
 	).
 		Scan(
@@ -555,7 +557,7 @@ func (s *Store) Insert(
 			return err
 		}
 
-		reason, err := s.Policy(ctx, prefix, allowlistOnly)
+		reason, err := s.Policy(ctx, l, allowlistOnly)
 		if err != nil {
 			return err
 		}

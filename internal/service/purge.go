@@ -4,12 +4,13 @@ import (
 	"context"
 	"time"
 
+	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
 	"github.com/seriouscoder43/webshot/internal/telemetry"
 )
 
 // Deny commits both the policy and the purge request before returning.
-func (s *Service) Deny(ctx context.Context, prefix string) error {
+func (s *Service) Deny(ctx context.Context, l link.Link) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -17,7 +18,7 @@ func (s *Service) Deny(ctx context.Context, prefix string) error {
 		return ErrStopping
 	}
 
-	if err := s.DB.RequestPurge(ctx, prefix); err != nil {
+	if err := s.DB.RequestPurge(ctx, l); err != nil {
 		return err
 	}
 	wakeWorker(s.purges)

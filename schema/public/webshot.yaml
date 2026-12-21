@@ -13,10 +13,10 @@ paths:
       operationId: listCapturesByUrl
       summary: Search by exact link
       description: |
-        Matches the complete normalized link, including the query.
-        For example, `https://Example.com:8081/Path/` and `example.com/Path`
-        identify the same link. Results list the newest captures first,
-        ordered by capture UUID for ties.
+        The full normalized link is matched, including the query.
+        For example, `https://Example.com:8081/Path//` and `example.com/Path/`
+        identify the same link. `example.com/Path` identifies a separate link.
+        Captures are listed newest first, ordered by capture UUID for ties.
 
         Pass `next_page_token` or `previous_page_token` back as `page_token`
         with the same link. Treat each page token as opaque.
@@ -76,24 +76,23 @@ paths:
       operationId: createCapture
       summary: Submit a link for capture
       description: |
-        Returns a new pending job or the latest job for the normalized link
-        within the per-link rate limit. A recent job can already be finished,
-        including one that failed.
+        If a job was created for the same normalized link within the rate
+        limit window, the latest job is returned, even if it failed.
+        Otherwise, a new pending job is created.
 
         Poll `/v1/capture/jobs/{uuid}` with the job UUID while the status is
         `pending` or `running`. On success, `result.uuid` identifies the stored
-        capture. A new job can reuse a previous capture if the normalized link
-        and content hash match.
+        capture. If the content is unchanged, an earlier capture of the
+        same link may be returned.
 
-        HTTPS-only mode accepts HTTP input links but requires HTTPS for
-        navigation and subresource requests. The proxy rejects protocol
-        upgrades, including WebSocket upgrades.
+        In HTTPS-only mode, HTTP links are accepted, but the page and its
+        resources are loaded only over HTTPS. WebSockets are not supported.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateCaptureRequest'
+              $ref: '../common/common.yaml#/components/schemas/LinkRequest'
             examples:
               absolute-link:
                 summary: Absolute HTTP/HTTPS link
@@ -126,7 +125,7 @@ paths:
                     error:
                       message: invalid parameter
         '403':
-          description: The capture policy blocks this link.
+          description: This link is blocked by the capture policy.
           content:
             application/json:
               schema:
@@ -141,7 +140,7 @@ paths:
                     error:
                       message: link matches no allowlist rule
         '429':
-          description: The pending job queue is full or too many public API requests are in progress.
+          description: Too many pending captures or concurrent requests. Try again later.
           content: *requestLimitBody
         '500':
           description: Internal server error.
@@ -154,16 +153,18 @@ paths:
       operationId: listCapturesByPrefix
       summary: Search by link prefix
       description: |
-        A search prefix matches the beginning of a normalized link. For example,
-        `example.com/news` matches both `example.com/news/today` and
-        `example.com/newsletter`. Admin policy prefixes match whole path
-        segments, so search results cannot predict exactly what a purge removes.
+        The prefix is matched against the start of each normalized link.
+        For `example.com/news`, both `example.com/news/today` and
+        `example.com/newsletter` are returned. With a trailing slash
+        (`example.com/news/`), `example.com/newsletter` is excluded.
 
         Results are ordered by normalized link, then newest capture first,
-        then capture UUID. Each page limits both distinct links and captures
-        per link. A link can continue on the next page. Send the returned
-        `next_page_token` or `previous_page_token` as `page_token` with the
-        same search prefix.
+        then capture UUID. Both the number of links and the number of captures
+        per link are limited on each page. Captures for one link may be split
+        across pages.
+
+        Pass `next_page_token` or `previous_page_token` back as `page_token`
+        with the same prefix. Treat each page token as opaque.
       parameters:
         - in: query
           name: prefix
@@ -307,33 +308,6 @@ paths:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
 components:
   schemas:
-    PaginationCursor:
-      type: object
-      additionalProperties: false
-      required: [t, i, d]
-      description: Cursor encoded in an exact search page token.
-      properties:
-        t:
-          type: integer
-          format: int64
-          description: Capture creation time in microseconds since the Unix epoch.
-          example: 1763037596000000
-        i:
-          type: string
-          format: uuid
-          description: Capture UUID at the page boundary.
-        d:
-          type: string
-          enum: [next, previous]
-          description: Search direction from the page boundary.
-    CreateCaptureRequest:
-      description: Link submitted for capture.
-      type: object
-      additionalProperties: false
-      required: [link]
-      properties:
-        link:
-          $ref: '../common/common.yaml#/components/schemas/Link'
     UuidWithTime:
       description: Stored capture UUID and creation time.
       type: object
@@ -366,7 +340,6 @@ components:
         items:
           - uuid: 123e4567-e89b-12d3-a456-426614174000
             created_at: 2025-11-11T12:34:56+00:00
-        next_page_token: eyJ0IjoxNjk5ODMyMDAwMDAwLCJpIjoiMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAwIn0
     UuidWithTimeLink:
       description: Stored capture UUID, creation time and normalized link.
       type: object
@@ -461,28 +434,4 @@ components:
         uuid: 123e4567-e89b-12d3-a456-426614174000
         created_at: 2025-11-11T12:34:56+00:00
         link: example.com/a
-        storage_url: https://storage.yandexcloud.net/webshot/123e4567-e89b-12d3-a456-426614174000.wacz
-    PaginationPrefixCursor:
-      type: object
-      additionalProperties: false
-      description: Cursor encoded in a prefix search page token.
-      required: [p, l, d]
-      properties:
-        p:
-          type: string
-          description: Normalized search prefix.
-        l:
-          type: string
-          description: Normalized link at the page boundary.
-        d:
-          type: string
-          enum: [next, previous]
-          description: Search direction from the page boundary.
-        t:
-          type: integer
-          format: int64
-          description: Creation time of the capture at the page boundary in microseconds since the Unix epoch.
-        i:
-          type: string
-          format: uuid
-          description: Capture UUID when the page ends partway through a link.
+        storage_url: https://archives.example.com/123e4567-e89b-12d3-a456-426614174000.wacz

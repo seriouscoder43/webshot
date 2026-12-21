@@ -10,7 +10,7 @@ import (
 )
 
 type Policy interface {
-	Policy(context.Context, string, bool) (string, error)
+	Policy(context.Context, link.Link, bool) (string, error)
 }
 
 type proxy struct {
@@ -18,19 +18,20 @@ type proxy struct {
 	policy Policy
 }
 
-// check returns a rejection with the reason to report for a blocked main
-// document. An error means the policy lookup itself failed.
+// check returns the URL approved for the browser to fetch. A rejection
+// gives the user-visible reason. An error means the policy lookup failed.
 func (p *proxy) check(
 	ctx context.Context,
 	raw string,
-) (rejection *capture.Failure, err error) {
+) (target string, rejection *capture.Failure, err error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
-		return &capture.Failure{Code: "invalid_url", Cause: link.ErrInvalid}, nil
+		return "", &capture.Failure{Code: "invalid_url", Cause: link.ErrInvalid}, nil
 	}
 
 	// Check WebSocket handshakes against the corresponding HTTP policy.
-	switch u.Scheme {
+	scheme := u.Scheme
+	switch scheme {
 	case "ws":
 		u.Scheme = "http"
 		raw = u.String()
@@ -40,26 +41,27 @@ func (p *proxy) check(
 	}
 
 	if p.config.HTTPSOnly && u.Scheme != "https" {
-		return &capture.Failure{Code: "https_required"}, nil
+		return "", &capture.Failure{Code: "https_required"}, nil
 	}
 
-	l, err := link.Parse(raw)
+	request, err := link.ParseRequest(raw)
 	if err != nil {
-		return &capture.Failure{Code: "invalid_url", Cause: err}, nil
+		return "", &capture.Failure{Code: "invalid_url", Cause: err}, nil
 	}
 
 	reason, err := p.policy.Policy(
 		ctx,
-		l.Prefix(),
+		request.Link,
 		p.config.AllowlistOnly,
 	)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	if reason != "" {
-		return capture.PolicyFailure(reason), nil
+		return "", capture.PolicyFailure(reason), nil
 	}
 
-	return nil, nil
+	request.Scheme = scheme
+	return request.Href(), nil, nil
 }

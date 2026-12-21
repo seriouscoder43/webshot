@@ -40,10 +40,43 @@ type queuedCapture struct {
 	failSecretDelete               bool
 }
 
+func TestBrowserLinkPolicy(t *testing.T) {
+	t.Parallel()
+	db, c := database(t)
+	a := gatewayAttempt(t, db)
+	runner := remote.Runner{Config: c, DB: db}
+	server := httptest.NewServer(runner.Handler())
+	defer server.Close()
+	client, err := capture.NewClient(server.URL, a.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddPrefix(t.Context(), mustLink(t, "test-target/café/icons"), false); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		path string
+		deny bool
+	}{
+		{"/cafe\u0301//icons/logo.svg?next=//", true},
+		{"/café/icons-extra", false},
+	} {
+		req, err := link.ParseRequest("https://test-target" + tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reason, err := client.Policy(t.Context(), req.Link, false)
+		if err != nil || (reason != "") != tc.deny {
+			t.Fatalf("policy for %q = %q, %v", tc.path, reason, err)
+		}
+	}
+}
+
 func newQueuedCapture(t *testing.T) *queuedCapture {
 	t.Helper()
 	db, c := database(t)
-	job, _, err := db.CreateJob(t.Context(), "example.com", 0, c.Crawler.JobTimeout())
+	job, _, err := db.CreateJob(t.Context(), mustLink(t, "example.com"), 0, c.Crawler.JobTimeout())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +384,7 @@ func TestCompletionsBeforeStart(t *testing.T) {
 	// Dispatch expires two unreserved jobs together, then discovers that
 	// the queued Pod stopped before the worker could start.
 	for range 2 {
-		if _, _, err := db.CreateJob(ctx, "expired.example", 0, 0); err != nil {
+		if _, _, err := db.CreateJob(ctx, mustLink(t, "expired.example"), 0, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -401,7 +434,7 @@ func TestDispatchDuringKubernetesOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, _ := submitCaptureResult(t, f.runner)
-	if _, _, err := db.CreateJob(ctx, "waiting.example", 0, time.Minute); err != nil {
+	if _, _, err := db.CreateJob(ctx, mustLink(t, "waiting.example"), 0, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 
@@ -936,7 +969,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 		t.Fatalf("lost termination evidence stored in PostgreSQL: %v %v", stopped, err)
 	}
 
-	queued, _, err := db.CreateJob(t.Context(), "test-target/queued", 0, c.Crawler.JobTimeout())
+	queued, _, err := db.CreateJob(t.Context(), mustLink(t, "test-target/queued"), 0, c.Crawler.JobTimeout())
 	if err != nil {
 		t.Fatal(err)
 	}

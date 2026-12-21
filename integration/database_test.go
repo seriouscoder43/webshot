@@ -27,6 +27,15 @@ var postgresDSN string
 
 var suiteFixtures []func(context.Context, string) (func(), error)
 
+func mustLink(t *testing.T, raw string) link.Link {
+	t.Helper()
+	l, err := link.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
 func TestMain(m *testing.M) {
 	flag.Parse()
 	code := func() int {

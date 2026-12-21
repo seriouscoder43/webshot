@@ -10,17 +10,27 @@ type ErrorEnvelope struct {
 	} `json:"error"`
 }
 
-// Link Submit an HTTP or HTTPS URL or a hostname with an optional path and query.
-// IP addresses and leading slashes are invalid. Webshot normalizes the
-// hostname and removes credentials, scheme, port, fragment and a trailing
-// slash. The normalized link retains the query for storage and search.
+// Link Use an HTTP or HTTPS URL or a hostname with an optional path and query.
+// IP addresses, leading slashes and hostnames ending in a dot are invalid.
+//
+// `example.com` and `example.com/` are treated as the same link.
+// In the path, `.` and `..` are resolved and repeated slashes are
+// reduced to one. A trailing slash and all slashes in the query
+// are preserved.
+//
+// The scheme, credentials, port and fragment are omitted from returned links.
 type Link = string
 
-// LinkRequest Link used to derive a policy prefix.
+// LinkRequest Link submitted for capture or policy matching.
 type LinkRequest struct {
-	// Link Submit an HTTP or HTTPS URL or a hostname with an optional path and query.
-	// IP addresses and leading slashes are invalid. Webshot normalizes the
-	// hostname and removes credentials, scheme, port, fragment and a trailing
-	// slash. The normalized link retains the query for storage and search.
+	// Link Use an HTTP or HTTPS URL or a hostname with an optional path and query.
+	// IP addresses, leading slashes and hostnames ending in a dot are invalid.
+	//
+	// `example.com` and `example.com/` are treated as the same link.
+	// In the path, `.` and `..` are resolved and repeated slashes are
+	// reduced to one. A trailing slash and all slashes in the query
+	// are preserved.
+	//
+	// The scheme, credentials, port and fragment are omitted from returned links.
 	Link Link `json:"link"`
 }

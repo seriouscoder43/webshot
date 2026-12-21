@@ -11,7 +11,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/seriouscoder43/webshot/internal/config"
+	"github.com/seriouscoder43/webshot/internal/link"
 )
+
+func TestMain(m *testing.M) {
+	if err := link.Init(config.Defaults().URLBytesMax); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
 
 func fixture() Exchange {
 	return Exchange{
@@ -53,14 +63,29 @@ func TestBuildCanceled(t *testing.T) {
 }
 
 func TestWACZOffsets(t *testing.T) {
+	e := fixture()
+	e.Resources[0].URL = "https://example.com/img//asset?next=//"
+	e.Main.URL = "https://example.com/end//?"
 	a, err := Build(
 		t.Context(),
-		fixture(),
+		e,
 		"log",
 		"",
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if a.ReplayURL != "https://example.com/end/?" {
+		t.Fatalf("replay URL = %q", a.ReplayURL)
+	}
+	if e.Resources[0].URL != "https://example.com/img//asset?next=//" {
+		t.Fatal("Build changed the original exchange")
+	}
+	e.Main.URL = a.ReplayURL
+	e.Resources[0].URL = "https://example.com/img/asset?next=//"
+	if !bytes.Equal(a.Hash, ContentHash(e)) {
+		t.Fatal("content hash does not use normalized links")
 	}
 
 	z, err := zip.NewReader(bytes.NewReader(a.WACZ), int64(len(a.WACZ)))
@@ -80,6 +105,12 @@ func TestWACZOffsets(t *testing.T) {
 		r.Close()
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+
+	for _, key := range []string{"com,example)/end/? ", "com,example)/img/asset?next=// "} {
+		if !bytes.Contains(files["indexes/index.cdx"], []byte(key)) {
+			t.Errorf("missing CDX key %q", key)
 		}
 	}
 
@@ -139,8 +170,10 @@ func TestWACZOffsets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !bytes.Contains(raw, []byte("POST /asset HTTP/1.1")) {
-		t.Fatal("POST method lost")
+	for _, line := range []string{"GET /end/? HTTP/1.1", "POST /img/asset?next=// HTTP/1.1"} {
+		if !bytes.Contains(raw, []byte(line)) {
+			t.Errorf("missing request line %q", line)
+		}
 	}
 
 	if bytes.Contains(raw, []byte("content-encoding: gzip")) {

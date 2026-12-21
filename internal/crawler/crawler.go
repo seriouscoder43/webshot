@@ -150,7 +150,6 @@ func responseHeaders(h network.Headers) map[string]string {
 
 func (r *Runner) applyResponse(s *requestState, v *network.Response) {
 	s.received = true
-	s.response.URL = v.URL
 	s.response.Status = int64(v.Status)
 	s.response.StatusText = v.StatusText
 	s.response.Headers = responseHeaders(v.Headers)
@@ -294,7 +293,9 @@ func (r *Runner) collect(
 	// Combine each Network ID with its CDP session so Fetch events can be
 	// matched to the corresponding request across attached targets.
 	requests := map[string]*requestState{}
-	blocked := map[string]bool{}
+	// Fetch can pause a request before Network announces it. Keep the
+	// approved URL until then. An empty target denotes a blocked request.
+	pendingTargets := map[string]string{}
 	mainReady := false
 	var loadedAt time.Time
 	var totalBody int64
@@ -409,7 +410,6 @@ func (r *Runner) collect(
 							q.received = true
 							q.response.Status = e.ResponseStatusCode
 							q.response.StatusText = e.ResponseStatusText
-							q.response.URL = e.Request.URL
 							q.response.Headers = make(map[string]string, len(e.ResponseHeaders))
 
 							for _, h := range e.ResponseHeaders {
@@ -420,22 +420,32 @@ func (r *Runner) collect(
 						return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
 					}
 
-					rejection, lookupErr := p.check(eventCtx, e.Request.URL)
+					targetURL, rejection, lookupErr := p.check(eventCtx, e.Request.URL)
 
 					// Even a timed-out lookup needs a reply to resume Chromium.
 					replyCtx, cancelReply := command(m.Session)
 					defer cancelReply()
 
 					if lookupErr == nil && rejection == nil {
-						return fetch.ContinueRequest(e.RequestID).
-							WithInterceptResponse(true).
-							Do(replyCtx)
+						resume := fetch.ContinueRequest(e.RequestID).WithInterceptResponse(true)
+						if targetURL != e.Request.URL {
+							// Chromium reports the original URL in response events
+							// even when Fetch overrides the destination.
+							key := m.Session + ":" + string(e.NetworkID)
+							if q := requests[key]; q != nil && q.response.URL == e.Request.URL {
+								q.response.URL = targetURL
+							} else if e.NetworkID != "" {
+								pendingTargets[key] = targetURL
+							}
+							resume = resume.WithURL(targetURL)
+						}
+						return resume.Do(replyCtx)
 					}
 
 					// Ignore Network events for requests that never reached the site.
 					if e.NetworkID != "" {
 						key := m.Session + ":" + string(e.NetworkID)
-						blocked[key] = true
+						pendingTargets[key] = ""
 						delete(requests, key)
 					}
 
@@ -488,8 +498,13 @@ func (r *Runner) collect(
 						return nil
 					}
 					key := m.Session + ":" + string(e.RequestID)
-					if blocked[key] {
-						return nil
+					requestURL := e.Request.URL
+					if target, ok := pendingTargets[key]; ok {
+						delete(pendingTargets, key)
+						if target == "" {
+							return nil
+						}
+						requestURL = target
 					}
 					if len(e.Request.URL) > r.Config.URLBytesMax {
 						return &capture.Failure{Code: "url_limit"}
@@ -514,7 +529,7 @@ func (r *Runner) collect(
 						id:      e.RequestID,
 						main:    e.FrameID == frame && e.Type == network.ResourceTypeDocument,
 						response: archive.Response{
-							URL:          e.Request.URL,
+							URL:          requestURL,
 							Method:       e.Request.Method,
 							Time:         at,
 							ResourceType: string(e.Type),

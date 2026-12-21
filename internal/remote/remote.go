@@ -292,9 +292,14 @@ func (r *Runner) policy(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	l, err := link.Parse(p.Link)
+	if err != nil {
+		http.Error(w, "invalid policy link", 400)
+		return
+	}
 	reason, err := r.DB.Policy(
 		req.Context(),
-		p.Prefix,
+		l,
 		r.Config.AllowlistOnly,
 	)
 	if err != nil {

@@ -19,7 +19,7 @@ import (
 	"time"
 	"uuid"
 
-	whatwg "github.com/nlnwa/whatwg-url/url"
+	"github.com/seriouscoder43/webshot/internal/link"
 )
 
 // Response holds one captured response for replay. The crawler normalizes
@@ -155,21 +155,16 @@ func timestamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-func surt(raw string) string {
-	u, err := whatwg.Parse(raw)
-	if err != nil || (u.Scheme() != "http" && u.Scheme() != "https") {
-		return raw
-	}
-
-	h := strings.Split(strings.TrimRight(u.Hostname(), "."), ".")
+func surt(hostname, port, target string) string {
+	h := strings.Split(hostname, ".")
 	slices.Reverse(h)
 	host := strings.Join(h, ",")
 
-	if u.Port() != "" {
-		host += ":" + u.Port()
+	if port != "" {
+		host += ":" + port
 	}
 
-	return host + ")" + u.Pathname() + u.Search()
+	return host + ")" + target
 }
 
 func record(
@@ -269,9 +264,18 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 		first = e.Redirects[0].Time
 	}
 
-	responses := append([]Response{}, e.Redirects...)
-	responses = append(responses, e.Main)
-	responses = append(responses, e.Resources...)
+	// Keep the replay URL, content hash and record targets in sync without
+	// changing the caller's exchange. Body bytes and headers stay shared.
+	e.Redirects = slices.Clone(e.Redirects)
+	e.Resources = slices.Clone(e.Resources)
+	responses := make([]*Response, 0, len(e.Redirects)+1+len(e.Resources))
+	for i := range e.Redirects {
+		responses = append(responses, &e.Redirects[i])
+	}
+	responses = append(responses, &e.Main)
+	for i := range e.Resources {
+		responses = append(responses, &e.Resources[i])
+	}
 	sort.SliceStable(
 		responses,
 		func(i, j int) bool {
@@ -280,7 +284,7 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 	)
 	var warc bytes.Buffer
 	var lines []string
-	appendRecord := func(r Response, raw []byte) error {
+	appendRecord := func(r Response, key string, raw []byte) error {
 		compressed, err := gzipMember(ctx, raw)
 		if err != nil {
 			return err
@@ -300,7 +304,7 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 		}
 		lines = append(
 			lines,
-			surt(r.URL)+" "+r.Time.UTC().Format("20060102150405")+" "+
+			key+" "+r.Time.UTC().Format("20060102150405")+" "+
 				string(jsonBytes(index)),
 		)
 		warc.Write(compressed)
@@ -309,10 +313,17 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 	}
 	urls := map[string]any{}
 
-	for _, r := range responses {
+	for _, response := range responses {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
+		u, err := link.ParseRequest(response.URL)
+		if err != nil {
+			return Result{}, err
+		}
+		response.URL = u.Href()
+		r := *response
+		target := u.RequestURI()
 		statusText := r.StatusText
 		if statusText == "" {
 			statusText = http.StatusText(int(r.Status))
@@ -359,6 +370,7 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 
 		if err := appendRecord(
 			r,
+			surt(u.Host, u.Port, target),
 			record(
 				"response",
 				r.URL,
@@ -374,11 +386,6 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 			return Result{}, err
 		}
 
-		u, err := whatwg.Parse(r.URL)
-		if err != nil {
-			return Result{}, err
-		}
-
 		method := r.Method
 		if method == "" {
 			method = "GET"
@@ -390,8 +397,8 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 			nil,
 			"%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: webshotd\r\n\r\n",
 			method,
-			u.Pathname()+u.Search(),
-			u.Host(),
+			target,
+			u.Authority(),
 		)
 		requestGZ, err := gzipMember(
 			ctx,
@@ -424,9 +431,13 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 		urls[r.URL] = info
 	}
 
-	seed := e.SeedURL
-	if seed == "" {
-		seed = e.Main.URL
+	seed := e.Main.URL
+	if e.SeedURL != "" {
+		u, err := link.ParseRequest(e.SeedURL)
+		if err != nil {
+			return Result{}, err
+		}
+		seed = u.Href()
 	}
 
 	pageinfo := jsonBytes(
@@ -448,6 +459,7 @@ func Build(ctx context.Context, e Exchange, stdout, stderr string) (Result, erro
 
 	if err := appendRecord(
 		info,
+		info.URL,
 		record(
 			"resource",
 			info.URL,

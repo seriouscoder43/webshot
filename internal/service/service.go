@@ -173,7 +173,7 @@ func (s *Service) Create(
 
 	j, created, err := s.DB.CreateJob(
 		ctx,
-		l.Key,
+		l,
 		s.Config.LinkRatelimit,
 		s.Config.Crawler.JobTimeout(),
 	)
@@ -324,7 +324,7 @@ func (s *Service) run(
 	var reason string
 	reason, runErr = s.DB.Policy(
 		ctx,
-		l.Prefix(),
+		l,
 		s.Config.AllowlistOnly,
 	)
 	if runErr != nil {
@@ -365,7 +365,7 @@ func (s *Service) run(
 	// Identical content for the same normalized link reuses its existing capture ID.
 	result, runErr = s.DB.ByHash(
 		ctx,
-		l.Key,
+		l,
 		a.Hash,
 	)
 	if runErr != nil {

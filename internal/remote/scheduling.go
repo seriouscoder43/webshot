@@ -202,7 +202,7 @@ func (r *Runner) checkPolicy(ctx context.Context, a store.Attempt, lock *store.A
 	if err != nil {
 		return failBeforeStart(ctx, lock, err)
 	}
-	reason, err := r.DB.Policy(ctx, l.Prefix(), r.Config.AllowlistOnly)
+	reason, err := r.DB.Policy(ctx, l, r.Config.AllowlistOnly)
 	if err != nil {
 		return err
 	}

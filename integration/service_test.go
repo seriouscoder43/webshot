@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -164,9 +165,8 @@ func request(
 	status int,
 ) []byte {
 	t.Helper()
-	var reader io.Reader
-
-	if body != nil {
+	reader, raw := body.(io.Reader)
+	if body != nil && !raw {
 		b, e := json.Marshal(body)
 		if e != nil {
 			t.Fatal(e)
@@ -286,6 +286,13 @@ func TestRoutes(t *testing.T) {
 		},
 		{
 			"GET",
+			"/v1/capture?link=example.com./news",
+			nil,
+			400,
+			"link: invalid parameter",
+		},
+		{
+			"GET",
 			"/v1/capture?link=example.com&page_token=bad",
 			nil,
 			400,
@@ -311,6 +318,13 @@ func TestRoutes(t *testing.T) {
 			map[string]string{},
 			400,
 			"invalid request body",
+		},
+		{
+			"POST",
+			"/v1/capture",
+			map[string]string{"link": "https://example.com./news"},
+			400,
+			"invalid parameter",
 		},
 		{
 			"POST",
@@ -370,6 +384,62 @@ func TestRoutes(t *testing.T) {
 		map[string]string{"link": "example.com"},
 		404,
 	)
+}
+
+func TestCaptureLinkIdentity(t *testing.T) {
+	t.Parallel()
+	// Identical content should only be reused for the same capture key.
+	f := newFixture(t, func(_ context.Context, l link.Link) (archive.Result, error) {
+		return archive.Result{WACZ: []byte("archive"), Hash: make([]byte, 32), ReplayURL: l.URL(true)}, nil
+	})
+	get := func(path string, out any) {
+		t.Helper()
+		b := request(t, f.public.URL, "GET", path, nil, 200)
+		if err := json.Unmarshal(b, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := map[string]uuid.UUID{}
+	for _, tc := range []struct{ raw, key string }{
+		{"example.com/news//", "example.com/news/"},
+		{"example.com/news", "example.com/news"},
+		{"example.com//a///b//?next=/a/", "example.com/a/b/?next=/a/"},
+		{"example.com/a/b/?next=/a", "example.com/a/b/?next=/a"},
+		{"example.com/a/b/?next=/a//", "example.com/a/b/?next=/a//"},
+	} {
+		j := create(t, f, tc.raw)
+		finished := terminal(t, f, j.ID)
+		if finished.Status != "succeeded" || finished.Result == nil {
+			t.Fatalf("%q: %+v", tc.raw, finished)
+		}
+		id := finished.Result.ID
+		var job store.Job
+		get("/v1/capture/jobs/"+j.ID.String(), &job)
+		stored, err := f.db.ByID(t.Context(), id)
+		if err != nil || stored == nil || stored.Link != tc.key || stored.ReplayURL != "https://"+tc.key ||
+			j.Link != tc.key || job.Result == nil || job.Result.Link != tc.key || job.Result.ID != id {
+			t.Fatalf("%q: job=%+v capture=%+v err=%v", tc.raw, job, stored, err)
+		}
+		for _, raw := range []string{tc.raw, tc.key} {
+			var page store.Page
+			get("/v1/capture?link="+url.QueryEscape(raw), &page)
+			if len(page.Items) != 1 || page.Items[0].ID != id {
+				t.Fatalf("exact search for %q: %+v", raw, page)
+			}
+		}
+		if again := create(t, f, tc.key); again.ID != j.ID {
+			t.Fatalf("%q and %q produced different jobs", tc.raw, tc.key)
+		}
+		ids[tc.key] = id
+	}
+	if f.objects.count() != len(ids) {
+		t.Fatal("distinct keys shared an archive")
+	}
+	var page store.Page
+	get("/v1/capture/prefix?prefix="+url.QueryEscape("example.com/news//"), &page)
+	if len(page.Items) != 1 || page.Items[0].Link != "example.com/news/" || page.Items[0].ID != ids["example.com/news/"] {
+		t.Fatalf("prefix search: %+v", page)
+	}
 }
 
 func TestConcurrentRateLimit(t *testing.T) {
@@ -639,9 +709,38 @@ func TestJobFailures(t *testing.T) {
 	}
 }
 
+func TestPolicyUnicode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	for _, invalid := range []string{"\xff", `\ud800`} {
+		body := `{"link":"example.com/` + invalid + `"}`
+		request(t, f.admin.URL, "POST", "/v1/denylist/check", strings.NewReader(body), 400)
+		request(t, f.public.URL, "POST", "/v1/capture", strings.NewReader(body), 400)
+	}
+
+	request(t, f.admin.URL, "POST", "/v1/denylist/deny-and-purge",
+		strings.NewReader(`{"link":"example.com/cafe\u0301"}`), 202)
+	for _, path := range []string{"café", "cafe\u0301"} {
+		body := map[string]string{"link": "example.com/" + path}
+		request(t, f.admin.URL, "POST", "/v1/denylist/check", body, 403)
+		request(t, f.public.URL, "POST", "/v1/capture", body, 403)
+	}
+}
+
 func TestPolicyAndPurge(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
+	for _, tc := range []struct {
+		action, raw string
+		status      int
+	}{
+		{"add", "example.com/img//logo.svg", 204},
+		{"check", "example.com/img//logo.svg?size=2", 204},
+		{"check", "example.com/img/logo.svg", 204},
+		{"check", "example.com./img/logo.svg", 400},
+	} {
+		request(t, f.admin.URL, "POST", "/v1/allowlist/"+tc.action, map[string]string{"link": tc.raw}, tc.status)
+	}
 	j := terminal(
 		t,
 		f,
@@ -735,7 +834,7 @@ func TestDeduplication(t *testing.T) {
 		create(
 			t,
 			f,
-			"example.com",
+			"example.com/news//",
 		).ID,
 	)
 
@@ -752,7 +851,7 @@ func TestDeduplication(t *testing.T) {
 		create(
 			t,
 			f,
-			"example.com",
+			"example.com/news/",
 		).ID,
 	)
 	if first.Result == nil || second.Result == nil ||
@@ -1031,10 +1130,11 @@ func TestDatabaseFaultRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 
+	l := mustLink(t, "example.com")
 	started := time.Now()
 	_, e := faulted.LinkPage(
 		ctx,
-		"example.com",
+		l,
 		"",
 		2,
 	)
@@ -1049,7 +1149,7 @@ func TestDatabaseFaultRecovery(t *testing.T) {
 	for time.Now().Before(until) {
 		if _, e = faulted.LinkPage(
 			t.Context(),
-			"example.com",
+			l,
 			"",
 			2,
 		); e == nil {

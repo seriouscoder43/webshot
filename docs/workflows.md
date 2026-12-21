@@ -1,6 +1,6 @@
 # Development and verification
 
-Run [project tasks](../devenv.nix) from the repository root.
+Run project tasks from the repository root.
 
 ```sh
 devenv tasks run proj:check     # Check Go formatting, run vet and test with -race
@@ -11,9 +11,8 @@ devenv tasks run proj:devTest   # Run the full suite against the deployment
 ## Local deployment
 
 `proj:devUp` builds native images and starts a hardware-accelerated
-[QEMU guest](../deploy/cluster/vm.nix) with single-node k3s and a registry.
-It [checks readiness](../cmd/proj/cluster.go) on every run, pushes images,
-runs `helmfile -e dev sync` and starts [port forwarding](../cmd/proj/forward.go).
+QEMU guest with single-node k3s and a registry. It checks readiness on every
+run, pushes images, runs `helmfile -e dev sync` and starts port forwarding.
 
 Open the public `webshotd` URL for capture and replay. Startup needs free
 loopback ports for the public API, admin API, SeaweedFS S3
@@ -22,10 +21,9 @@ after rollouts. Logs are in `build/dev/webshotd-forward/`.
 
 The VM uses dedicated SSH keys and pinned host keys, with no shared host
 directories, agent forwarding or host Docker access. SSH tunnels expose the
-Kubernetes API and registry on loopback. Startup adds the
-[dev context](../deploy/values/dev.yaml) to `~/.kube/config` and preserves
-the current selection. [vm.json](../deploy/cluster/vm.json) sets ports,
-CPU, memory and disk size. Stop the VM before applying a changed definition.
+Kubernetes API and registry on loopback. Startup adds the dev context to
+`~/.kube/config` and preserves the current selection. Stop the VM before
+applying changes to its ports, CPU, memory or disk size.
 
 Local volumes survive Pod rollouts.
 
@@ -54,9 +52,8 @@ directly.
 - `go test ./deploy` uses Helm to check dev and production manifests offline.
 - `-tags integration` starts a local PostgreSQL process for database tests.
 - `-tags integration,browserintegration` adds browser tests. Run
-  `proj:devForwardStop` first and `proj:devForward` afterward. The
-  [fixtures](../integration/browser_fixture_test.go) need free loopback ports
-  for the [APIs](../integration/browser_test.go) and S3.
+  `proj:devForwardStop` first and `proj:devForward` afterward. The fixtures
+  need free loopback ports for the APIs and S3.
 
 Pass browser flags after `-args`. Use `-browser-url` and `-browser-admin` to
 change API ports. The S3 port is fixed. Use `-browser-context`,
@@ -66,7 +63,7 @@ kubeconfig and generated host configuration.
 ## Helm releases
 
 Preview manifests with `helmfile -e dev template`. After pushing images,
-redeploy with `helmfile -e dev sync`. [Helmfile](../helmfile.yaml.gotmpl)
+redeploy with `helmfile -e dev sync`. Helmfile
 installs Cilium in dev and CI and cert-manager when `certManager.install`
 is enabled. It waits for readiness and Job completion. Failures stop the sync.
 
@@ -87,35 +84,34 @@ is enabled. It waits for readiness and Job completion. Failures stop the sync.
 
 ## Images and cleanup
 
-`proj:devBuild` and `proj:prodBuild` use [Nix](../deploy/build.nix) to build
+`proj:devBuild` and `proj:prodBuild` use Nix to build
 native OCI archives. Nix keeps the latest successful image bundle and VM
 through the garbage collection roots `build/images/bundle` and
 `build/dev/vm/runner`. The `-inputs` links retain their build dependencies.
 
-Dev and CI [push with Skopeo](../cmd/proj/images.go) when an image or its
+Dev and CI push with Skopeo when an image or its
 digest record is missing. A digest mismatch or failed push stops the task.
 Once all images match, the task atomically replaces `build/dev/images.yaml`.
 
 Preview obsolete Webshot images with `proj:devCleanPreview`. Run `proj:devClean`
-to remove unused node images and registry manifests. [Cleanup](../cmd/proj/clean.go)
+to remove unused node images and registry manifests. Cleanup
 protects Helm, Pod and runtime references and the current build, including
 partial pushes. It stops the registry for garbage collection and restarts it.
 Avoid concurrent builds, Helmfile syncs and registry writes.
 
 ## Hosted CI and dependency scans
 
-[GitHub Actions](../.github/workflows/ci.yml) runs `proj:ci`.
-`proj:ciUp` uses [kind](../deploy/cluster/kind.yaml) and a
-[registry](../deploy/registry/compose.yaml) on the runner's rootful Docker
+GitHub Actions runs `proj:ci`.
+`proj:ciUp` uses kind and a registry on the runner's rootful Docker
 daemon. CI runs vet, scans and the full suite, then
 exports native image bundles for [production publishing](selfhost.md).
 
 `proj:vulncheck` fails on findings. `proj:ciVulncheck` reports them as warnings.
 Both require network access and fail on scan or configuration errors.
 They check reachable Go code with govulncheck, pinned npm packages against
-OSV and [image runtime dependencies](../cmd/proj/imagescan.go) against NVD.
+OSV and image runtime dependencies against NVD.
 
-Resolve ambiguous NVD vendors in [product mappings](../deploy/security/nvd-products.yaml).
-For [exceptions](../deploy/security/vulncheck-exceptions.yaml), specify the
-package version, CVEs, reason, public evidence and expiry. Stale mappings,
-expired exceptions and CVEs that no longer match fail the scan.
+Resolve ambiguous NVD vendors in product mappings.
+For exceptions, specify the package version, CVEs, reason, public evidence
+and expiry. Stale mappings, expired exceptions and CVEs that no longer
+match fail the scan.

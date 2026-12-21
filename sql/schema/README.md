@@ -1,8 +1,8 @@
 # Postgres Schema Management
 
 The `webshot-migrate-<hash>` Job runs `pgmigrate` for the capture metadata and
-shared state databases. `webshotd` and `egressd` check
-[schema versions](../../docs/contracts.md#sql-contracts) at startup.
+shared state databases. At startup, [schema versions](../../docs/contracts.md#sql-contracts)
+are checked by `webshotd` and `egressd`.
 
 ## Layout
 

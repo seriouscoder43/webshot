@@ -13,7 +13,8 @@ import (
 )
 
 // RequestPurge commits the deny rule and purge request together before webshotd returns 202.
-func (s *Store) RequestPurge(ctx context.Context, prefix string) error {
+func (s *Store) RequestPurge(ctx context.Context, l link.Link) error {
+	prefix := l.Prefix()
 	return pgx.BeginFunc(ctx, s.Shared, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(
 			ctx,

@@ -48,10 +48,10 @@ type Options struct {
 	URLBytesMax    int   `json:"url_bytes_max"`
 }
 
-// PolicyRequest Policy prefix derived from the browser request URL.
+// PolicyRequest Link to check before a browser request.
 type PolicyRequest struct {
-	// Prefix Policy prefix with reversed hostname labels followed by the path.
-	Prefix string `json:"prefix"`
+	// Link Normalized hostname and path without the query.
+	Link string `json:"link"`
 }
 
 // PolicyResponse Capture policy decision from webshotd.
