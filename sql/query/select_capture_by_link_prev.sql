@@ -3,10 +3,13 @@ select
     created_at
 from capture
 where
-    link = $1
+    reverse(host) || '.' = reverse($1) || '.'
+    and left(policy_path || link_suffix, 256) = left($2, 256)
+    and hashtextextended(link, 0) = hashtextextended($1 || $2, 0)
+    and link = $1 || $2
     and (
-        created_at > $3
-        or (created_at = $3 and id < $4)
+        created_at > $4
+        or (created_at = $4 and id < $5)
     )
 order by created_at asc, id desc
-limit $2
+limit $3

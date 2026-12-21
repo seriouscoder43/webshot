@@ -65,7 +65,8 @@ Plan a migration for any resources you already manage outside Helm.
 | `credentials.egress` | `shared-dsn` | `egressd` |
 | `credentials.migration` | `capture-dsn`, `shared-dsn` | migration Job |
 
-Both databases must exist and accept writes on their primary endpoints.
+Both databases must exist and accept writes
+on their primary endpoints. The initial migrations require `ltree`.
 Only the migration role changes schemas. At startup, both schema versions
 are checked by `webshotd`. Only the shared state database is checked by
 `egressd`. The `egressd` database role must own no schemas or tables.
@@ -235,15 +236,6 @@ Pod startup and upload when sizing the overhead. Monitor
 `capture_queue_pending` and the [`capture.wait` span](observability.md#reading-a-capture-trace)
 for queue delays.
 
-The prefix tree migrations for capture metadata and shared state rebuild
-affected trees from the stored keys. Keep `webshotd` and `egressd`
-stopped until both migrations finish. Older binaries encode long URL
-components differently and can match unrelated paths.
-
-The purge migrations add `archive_deletion` to capture metadata and
-`purge_request` to shared state. Give the `webshotd` role select, insert,
-update and delete access to both tables before restarting `webshotd` and `egressd`.
-Resubmit any unfinished purges from older releases through the admin endpoint.
 The migrations leave existing deny rules alone.
 
 After the upgrade, a `deny-and-purge` request is accepted once the deny

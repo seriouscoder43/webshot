@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
-	"github.com/seriouscoder43/webshot/sql"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -108,7 +107,8 @@ func TestPrefixTreeMigration(t *testing.T) {
 			for id, l := range rows {
 				if _, err := conn.Exec(
 					ctx,
-					sql.Query("insert_capture"),
+					`insert into capture (id, link, prefix_key, prefix_tree, content_sha256, replay_url)
+					 values ($1, $2, $3, text2ltree($4), $5, $6)`,
 					id,
 					l.Key,
 					l.Prefix(),
@@ -120,8 +120,9 @@ func TestPrefixTreeMigration(t *testing.T) {
 				}
 			}
 		case "schema/shared_state_db/migrations/V0006__prefix_tree.sql":
-			for _, name := range []string{"insert_allowlist_prefix", "insert_denylist_prefix"} {
-				if _, err := conn.Exec(ctx, sql.Query(name), joined.Prefix(), oldTree, "test"); err != nil {
+			for _, table := range []string{"host_allowlist", "host_denylist"} {
+				if _, err := conn.Exec(ctx, `insert into `+table+` (prefix_key, prefix_tree, reason)
+					values ($1, text2ltree($2), 'test')`, joined.Prefix(), oldTree); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -141,5 +142,63 @@ func TestPrefixTreeMigration(t *testing.T) {
 		if listed, err := db.Listed(ctx, split, allow); err != nil || listed {
 			t.Fatalf("migrated policy matched a different path: %v", err)
 		}
+	}
+}
+
+func TestCompactLinksMigration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const replay = "https://redirect.example.com/article"
+	const prefix = "com.example.www/news"
+	rows := []struct {
+		id                 uuid.UUID
+		host, path, suffix string
+	}{
+		{uuid.New(), "example.com", "", ""},
+		{uuid.New(), "example.com", "", "/?"},
+		{uuid.New(), "www.example.com", "/news", "/?edition=2/3"},
+		{uuid.New(), "www.example.com", "/news/a.b", "?"},
+	}
+	requestID := uuid.New()
+	db, _ := databaseWithSeed(t, func(path string, conn *pgx.Conn) {
+		exec := func(statement string, args ...any) {
+			t.Helper()
+			if _, err := conn.Exec(ctx, statement, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		switch path {
+		case "schema/capture_meta_db/migrations/V0005__compact_links.sql":
+			for _, row := range rows {
+				l := link.Link{Host: row.host, Path: row.path}
+				exec(`insert into capture (id, link, prefix_key, prefix_tree, content_sha256, replay_url)
+					values ($1, $2, $3, pg_temp.webshot_prefix_tree($3), $4, $5)`,
+					row.id, row.host+row.path+row.suffix, l.Prefix(), make([]byte, 32), replay)
+			}
+		case "schema/shared_state_db/migrations/V0009__compact_links.sql":
+			exec(`insert into host_denylist (prefix_key, prefix_tree, reason)
+				values ($1, pg_temp.webshot_prefix_tree($1), 'test')`, prefix)
+			exec(`insert into purge_request (id, prefix_key, traceparent, ready_at)
+				values ($1, $2, 'trace', '2000-01-01 UTC')`, requestID, prefix)
+		}
+	})
+	for _, row := range rows {
+		var host, path, suffix, key, replayURL string
+		err := db.Capture.QueryRow(ctx, `
+			select host, policy_path, link_suffix, link, replay_url from capture where id = $1
+		`, row.id).Scan(&host, &path, &suffix, &key, &replayURL)
+		if err != nil || host != row.host || path != row.path || suffix != row.suffix ||
+			key != row.host+row.path+row.suffix || replayURL != replay {
+			t.Errorf("migrated capture %s: %q %q %q %q %q, %v", row.id, host, path, suffix, key, replayURL, err)
+		}
+	}
+	var readyAt time.Time
+	err := db.Shared.QueryRow(ctx, "select ready_at from purge_request where id = $1", requestID).Scan(&readyAt)
+	if err != nil || !readyAt.Equal(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("migrated claim time: %v, %v", readyAt, err)
+	}
+	p, err := db.ClaimPurge(ctx, time.Minute)
+	if err != nil || p == nil || p.ID != requestID || p.Prefix != prefix || p.Traceparent != "trace" {
+		t.Fatalf("migrated request: %+v, %v", p, err)
 	}
 }

@@ -5,7 +5,8 @@ package integration
 import (
 	"context"
 	"errors"
-	"strings"
+	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func TestPurgeRequest(t *testing.T) {
 
 	// A failure to persist the request must roll back the deny rule too.
 	if _, err := db.Shared.Exec(ctx, `
-		alter table purge_request add constraint reject_prefix check (prefix_key <> 'com.example/rejected')
+		alter table purge_request add constraint reject_request check (false)
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,9 @@ func TestPurgeRequest(t *testing.T) {
 	}
 	if listed, err := db.Listed(ctx, rejected, false); err != nil || listed {
 		t.Fatalf("deny rule after rejected purge: listed=%v err=%v", listed, err)
+	}
+	if _, err := db.Shared.Exec(ctx, "alter table purge_request drop constraint reject_request"); err != nil {
+		t.Fatal(err)
 	}
 
 	// A new request for the same prefix can arrive as a replica finishes
@@ -273,61 +277,101 @@ func TestLongSegmentPurgeAndPolicy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db, c := database(t)
-	base := "example.com/" + strings.Repeat("a", 127)
-	parse := func(raw string) link.Link {
-		t.Helper()
-		l, err := link.Parse(raw)
+	for _, width := range []int{139, 255, 256, 257, 4096} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			const start = "example.com/"
+			base := start + urlPart(width-len(start))
+			parent := mustLink(t, base)
+			child := mustLink(t, base+"/child")
+			longer := mustLink(t, base+"child")
+			childID, longerID := uuid.New(), uuid.New()
+			for id, l := range map[uuid.UUID]link.Link{childID: child, longerID: longer} {
+				if _, err := db.Insert(ctx, id, l, make([]byte, 32), l.URL(true), c.AllowlistOnly); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, tc := range []struct {
+				prefix link.Link
+				want   uuid.UUID
+			}{
+				{parent, childID},
+				{child, childID},
+				{longer, longerID},
+			} {
+				ids, err := db.PurgeIDs(ctx, tc.prefix.Prefix(), 10)
+				if err != nil || len(ids) != 1 || ids[0] != tc.want {
+					t.Errorf("purge selected %v, want only %v: %v", ids, tc.want, err)
+				}
+			}
+			for _, allow := range []bool{false, true} {
+				if err := db.AddPrefix(ctx, parent, allow); err != nil {
+					t.Fatal(err)
+				}
+				if listed, err := db.Listed(ctx, child, allow); err != nil || !listed {
+					t.Fatalf("child missed parent policy: %v", err)
+				}
+				if listed, err := db.Listed(ctx, longer, allow); err != nil || listed {
+					t.Fatalf("longer segment inherited parent policy: %v", err)
+				}
+				for _, l := range []link.Link{child, longer} {
+					if err := db.AddPrefix(ctx, l, allow); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPolicyAndPurgeBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, _ := database(t)
+	tests := []struct {
+		raw        string
+		host, path bool
+	}{
+		{"example.com", true, false},
+		{"example.com/news/?q=1", true, true},
+		{"example.com/news/a.b", true, true},
+		{"example.com/news.html", true, false},
+		{"example.com/News", true, false},
+		{"example.com/news%2Fchild", true, false},
+		{"a.b.example.com/news", true, false},
+		{"badexample.com/news", false, false},
+		{"example.com.org/news", false, false},
+	}
+	ids := make([]uuid.UUID, len(tests))
+	for i, tc := range tests {
+		l := mustLink(t, tc.raw)
+		ids[i] = uuid.New()
+		if _, err := db.Insert(ctx, ids[i], l, make([]byte, 32), l.URL(true), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, raw := range []string{"example.com/news/?ignored", "example.com/"} {
+		rule := mustLink(t, raw)
+		if err := db.AddPrefix(ctx, rule, true); err != nil {
+			t.Fatal(err)
+		}
+		purge, err := db.PurgeIDs(ctx, rule.Prefix(), len(tests))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return l
-	}
-
-	parent := parse(base)
-	child := parse(base + "/child")
-	longer := parse(base + "child")
-	childID, longerID := uuid.New(), uuid.New()
-	for id, l := range map[uuid.UUID]link.Link{childID: child, longerID: longer} {
-		if _, err := db.Insert(
-			ctx,
-			id,
-			l,
-			make([]byte, 32),
-			l.URL(true),
-			c.AllowlistOnly,
-		); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	for _, tc := range []struct {
-		prefix link.Link
-		want   uuid.UUID
-	}{
-		{parent, childID},
-		{child, childID},
-		{longer, longerID},
-	} {
-		ids, err := db.PurgeIDs(ctx, tc.prefix.Prefix(), 10)
-		if err != nil || len(ids) != 1 || ids[0] != tc.want {
-			t.Errorf("purge for %q selected %v, want only %v: %v", tc.prefix.Key, ids, tc.want, err)
-		}
-	}
-
-	for _, allow := range []bool{false, true} {
-		if err := db.AddPrefix(ctx, parent, allow); err != nil {
-			t.Fatal(err)
-		}
-		if listed, err := db.Listed(ctx, child, allow); err != nil || !listed {
-			t.Fatalf("child missed parent policy: %v", err)
-		}
-		if listed, err := db.Listed(ctx, longer, allow); err != nil || listed {
-			t.Fatalf("longer segment inherited parent policy: %v", err)
-		}
-		for _, l := range []link.Link{child, longer} {
-			if err := db.AddPrefix(ctx, l, allow); err != nil {
-				t.Fatal(err)
+		for i, tc := range tests {
+			want := tc.path
+			if rule.PolicyPath() == "" {
+				want = tc.host
 			}
+			listed, err := db.Listed(ctx, mustLink(t, tc.raw), true)
+			selected := slices.Contains(purge, ids[i])
+			if err != nil || listed != want || selected != want {
+				t.Errorf("rule %s for %s: listed=%v purge=%v want %v: %v", raw, tc.raw, listed, selected, want, err)
+			}
+		}
+		if err := db.RemoveAllow(ctx, rule); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -344,7 +388,12 @@ func TestPurgeDuringPublication(t *testing.T) {
 		testPurgeDuringPublication(t, "edition."+article, "example.com", true)
 	})
 	t.Run("deep prefix", func(t *testing.T) {
-		testPurgeDuringPublication(t, article, "example.com/news/daily/2026/12/19", true)
+		prefix := "example.com/news/daily/2026/12/19/region/city"
+		testPurgeDuringPublication(t, prefix+"/article", prefix, true)
+	})
+	t.Run("long prefix", func(t *testing.T) {
+		prefix := "example.com/" + urlPart(3521)
+		testPurgeDuringPublication(t, prefix+"/article", prefix, true)
 	})
 }
 

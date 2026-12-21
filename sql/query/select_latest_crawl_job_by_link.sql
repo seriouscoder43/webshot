@@ -11,6 +11,6 @@ select
     result_created_at,
     result_capture_id
 from crawl_job
-where link = $1
+where hashtextextended(link, 0) = hashtextextended($1, 0) and link = $1
 order by created_at desc, id desc
 limit 1;

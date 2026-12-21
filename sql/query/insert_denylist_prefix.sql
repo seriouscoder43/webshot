@@ -1,6 +1,8 @@
--- $1: prefix_key (text)
--- $2: prefix_tree as text (ltree input)
--- $3: reason (text)
-insert into host_denylist (prefix_key, prefix_tree, reason)
-values ($1, text2ltree($2), $3)
-on conflict (prefix_key) do nothing
+-- Serialize equal hash keys before the exclusion check. Otherwise concurrent
+-- speculative inserts can try to read a discarded TOAST value.
+insert into host_denylist (prefix_key, reason)
+select
+    $1,
+    $2
+from pg_advisory_xact_lock(735495, hashtext($1))
+on conflict on constraint host_denylist_prefix_excl do nothing

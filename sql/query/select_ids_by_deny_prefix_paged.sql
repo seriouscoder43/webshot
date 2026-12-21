@@ -1,7 +1,10 @@
--- $1: deny prefix_tree as text (ltree input)
--- $2: page size
+-- A path rule covers only this host and complete path components.
 select id
 from capture
-where prefix_tree <@ text2ltree($1)
+where
+    reverse(host) || '.' = reverse($1) || '.'
+    and left(policy_path || link_suffix, 256) >= left($2, 256)
+    and ($3::text is null or left(policy_path || link_suffix, 256) <= left($3, 256))
+    and (policy_path = $2 or starts_with(policy_path, $2 || '/'))
 order by created_at desc, id asc
-limit $2
+limit $4

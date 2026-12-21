@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 	"uuid"
@@ -66,7 +67,7 @@ func decodeCursor(token string, prefix *string) (*cursor, error) {
 		if c.T == nil || c.Prefix != nil || c.Link != nil {
 			return nil, ErrCursor
 		}
-	} else if c.Prefix == nil || *c.Prefix != *prefix || c.Link == nil {
+	} else if c.Prefix == nil || *c.Prefix != *prefix || c.Link == nil || !strings.HasPrefix(*c.Link, *prefix) {
 		return nil, ErrCursor
 	}
 
@@ -108,13 +109,14 @@ func boundary(
 
 func (s *Store) rowsForLink(
 	ctx context.Context,
-	key string,
+	host, key string,
 	limit int,
 	c *cursor,
 ) ([]Capture, error) {
 	name := "select_capture_by_link_first"
 	args := []any{
-		key,
+		host,
+		key[len(host):],
 		limit,
 	}
 
@@ -169,6 +171,7 @@ func (s *Store) LinkPage(
 	// Read one extra row to detect another page in the requested direction.
 	rows, err := s.rowsForLink(
 		ctx,
+		l.Host,
 		l.Key,
 		limit+1,
 		c,
@@ -222,14 +225,15 @@ func (s *Store) LinkPage(
 
 func (s *Store) prefixLinks(
 	ctx context.Context,
-	prefix string,
+	l link.Link,
 	limit int,
 	from, direction string,
 ) ([]string, error) {
 	name := "select_distinct_links_by_prefix_first"
 	args := []any{
-		prefix,
-		link.PrefixUpper(prefix),
+		l.Host,
+		l.RequestURI(),
+		link.PrefixUpper(l.RequestURI()),
 	}
 
 	if direction != "" {
@@ -281,6 +285,7 @@ func (s *Store) PrefixPage(
 		if c.T != nil {
 			rows, e := s.rowsForLink(
 				ctx,
+				l.Host,
 				*c.Link,
 				1,
 				c,
@@ -300,7 +305,7 @@ func (s *Store) PrefixPage(
 
 		links, err = s.prefixLinks(
 			ctx,
-			prefix,
+			l,
 			n+1,
 			*c.Link,
 			"previous",
@@ -335,7 +340,7 @@ func (s *Store) PrefixPage(
 
 		more, e := s.prefixLinks(
 			ctx,
-			prefix,
+			l,
 			n,
 			from,
 			dir,
@@ -363,6 +368,7 @@ func (s *Store) PrefixPage(
 
 		rows, e := s.rowsForLink(
 			ctx,
+			l.Host,
 			key,
 			perLink+1,
 			rowCursor,

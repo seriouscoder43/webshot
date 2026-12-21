@@ -4,6 +4,8 @@ select
     id,
     created_at
 from capture
-where link = $1 and content_sha256 = $2
+where
+    hashtextextended(link, 0) = hashtextextended($1, 0)
+    and link = $1 and content_sha256 = $2
 order by created_at desc, id asc
 limit 1

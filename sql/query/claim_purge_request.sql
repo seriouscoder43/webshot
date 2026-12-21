@@ -7,4 +7,10 @@ where
         order by ready_at, id
         limit 1 for update skip locked
     )
-returning id, prefix_key, traceparent;
+returning
+    id,
+    (
+        select prefix_key from host_denylist
+        where id = purge_request.denylist_id
+    ),
+    traceparent;

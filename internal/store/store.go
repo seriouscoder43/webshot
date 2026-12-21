@@ -154,21 +154,15 @@ func (s *Store) Listed(
 	l link.Link,
 	allow bool,
 ) (bool, error) {
-	name := "check_denylist_tree"
+	name := "check_denylist_prefix"
 
 	if allow {
-		name = "check_allowlist_tree"
+		name = "check_allowlist_prefix"
 	}
 
+	prefix := l.Prefix()
 	var yes bool
-	err := s.Shared.QueryRow(
-		ctx,
-		sql.Query(name),
-		link.Tree(l.Prefix()),
-	).
-		Scan(
-			&yes,
-		)
+	err := s.Shared.QueryRow(ctx, sql.Query(name), prefix, link.PolicyKeys(prefix)).Scan(&yes)
 
 	return yes, err
 }
@@ -219,20 +213,13 @@ func (s *Store) AddPrefix(
 	l link.Link,
 	allow bool,
 ) error {
-	prefix := l.Prefix()
 	name, reason := "insert_denylist_prefix", "deny_and_purge"
 
 	if allow {
 		name, reason = "insert_allowlist_prefix", "allowlist_add"
 	}
 
-	_, err := s.Shared.Exec(
-		ctx,
-		sql.Query(name),
-		prefix,
-		link.Tree(prefix),
-		reason,
-	)
+	_, err := s.Shared.Exec(ctx, sql.Query(name), l.Prefix(), reason)
 
 	return err
 }
@@ -513,9 +500,13 @@ func (s *Store) withPublicationLock(
 	)
 }
 
-// Limit the advisory locks per capture insert even for deeply nested
-// paths. Deeper prefixes share a lock but the purge query matches the full tree.
-const purgeLockDepth = 8
+// Deeper rules share the last lock with their descendants. PurgeIDs checks
+// the complete rule after the wait.
+func purgeLockKeys(prefix string) []string {
+	const maxLocks = 8
+	keys := link.PolicyKeys(prefix)
+	return keys[:min(len(keys), maxLocks)]
+}
 
 func (s *Store) Insert(
 	ctx context.Context,
@@ -529,16 +520,15 @@ func (s *Store) Insert(
 		Link:      l.Key,
 		ReplayURL: replay,
 	}
-	prefix := l.Prefix()
-	tree := link.Tree(prefix)
+	path := l.PolicyPath()
 	err := s.withPublicationLock(ctx, id, func(tx pgx.Tx) error {
 		err := tx.QueryRow(
 			ctx,
 			sql.Query("insert_capture"),
 			id,
-			l.Key,
-			prefix,
-			tree,
+			l.Host,
+			path,
+			l.RequestURI()[len(path):],
 			hash,
 			replay,
 		).Scan(&c.ID, &c.CreatedAt)
@@ -551,8 +541,7 @@ func (s *Store) Insert(
 		if _, err := tx.Exec(
 			ctx,
 			sql.Query("lock_capture_purge_shared"),
-			tree,
-			purgeLockDepth,
+			purgeLockKeys(l.Prefix()),
 		); err != nil {
 			return err
 		}
@@ -612,11 +601,11 @@ func (s *Store) CheckPublication(
 // waits out inserts that could have passed the old policy. The following
 // scan sees all captures committed by those transactions.
 func (s *Store) WaitForPublications(ctx context.Context, prefix string) error {
+	keys := purgeLockKeys(prefix)
 	_, err := s.Capture.Exec(
 		ctx,
 		sql.Query("lock_capture_purge"),
-		link.Tree(prefix),
-		purgeLockDepth,
+		keys[len(keys)-1],
 	)
 	return err
 }
@@ -626,12 +615,14 @@ func (s *Store) PurgeIDs(
 	prefix string,
 	limit int,
 ) ([]uuid.UUID, error) {
-	rows, err := s.Capture.Query(
-		ctx,
-		sql.Query("select_ids_by_deny_prefix_paged"),
-		link.Tree(prefix),
-		limit,
-	)
+	host, path := link.SplitPrefix(prefix)
+	name := "select_ids_by_deny_host_paged"
+	args := []any{host, limit}
+	if path != "" {
+		name = "select_ids_by_deny_prefix_paged"
+		args = []any{host, path, link.PrefixUpper(path), limit}
+	}
+	rows, err := s.Capture.Query(ctx, sql.Query(name), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -640,8 +631,8 @@ func (s *Store) PurgeIDs(
 }
 
 const (
-	captureSchemaVersion = 3
-	SharedSchemaVersion  = 5
+	captureSchemaVersion = 4
+	SharedSchemaVersion  = 6
 )
 
 // CheckSchema checks the database schema version at webshotd and egressd startup.

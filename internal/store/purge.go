@@ -20,7 +20,6 @@ func (s *Store) RequestPurge(ctx context.Context, l link.Link) error {
 			ctx,
 			sql.Query("insert_denylist_prefix"),
 			prefix,
-			link.Tree(prefix),
 			"deny_and_purge",
 		); err != nil {
 			return err

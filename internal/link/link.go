@@ -2,7 +2,6 @@
 package link
 
 import (
-	"encoding/hex"
 	"errors"
 	"regexp"
 	"slices"
@@ -147,48 +146,52 @@ func (l Link) URL(https bool) string {
 	return "http://" + l.Key
 }
 
+// PolicyPath ignores the trailing slash and the query. A host rule has no path.
+func (l Link) PolicyPath() string {
+	return strings.TrimSuffix(l.Path, "/")
+}
+
+func reverseLabels(host string) string {
+	labels := strings.Split(host, ".")
+	slices.Reverse(labels)
+	return strings.Join(labels, ".")
+}
+
 // Prefix reverses hostname labels so a parent domain and its subdomains
 // share leading labels. It appends the path for policy matching.
 func (l Link) Prefix() string {
-	labels := strings.Split(l.Host, ".")
-	slices.Reverse(labels)
-
-	return strings.Join(labels, ".") + strings.TrimSuffix(l.Path, "/")
+	return reverseLabels(l.Host) + l.PolicyPath()
 }
 
-// Tree encodes a policy prefix as PostgreSQL ltree labels for ancestor checks.
-// The p marker separates hostname labels from path segments. A c label
-// continues the same component, and x ends it, including an empty component.
-func Tree(prefix string) string {
-	const chunkBytes = 127
+// SplitPrefix recovers the original host and policy path of a stored rule.
+func SplitPrefix(prefix string) (host, path string) {
+	reversed, _, _ := strings.Cut(prefix, "/")
+	return reverseLabels(reversed), prefix[len(reversed):]
+}
 
-	host, path, hasPath := strings.Cut(prefix, "/")
-	var b strings.Builder
-	b.WriteString("h")
-	appendPart := func(s string) {
-		for len(s) > chunkBytes {
-			b.WriteString(".c")
-			b.WriteString(hex.EncodeToString([]byte(s[:chunkBytes])))
-			s = s[chunkBytes:]
+// PolicyKeys returns ancestor keys up to the 256 characters used by the
+// policy indexes. Longer rules share the final key and SQL checks the full
+// component boundary. This bounds the work even for thousands of segments.
+func PolicyKeys(prefix string) []string {
+	const width = 256
+
+	var keys []string
+	inHost := true
+	n := 0
+	for i, r := range prefix {
+		if n == width {
+			return append(keys, prefix[:i])
 		}
 
-		b.WriteString(".x")
-		b.WriteString(hex.EncodeToString([]byte(s)))
-	}
-
-	for label := range strings.SplitSeq(host, ".") {
-		appendPart(label)
-	}
-
-	if hasPath {
-		b.WriteString(".p")
-
-		for part := range strings.SplitSeq(path, "/") {
-			appendPart(part)
+		if r == '/' || (inHost && r == '.') {
+			keys = append(keys, prefix[:i])
+			if r == '/' {
+				inHost = false
+			}
 		}
+		n++
 	}
-
-	return b.String()
+	return append(keys, prefix)
 }
 
 // PrefixUpper returns the exclusive end of a search prefix range in PostgreSQL's C

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -341,32 +342,29 @@ func TestPrefix(t *testing.T) {
 		t.Fatal(l.Prefix())
 	}
 
-	if got := Tree(l.Prefix()); got != "h.x636f6d.x6578616d706c65.p.x50617468" {
-		t.Fatal(got)
-	}
-
-	if Tree("com.example/a") == Tree("com.example/ab") {
-		t.Fatal("prefix segments collided")
+	if host, path := SplitPrefix(l.Prefix()); host != l.Host || path != "/Path" {
+		t.Fatalf("SplitPrefix returned %q, %q", host, path)
 	}
 }
 
-func TestTreeComponentBoundaries(t *testing.T) {
-	for _, n := range []int{126, 127, 128, 254, 255} {
-		part := strings.Repeat("a", n)
-		for _, tc := range []struct{ prefix, separator string }{
-			{"com.example/", "/"},
-			{"com.", "."},
-		} {
-			key := tc.prefix + part
-			parent := Tree(key)
-			child := Tree(key + tc.separator + "child")
-			longer := Tree(key + "child")
-			if !strings.HasPrefix(child, parent+".") {
-				t.Errorf("missing ancestor at %d bytes before %q", n, tc.separator)
-			}
-			if child == longer || strings.HasPrefix(longer, parent+".") {
-				t.Errorf("component boundary lost at %d bytes before %q", n, tc.separator)
-			}
+func TestPolicyKeys(t *testing.T) {
+	const domain = "com.example"
+	cutoff := domain + "/" + strings.Repeat("a", 256-len(domain)-1)
+	for _, tc := range []struct {
+		prefix string
+		want   []string
+	}{
+		{domain, []string{"com", domain}},
+		{
+			"com.example.www/a.b//c",
+			[]string{"com", domain, "com.example.www", "com.example.www/a.b", "com.example.www/a.b/", "com.example.www/a.b//c"},
+		},
+		{cutoff, []string{"com", domain, cutoff}},
+		{cutoff + "/child", []string{"com", domain, cutoff}},
+		{cutoff + "b" + strings.Repeat("/x", 16000), []string{"com", domain, cutoff}},
+	} {
+		if got := PolicyKeys(tc.prefix); !slices.Equal(got, tc.want) {
+			t.Errorf("PolicyKeys for %d bytes = %q, want %q", len(tc.prefix), got, tc.want)
 		}
 	}
 }
