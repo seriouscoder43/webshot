@@ -9,17 +9,23 @@ import (
 	sql "github.com/seriouscoder43/webshot/sql"
 )
 
-// captureMetrics reads queue and reservation counts from the shared database
-// on each scrape so it includes work owned by other replicas.
+// captureMetrics reports local job completions and shared queue and reservation counts.
 type captureMetrics struct {
-	db          *store.Store
-	descriptors [3]*prometheus.Desc
+	db       *store.Store
+	finished *prometheus.Desc
+	gauges   [3]*prometheus.Desc
 }
 
 func newCaptureMetrics(db *store.Store) *captureMetrics {
 	return &captureMetrics{
 		db: db,
-		descriptors: [3]*prometheus.Desc{
+		finished: prometheus.NewDesc(
+			"capture_jobs_finished_total",
+			"Capture jobs this replica finished, including jobs that failed before running.",
+			[]string{"result"},
+			nil,
+		),
+		gauges: [3]*prometheus.Desc{
 			prometheus.NewDesc(
 				"capture_queue_pending",
 				"Pending capture jobs, including those waiting for a Pod to start.",
@@ -43,12 +49,17 @@ func newCaptureMetrics(db *store.Store) *captureMetrics {
 }
 
 func (c *captureMetrics) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range c.descriptors {
+	ch <- c.finished
+	for _, d := range c.gauges {
 		ch <- d
 	}
 }
 
 func (c *captureMetrics) Collect(ch chan<- prometheus.Metric) {
+	succeeded, failed := c.db.FinishedJobs()
+	ch <- prometheus.MustNewConstMetric(c.finished, prometheus.CounterValue, float64(succeeded), "succeeded")
+	ch <- prometheus.MustNewConstMetric(c.finished, prometheus.CounterValue, float64(failed), "failed")
+
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -62,11 +73,11 @@ func (c *captureMetrics) Collect(ch chan<- prometheus.Metric) {
 		&counts[2],
 	)
 	if err != nil {
-		ch <- prometheus.NewInvalidMetric(c.descriptors[0], err)
+		ch <- prometheus.NewInvalidMetric(c.gauges[0], err)
 		return
 	}
 
-	for i, d := range c.descriptors {
+	for i, d := range c.gauges {
 		ch <- prometheus.MustNewConstMetric(
 			d,
 			prometheus.GaugeValue,

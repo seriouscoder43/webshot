@@ -44,12 +44,18 @@ restricts the `admin` port to collector Pods.
 | Counter per replica | What it counts |
 | --- | --- |
 | `capture_jobs_created_total` | New jobs |
+| `capture_jobs_finished_total` | All jobs that succeeded or failed, including scheduling failures and queue timeouts |
 | `capture_captures_total` | Jobs finished after entering `running`, including failures and reused captures |
 | `capture_duration_ms_sum` | Total milliseconds from start to finish, excluding queue time |
 | `errors_total` | Operation failures by `component` and `op` |
 
+Use `capture_jobs_finished_total` for the failure rate across all finished jobs.
+For mean execution time, divide the rate of `capture_duration_ms_sum` by the
+rate of `capture_captures_total`. Both exclude jobs that never ran.
+
 The `result` label on completion and duration counters matches API `status`
-and trace attribute `webshot.job.outcome`. For `errors_total`, match `component` and
+and, when a job span exists, its `webshot.job.outcome` attribute.
+For `errors_total`, match `component` and
 `op` to `component` and `operation` in logs. `component="crawler", op="run"`
 includes database, S3 and browser failures.
 

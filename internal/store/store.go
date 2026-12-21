@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -56,6 +57,16 @@ type Job struct {
 // commits its own transactions.
 type Store struct {
 	Capture, Shared *pgxpool.Pool
+	finished        jobCompletions
+}
+
+type jobCompletions struct {
+	succeeded, failed atomic.Uint64
+}
+
+// FinishedJobs counts terminal writes confirmed by PostgreSQL for this replica.
+func (s *Store) FinishedJobs() (succeeded, failed uint64) {
+	return s.finished.succeeded.Load(), s.finished.failed.Load()
 }
 
 type checkPublicationKey struct{}
@@ -128,8 +139,8 @@ func Open(
 	}
 
 	return &Store{
-		a,
-		b,
+		Capture: a,
+		Shared:  b,
 	}, nil
 }
 
@@ -387,6 +398,7 @@ func (l *AttemptLock) Finish(
 	category, message string,
 ) (*int64, error) {
 	name := "update_crawl_job_failed"
+	counter := &l.finished.failed
 	args := []any{
 		l.id,
 		category,
@@ -395,6 +407,7 @@ func (l *AttemptLock) Finish(
 
 	if result != nil {
 		name = "update_crawl_job_succeeded"
+		counter = &l.finished.succeeded
 		args = []any{
 			l.id,
 			result.CreatedAt,
@@ -414,7 +427,11 @@ func (l *AttemptLock) Finish(
 		&durationMS,
 	)
 
-	return durationMS, err
+	if err != nil {
+		return nil, err
+	}
+	counter.Add(1)
+	return durationMS, nil
 }
 
 // CleanupJobs removes expired terminal jobs and preserves any job whose

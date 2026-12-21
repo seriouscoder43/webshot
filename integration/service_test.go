@@ -465,6 +465,8 @@ func TestCaptureDurationWithClockSkew(t *testing.T) {
 	f.svc.Stop()
 	metrics := request(t, f.admin.URL, "GET", "/service/monitor", nil, http.StatusOK)
 	for _, sample := range []string{
+		`capture_jobs_finished_total{result="succeeded"} 1`,
+		`capture_jobs_finished_total{result="failed"} 1`,
 		`capture_captures_total{result="succeeded"} 1`,
 		`capture_duration_ms_sum{result="succeeded"} 1234`,
 		`capture_captures_total{result="failed"} 1`,

@@ -61,8 +61,14 @@ func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
 // reservations remain visible for cleanup.
 func (s *Store) ExpirePending(ctx context.Context) error {
 	_, message := capture.PublicFailure(context.DeadlineExceeded)
-	_, err := s.Shared.Exec(ctx, sql.Query("expire_pending_capture_jobs"), message)
-	return err
+	tag, err := s.Shared.Exec(ctx, sql.Query("expire_pending_capture_jobs"), message)
+	if err != nil {
+		return err
+	}
+	if n := tag.RowsAffected(); n > 0 {
+		s.finished.failed.Add(uint64(n))
+	}
+	return nil
 }
 
 // Stage reserves up to ten of the oldest pending jobs without an attempt.
@@ -155,8 +161,9 @@ func (l *AttemptLock) Retire(ctx context.Context, a Attempt) error {
 // AttemptLock keeps terminal writes on the PostgreSQL session that owns the
 // advisory lock. If that session drops, another replica can resume the attempt.
 type AttemptLock struct {
-	id   uuid.UUID
-	conn *pgxpool.Conn
+	id       uuid.UUID
+	conn     *pgxpool.Conn
+	finished *jobCompletions
 }
 
 // LockAttempt returns nil without error if another session holds the lock.
@@ -177,7 +184,7 @@ func (s *Store) LockAttempt(
 		return nil, err
 	}
 
-	return &AttemptLock{id: id, conn: c}, nil
+	return &AttemptLock{id: id, conn: c, finished: &s.finished}, nil
 }
 
 // Unlock uses its own deadline so a canceled capture can release the lock.

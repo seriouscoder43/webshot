@@ -342,6 +342,54 @@ func TestPendingFailureTiming(t *testing.T) {
 	}
 }
 
+func TestCompletionsBeforeStart(t *testing.T) {
+	t.Parallel()
+	f := newQueuedCapture(t)
+	ctx := t.Context()
+	db := f.runner.DB
+
+	// Dispatch expires two unreserved jobs together, then discovers that
+	// the queued Pod stopped before the worker could start.
+	for range 2 {
+		if _, _, err := db.CreateJob(ctx, "expired.example", 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	f.pod.Status.Phase = "Failed"
+	f.mu.Unlock()
+
+	s := service.New(ctx, f.runner.Config, db, &objects{}, f.runner, noop.NewTracerProvider().Tracer("test"))
+	t.Cleanup(s.Stop)
+	if job := terminal(t, &fixture{db: db}, f.job.ID); job.Status != "failed" || job.StartedAt != nil {
+		t.Fatalf("queued job: %+v", job)
+	}
+	s.Stop()
+
+	// Retrying either update must leave the counters unchanged.
+	if err := db.ExpirePending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lock := acquireAttemptLock(t, db, f.job.ID)
+	_, err := lock.Finish(ctx, nil, "crawler_failed", "capture failed")
+	lock.Unlock()
+	if err == nil {
+		t.Fatal("finished the same job twice")
+	}
+
+	_, admin := s.Handlers()
+	server := httptest.NewServer(admin)
+	defer server.Close()
+	metrics := request(t, server.URL, "GET", "/service/monitor", nil, http.StatusOK)
+	if !bytes.Contains(metrics, []byte(`capture_jobs_finished_total{result="failed"} 3`+"\n")) {
+		t.Error("expected three failed jobs")
+	}
+	if bytes.Contains(metrics, []byte(`capture_captures_total{result="failed"}`)) ||
+		bytes.Contains(metrics, []byte(`capture_duration_ms_sum{result="failed"}`)) {
+		t.Error("jobs that never ran affected execution metrics")
+	}
+}
+
 func TestDispatchDuringKubernetesOutage(t *testing.T) {
 	t.Parallel()
 	f := newQueuedCapture(t)
