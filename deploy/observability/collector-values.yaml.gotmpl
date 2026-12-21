@@ -78,7 +78,7 @@ config:
         grpc: null
         http:
           endpoint: ${env:MY_POD_IP}:4318
-    filelog:
+    file_log:
       include:
         - /var/log/pods/webshot_*/*/*.log
         - /var/log/pods/webshot-capture_*/*/*.log
@@ -135,19 +135,19 @@ config:
     batch: {}
   exporters:
     debug: null
-    otlphttp:
+    otlp_http:
       endpoint: {{ .Values.observability.otlpEndpoint | quote }}
   service:
     pipelines:
       traces:
         receivers: [otlp]
-        processors: [memory_limiter, k8sattributes, batch]
-        exporters: [otlphttp]
+        processors: [memory_limiter, k8s_attributes, batch]
+        exporters: [otlp_http]
       metrics:
         receivers: [otlp, prometheus]
-        processors: [memory_limiter, k8sattributes, batch]
-        exporters: [otlphttp]
+        processors: [memory_limiter, k8s_attributes, batch]
+        exporters: [otlp_http]
       logs:
-        receivers: [otlp, filelog]
-        processors: [memory_limiter, k8sattributes, batch]
-        exporters: [otlphttp]
+        receivers: [otlp, file_log]
+        processors: [memory_limiter, k8s_attributes, batch]
+        exporters: [otlp_http]
