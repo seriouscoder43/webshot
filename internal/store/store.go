@@ -379,12 +379,13 @@ func (s *Store) CreateJob(
 }
 
 // Finish records job success or failure and returns the milliseconds from
-// start to finish. webshotd releases the reservation after Pod cleanup.
+// start to finish, or nil if the job never entered running. webshotd releases
+// the reservation after Pod cleanup.
 func (l *AttemptLock) Finish(
 	ctx context.Context,
 	result *Capture,
 	category, message string,
-) (int64, error) {
+) (*int64, error) {
 	name := "update_crawl_job_failed"
 	args := []any{
 		l.id,
@@ -402,7 +403,7 @@ func (l *AttemptLock) Finish(
 	}
 
 	var got uuid.UUID
-	var durationMS int64
+	var durationMS *int64
 
 	err := l.conn.QueryRow(
 		ctx,

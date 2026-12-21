@@ -269,7 +269,7 @@ func (s *Service) run(
 		telemetry.Fail(span, runErr)
 		span.SetAttributes(attribute.String("webshot.job.outcome", outcome))
 
-		durationMS, err := lock.Finish(
+		duration, err := lock.Finish(
 			ctx,
 			result,
 			category,
@@ -296,7 +296,13 @@ func (s *Service) run(
 			}
 		}
 
+		s.captures.WithLabelValues(outcome).Inc()
+		if duration == nil {
+			return
+		}
+
 		// The database clock can move backwards, but counters cannot decrease.
+		durationMS := *duration
 		if durationMS < 0 {
 			slog.WarnContext(
 				ctx,
@@ -309,7 +315,6 @@ func (s *Service) run(
 			durationMS = 0
 		}
 
-		s.captures.WithLabelValues(outcome).Inc()
 		s.durations.WithLabelValues(outcome).Add(float64(durationMS))
 	}()
 

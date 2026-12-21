@@ -311,10 +311,34 @@ func TestQueuedPodUIDMismatch(t *testing.T) {
 	if _, err := f.runner.Reconcile(t.Context(), active); err == nil {
 		t.Fatal("accepted a different Pod with the same name")
 	}
+	job, err := f.runner.DB.Job(t.Context(), f.job.ID)
+	if err != nil || job == nil || job.Status != "failed" || job.StartedAt != nil || job.FinishedAt == nil {
+		t.Fatalf("job failed before startup: %+v %v", job, err)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.deletes != 0 || f.secretWrites != 0 {
 		t.Fatal("modified the unexpected Pod or granted it access")
+	}
+}
+
+func TestPendingFailureTiming(t *testing.T) {
+	t.Parallel()
+	f := newQueuedCapture(t)
+	lock := acquireAttemptLock(t, f.runner.DB, f.job.ID)
+	duration, err := lock.Finish(t.Context(), nil, "crawler_failed", "capture failed")
+	lock.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duration != nil {
+		t.Fatalf("pending job recorded %d ms of execution", *duration)
+	}
+
+	api := newFixtureWithStore(t, f.runner.DB, f.runner.Config, nil)
+	body := request(t, api.public.URL, "GET", "/v1/capture/jobs/"+f.job.ID.String(), nil, http.StatusOK)
+	if bytes.Contains(body, []byte(`"started_at"`)) || !bytes.Contains(body, []byte(`"finished_at"`)) {
+		t.Fatalf("unexpected timestamps for a job that never ran: %s", body)
 	}
 }
 

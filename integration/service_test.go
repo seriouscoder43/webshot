@@ -456,7 +456,8 @@ func TestCaptureDurationWithClockSkew(t *testing.T) {
 	f.objects.mu.Lock()
 	f.objects.fail = true
 	f.objects.mu.Unlock()
-	if j := terminal(t, f, create(t, f, "example.com/second").ID); j.Status != "failed" {
+	if j := terminal(t, f, create(t, f, "example.com/second").ID); j.Status != "failed" ||
+		j.StartedAt == nil || j.FinishedAt == nil || !j.StartedAt.After(*j.FinishedAt) {
 		t.Fatalf("second job: %+v", j)
 	}
 

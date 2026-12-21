@@ -407,6 +407,7 @@ components:
         started_at:
           type: string
           format: date-time
+          description: Time the job entered `running`. Omitted for jobs that never reached that state.
         finished_at:
           type: string
           format: date-time

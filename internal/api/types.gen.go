@@ -104,7 +104,9 @@ type CaptureJob struct {
 
 	// ResultCreatedAt Creation time of the stored capture, which can predate the job.
 	ResultCreatedAt *time.Time `json:"result_created_at,omitempty"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
+
+	// StartedAt Time the job entered `running`. Omitted for jobs that never reached that state.
+	StartedAt *time.Time `json:"started_at,omitempty"`
 
 	// Status Capture job status. Poll while pending or running.
 	Status CaptureJobStatus `json:"status"`

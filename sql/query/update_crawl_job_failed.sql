@@ -1,7 +1,6 @@
 update crawl_job
 set
     status = 'failed',
-    started_at = coalesce(started_at, now()),
     finished_at = now(),
     error_category = $2,
     error_message = $3
