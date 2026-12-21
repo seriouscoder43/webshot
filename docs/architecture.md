@@ -12,7 +12,7 @@ are sent to `webshotd`, where the archive is built and saved.
 | --- | --- | --- |
 | `webshotd` | `public` | Public API, search and replay |
 | `webshotd` | `admin` | Admin API, metrics and readiness |
-| `webshotd` | `capture` | Private HTTP on port 8082 for assignments, policy checks and attempt results |
+| `webshotd` | `capture` | API for captured |
 | `egressd` | `proxy` | Outbound HTTP and HTTPS proxy for Chromium |
 
 In production the operator's public Gateway terminates TLS, limits incoming
@@ -60,7 +60,7 @@ including those with public addresses, is also blocked by the
    attempt deadline.
 5. Process the attempt result. The result is stored in PostgreSQL and
    the token is revoked in one update. After a successful
-   run, the responses are validated, the WACZ is built and a content hash
+   run, the responses are validated, the archive is built and a content hash
    is computed in `webshotd`. An existing capture is reused if both the link
    and hash match. For new content, `<capture UUID>.wacz` is uploaded to S3
    and policy is rechecked before the metadata is committed to PostgreSQL.
@@ -78,7 +78,7 @@ the saved attempt can be resumed on another replica with the same S3 key.
 The shared Helm values and production overrides set the capture limits.
 `capture.timeoutSeconds` limits each browser run. At submission PostgreSQL
 adds `capture.timeoutSeconds` and `capture.overheadSeconds` to the job creation
-time. The queue, Pod startup, browser runs, result submission, WACZ creation,
+time. The queue, Pod startup, browser runs, result submission, archive creation,
 upload and metadata write share this deadline. Restarts and retries keep
 the original deadline.
 
@@ -90,7 +90,7 @@ the final status have separate bounded waits, so a client can see the outcome
 after the deadline.
 
 The capture size limit applies to each encoded response, all decoded bodies
-together, decoded bodies plus headers during validation, and the final WACZ.
+together, decoded bodies plus headers during validation, and the final archive.
 The traffic limit counts request bodies, plain HTTP response bodies and TLS
 writes including framing. On first use, the attempt token is bound to the
 current `egressd` instance ID. After a restart, a new ID is assigned and
@@ -99,7 +99,7 @@ PostgreSQL before bytes are forwarded so reconnecting cannot reset the counter.
 
 During collection, the traffic limit is calculated in `egressd` from
 `capture.sizeMiB` and `capture.networkRatio`. Traffic above that limit is
-blocked. After compression, the ratio is checked against the actual WACZ
+blocked. After compression, the ratio is checked against the actual archive 
 size in `webshotd`.
 Kubernetes reports memory exhaustion as `OOMKilled`. Public errors use
 predefined messages, HTTP status codes or known Chromium network errors.
@@ -130,11 +130,6 @@ The `captured` container runs as a non-root user with all Linux capabilities dro
 privilege escalation disabled, a read-only root, limited scratch memory and
 a mandatory seccomp profile. The profile blocks creating or joining namespaces,
 ptrace, BPF, perf, keyrings, mounts, io_uring and other privileged operations.
-`clone3` returns ENOSYS so ordinary process creation uses filtered `clone`.
-Before Chromium is started, `/proc/net/if_inet6` is checked in `captured`.
-Tentative Pod addresses must finish initialization within the startup timeout.
-This prevents address changes from interrupting resource loads. Kubernetes
-manages cgroups and process termination.
 
 ## Node verification and deployment
 
