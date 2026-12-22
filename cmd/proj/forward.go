@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -49,9 +50,26 @@ type forwardPID struct {
 	Context   string `json:"context"`
 }
 
-// forwardRunning checks the start time and executable as well as the PID
-// because the host can recycle a PID after the runner exits.
-func forwardRunning(state string) (forwardPID, bool) {
+// The runner holds run.lock for its whole lifetime, including reconnects.
+// Its PID may be invisible to a caller in a different PID namespace.
+func forwardLocked(state string) (bool, error) {
+	file, err := os.Open(filepath.Join(state, "run.lock"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	err = unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return true, nil
+	}
+	return false, err
+}
+
+// Verify the process separately before signaling it. The host can recycle PIDs.
+func verifiedForward(state string) (forwardPID, bool) {
 	var record forwardPID
 	if err := readJSON(filepath.Join(state, "pid.json"), &record); err != nil || record.PID <= 0 {
 		return record, false
@@ -60,27 +78,30 @@ func forwardRunning(state string) (forwardPID, bool) {
 	if err != nil || start != record.StartTime {
 		return record, false
 	}
-	exe, _, err := processCommand(record.PID)
-	return record, err == nil && exe == filepath.Join(state, "runner")
+	exe, args, err := processCommand(record.PID)
+	runner := filepath.Join(state, "runner")
+	return record, err == nil && exe == runner && slices.Equal(args, []string{runner, "forward", "run", record.Context})
 }
 
 func stopForward(ctx context.Context, state string) error {
-	record, running := forwardRunning(state)
-	if !running {
-		return nil
+	record, verified := verifiedForward(state)
+	if !verified {
+		return fmt.Errorf("cannot verify the dev port-forward process holding run.lock\n" +
+			"Run proj:devForwardStop from the environment that started it")
 	}
 	same := func() bool {
-		current, running := forwardRunning(state)
-		return running && current == record
+		current, verified := verifiedForward(state)
+		return verified && current == record
 	}
 	if err := signalChecked(record.PID, same, unix.SIGTERM); err != nil {
 		return err
 	}
 	return retry(ctx, 10*time.Second, 100*time.Millisecond, func(context.Context) error {
-		if _, running := forwardRunning(state); running {
+		locked, err := forwardLocked(state)
+		if locked {
 			return fmt.Errorf("timed out stopping the dev port-forwards")
 		}
-		return nil
+		return err
 	})
 }
 
@@ -102,7 +123,14 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 		return err
 	}
 	defer lock.Close()
+	locked, err := forwardLocked(state)
+	if err != nil {
+		return err
+	}
 	if args[0] == "stop" {
+		if !locked {
+			return nil
+		}
 		return stopForward(ctx, state)
 	}
 	kubeContext, err := modeContext(root, "dev")
@@ -111,7 +139,11 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 	}
 	var exited <-chan error
 	var launched *exec.Cmd
-	if record, running := forwardRunning(state); running {
+	if locked {
+		var record forwardPID
+		if err := readJSON(filepath.Join(state, "pid.json"), &record); err != nil {
+			return fmt.Errorf("cannot identify the dev port-forward runner holding run.lock: %w", err)
+		}
 		if record.Context != kubeContext {
 			return fmt.Errorf("the dev port-forwards are running for a different context; stop them first")
 		}
@@ -166,8 +198,15 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
-		if _, running := forwardRunning(state); running {
-			if _, err := os.Stat(filepath.Join(state, "ready")); err == nil {
+		locked, err := forwardLocked(state)
+		if err != nil {
+			return err
+		}
+		if locked {
+			if data, err := os.ReadFile(filepath.Join(state, "ready")); err == nil {
+				if string(data) != kubeContext+"\n" {
+					return fmt.Errorf("dev port-forwards reported readiness for a different context")
+				}
 				fmt.Println("webshotd: http://127.0.0.1:18080 (public), http://127.0.0.1:18081 (admin)")
 				fmt.Println("Archives: http://127.0.0.1:8333/webshot")
 				fmt.Println("Grafana: http://127.0.0.1:13000")
@@ -175,6 +214,8 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
+		} else if launched == nil {
+			return fmt.Errorf("the dev port-forward runner exited before becoming ready (logs in %s)", state)
 		}
 		select {
 		case err := <-exited:
@@ -183,15 +224,17 @@ func forwardCommand(ctx context.Context, root string, args []string) error {
 		default:
 		}
 		if err := pause(startup, 100*time.Millisecond); err != nil {
-			cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
-			defer stop()
-			if launched != nil {
-				_ = launched.Process.Signal(syscall.SIGTERM)
+			startErr := fmt.Errorf("dev port-forwards did not become ready (logs in %s): %w", state, err)
+			if launched == nil {
+				return fmt.Errorf("%w\nTo restart the existing forwards, run proj:devForwardStop followed by proj:devForward", startErr)
 			}
-			return errors.Join(
-				fmt.Errorf("dev port-forwards did not become ready: %w", err),
-				stopForward(cleanup, state),
-			)
+			_ = launched.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-exited:
+				return startErr
+			case <-time.After(10 * time.Second):
+				return errors.Join(startErr, fmt.Errorf("timed out stopping the dev port-forwards"))
+			}
 		}
 	}
 }

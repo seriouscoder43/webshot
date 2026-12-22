@@ -14,10 +14,14 @@ devenv tasks run proj:devTest   # Run the full suite against the deployment
 QEMU guest with single-node k3s and a registry. It checks readiness on every
 run, pushes images, runs `helmfile -e dev sync` and starts port forwarding.
 
-Open the public `webshotd` URL for capture and replay. Startup needs free
-loopback ports for the public API, admin API, SeaweedFS S3
-and [Grafana](observability.md). Forwards reconnect
-after rollouts. Logs are in `build/dev/webshotd-forward/`.
+Open the public `webshotd` URL for capture and replay. The first start needs
+free loopback ports for the public API, admin API, SeaweedFS S3 and
+[Grafana](observability.md). Subsequent runs reuse the forwards for the same
+Kubernetes context and wait for them to reconnect after rollouts.
+
+If forwarding times out, inspect the logs in `build/dev/webshotd-forward/`.
+To restart just the forwards, run `devenv tasks run proj:devForwardStop` from
+the environment that started them, then `devenv tasks run proj:devForward`.
 
 The VM uses dedicated SSH keys and pinned host keys, with no shared host
 directories, agent forwarding or host Docker access. SSH tunnels expose the

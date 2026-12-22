@@ -46,7 +46,8 @@ func processCommand(pid int) (string, []string, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return exe, strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00"), nil
+	// Linux appends this suffix if the executable was replaced while running.
+	return strings.TrimSuffix(exe, " (deleted)"), strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00"), nil
 }
 
 // signalChecked sends sig to pid when same still identifies the process. The
