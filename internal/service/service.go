@@ -24,6 +24,7 @@ import (
 var ErrStopping = errors.New("webshotd is stopping")
 
 type Crawler interface {
+	UploadsWaiting() int64
 	Reconcile(context.Context, []store.Reservation) ([]uuid.UUID, error)
 	Capture(context.Context, link.Link) (archive.Result, error)
 	Cleanup(context.Context, uuid.UUID) (bool, error)
@@ -58,6 +59,8 @@ type Service struct {
 	rejected   *prometheus.CounterVec
 	processing prometheus.Gauge
 	resultWait prometheus.Histogram
+	podLimit   prometheus.Gauge
+	pauses     prometheus.Counter
 	errors     *prometheus.CounterVec
 }
 
@@ -120,6 +123,15 @@ func New(
 		Help:    "Time from saving a capture result to starting processing on this replica.",
 		Buckets: []float64{0.01, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 45, 60, 75, 120},
 	})
+	s.podLimit = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "capture_pending_pod_limit",
+		Help: "Pending Pods this replica allows before deferring new Pod requests. Zero while paused.",
+	})
+	s.podLimit.Set(dispatchBatchSize)
+	s.pauses = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "capture_scheduling_pauses_total",
+		Help: "Times this replica paused new Pod requests due to queued uploads or saved results.",
+	})
 	s.errors = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "errors_total",
@@ -137,6 +149,8 @@ func New(
 		s.rejected,
 		s.processing,
 		s.resultWait,
+		s.podLimit,
+		s.pauses,
 		s.errors,
 		newCaptureMetrics(db),
 		collectors.NewGoCollector(),

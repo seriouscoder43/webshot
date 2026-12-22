@@ -45,6 +45,8 @@ type testCrawler struct {
 	lifetime time.Duration
 }
 
+func (testCrawler) UploadsWaiting() int64 { return 0 }
+
 func (c testCrawler) Reconcile(ctx context.Context, reservations []store.Reservation) ([]uuid.UUID, error) {
 	ids := make([]uuid.UUID, 0, len(reservations))
 	for _, a := range reservations {

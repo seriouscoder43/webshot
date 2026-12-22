@@ -79,7 +79,7 @@ func runningAttempt(t *testing.T, db *store.Store, budget time.Duration) store.A
 		t.Fatal(err)
 	}
 
-	if err := db.Stage(t.Context()); err != nil {
+	if _, err := db.Stage(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := startTestAttempt(t.Context(), db, j.ID, j.Deadline); err != nil {

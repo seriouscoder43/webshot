@@ -44,8 +44,8 @@ including those with public addresses, is also blocked by the
    Outside that window, a new `pending` job and its deadline are recorded
    in `crawl_job` if there is room. Jobs with unscheduled Pods count toward
    the queue limit.
-2. Schedule attempts. On each dispatch pass, a batch of pending jobs without
-   attempts is reserved, oldest first. Each `capture_attempt` is assigned a
+2. Schedule attempts. When there is room to request Pods, `webshotd` reserves
+   pending jobs without attempts, oldest first. Each `capture_attempt` is assigned a
    fresh UUID and token. The Pod and Secret are named `capture-<attempt UUID>`.
    The Pod request and the UID returned by Kubernetes are saved by `webshotd`.
    The job stays `pending` while Kubernetes waits for resources on an eligible node.
@@ -81,6 +81,19 @@ adds `capture.timeoutSeconds` and `capture.overheadSeconds` to the job creation
 time. The queue, Pod startup, browser runs, result submission, archive creation,
 upload and metadata write share this deadline. Restarts and retries keep
 the original deadline.
+
+On each dispatch pass, each `webshotd` replica can
+request up to ten capture Pods. Each pending job with a Pod already requested
+and each running job with a saved result takes one place in that batch.
+For example, with three Pods waiting to start and five unfinished results,
+the replica can request two more Pods.
+If any upload is waiting for a slot on this replica, it pauses new Pod requests.
+The next pass checks again. Waiting jobs keep their original deadlines.
+
+Kubernetes still determines how many browsers can run. Pods already requested
+continue through startup, capture and cleanup during a pause. Several captures
+can finish together, and replicas can request Pods concurrently, so the number
+of unfinished results can exceed one batch.
 
 Each `webshotd` replica serves one request at a time per authorized capture
 attempt. A concurrent request for the same attempt gets HTTP 429, or HTTP

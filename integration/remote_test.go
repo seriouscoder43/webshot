@@ -81,7 +81,7 @@ func newQueuedCapture(t *testing.T) *queuedCapture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Stage(t.Context()); err != nil {
+	if _, err := db.Stage(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
 	f := &queuedCapture{job: job}
@@ -283,7 +283,7 @@ func TestQueuedPodReplacement(t *testing.T) {
 			if active, err := db.Active(ctx); err != nil || len(active) != 0 {
 				t.Fatalf("retired Pod still reserved: %v %v", active, err)
 			}
-			if err := db.Stage(ctx); err != nil {
+			if _, err := db.Stage(ctx, 1); err != nil {
 				t.Fatal(err)
 			}
 			f.runner = next
@@ -991,7 +991,7 @@ func TestReservationWaitsForTerminationEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Stage(t.Context()); err != nil {
+	if _, err := db.Stage(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Shared.Exec(t.Context(), "update capture_attempt set pod_uid='original' where job_id=$1", queued.ID); err != nil {

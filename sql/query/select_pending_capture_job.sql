@@ -7,4 +7,4 @@ where
         where a.job_id = j.id
     )
 order by j.created_at, j.id
-limit 10 for update of j skip locked;
+limit $1 for update of j skip locked;

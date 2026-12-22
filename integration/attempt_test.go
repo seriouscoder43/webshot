@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -44,11 +45,12 @@ func TestCaptureAttemptsWaitWithoutCountLimit(t *testing.T) {
 		}
 		jobs = append(jobs, job.ID)
 	}
-	if err := db.Stage(t.Context()); err != nil {
+	staged, err := db.Stage(t.Context(), 10)
+	if err != nil {
 		t.Fatal(err)
 	}
 	first, err := db.Active(t.Context())
-	if err != nil || len(first) != 10 {
+	if err != nil || len(first) != 10 || !slices.Equal(first, staged) {
 		t.Fatalf("first batch: %v %v", first, err)
 	}
 	for i, a := range first {
@@ -60,7 +62,7 @@ func TestCaptureAttemptsWaitWithoutCountLimit(t *testing.T) {
 	var wg sync.WaitGroup
 	for range count * 2 {
 		wg.Go(func() {
-			if err := db.Stage(t.Context()); err != nil {
+			if _, err := db.Stage(t.Context(), 1); err != nil {
 				t.Error(err)
 			}
 		})
@@ -77,8 +79,8 @@ func TestCaptureAttemptsWaitWithoutCountLimit(t *testing.T) {
 			t.Fatalf("staging started the attempt: %+v", pending)
 		}
 	}
-	if err := db.Stage(t.Context()); err != nil {
-		t.Fatal(err)
+	if staged, err := db.Stage(t.Context(), 1); err != nil || len(staged) != 0 {
+		t.Fatalf("staging reserved jobs: %v %v", staged, err)
 	}
 
 	id := reservations[0].JobID
@@ -117,7 +119,7 @@ func TestPendingDeadline(t *testing.T) {
 		return job.ID
 	}
 	queued, replacing, creating := create(), create(), create()
-	if err := db.Stage(ctx); err != nil {
+	if _, err := db.Stage(ctx, 3); err != nil {
 		t.Fatal(err)
 	}
 	unstaged := create()
@@ -169,7 +171,7 @@ func TestPendingDeadline(t *testing.T) {
 			t.Fatalf("expired job: %+v %v", job, err)
 		}
 	}
-	if err := db.Stage(ctx); err != nil {
+	if _, err := db.Stage(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	active, err := db.Active(ctx)

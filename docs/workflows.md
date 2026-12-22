@@ -68,21 +68,28 @@ kubeconfig and generated host configuration.
 
 CI checks that uploads wait for capacity, other attempts can still get
 assignments and policy decisions, and expired requests release their slots.
-It runs two Linux workloads in separate processes for independent peak
-memory readings. The production workload sends three waves of twelve
-near-limit results. The dev workload sends eight larger results at once.
+It runs three Linux workloads in separate processes for independent peak
+memory readings. The first sends three waves of twelve near-limit results.
+The second queues 36 jobs in PostgreSQL and lets `webshotd` decide when to
+start each one. Both use production settings. The dev workload sends eight
+larger results at once.
 
 ```sh
 go test -count=1 -tags integration,loadtest -run '^TestCaptureLoad$' -v ./integration
+go test -count=1 -tags integration,loadtest -run '^TestCaptureLoad$' -v ./integration \
+  -args -load-queued 36
 go test -count=1 -tags integration,loadtest -run '^TestCaptureLoad$' -v ./integration \
   -args -load-profile dev -load-waves 1 -load-concurrency 8
 ```
 
 Each wave starts once the preceding uploads return, while archive creation
-can continue. The test drives the capture HTTP client and listener, PostgreSQL, WACZ creation,
+can continue. The queued workload simulates immediate Pod startup and capture
+so the dispatcher controls the arrival rate. It samples the upload queue and
+unfinished results about every 100 ms and reports scheduling pauses.
+The test drives the capture HTTP client and listener, PostgreSQL, WACZ creation,
 the S3 client and job finalization. It supplies synthetic captures with 80
 resources, simulates Pod lifecycle and sends archives to a local HTTP receiver.
-It omits browser execution, Pod scheduling and remote storage latency.
+It omits browser execution, Kubernetes scheduling and remote storage latency.
 
 The test uses the chart's CPU limit for Go parallelism and compares peak
 process RSS with the `webshotd` memory limit. RSS includes the shared input
@@ -94,8 +101,8 @@ stranded jobs, missing uploads, leftover reservations or excess memory. Throughp
 [result wait times](observability.md#diagnosing-congestion) are diagnostic.
 Compare them on similar hardware.
 
-For a longer run with 96 captures, append
-`-args -load-waves 12 -load-concurrency 8` to the first command.
+For 96 captures, append `-args -load-waves 12 -load-concurrency 8` to the
+first command or use `-load-queued 96` in the second.
 
 ## Helm releases
 

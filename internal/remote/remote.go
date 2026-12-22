@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -30,6 +31,14 @@ type Runner struct {
 	CaptureConfig capture.Config
 	DB            *store.Store
 	Kube          *kube.Client
+
+	waitingUploads atomic.Int64
+}
+
+// UploadsWaiting counts authorized submissions waiting for this replica
+// to start reading the result body.
+func (r *Runner) UploadsWaiting() int64 {
+	return r.waitingUploads.Load()
 }
 
 // Capture reads an attempt result from PostgreSQL and builds the WACZ on
@@ -205,7 +214,7 @@ func (r *Runner) Handler(reg prometheus.Registerer) http.Handler {
 	h := &captureHandler{
 		Runner:  r,
 		uploads: make(chan struct{}, 2),
-		metrics: newRequestMetrics(reg),
+		metrics: r.newRequestMetrics(reg),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/assignment", h.authorized("assignment", h.assignment))
@@ -329,8 +338,8 @@ func (r *Runner) policy(w http.ResponseWriter, req *http.Request, _ store.Attemp
 // waitForUpload holds neither a database connection nor the result body.
 // The attempt keeps its request slot until the submission ends.
 func (h *captureHandler) waitForUpload(ctx context.Context) error {
-	h.metrics.waiting.Inc()
-	defer h.metrics.waiting.Dec()
+	h.waitingUploads.Add(1)
+	defer h.waitingUploads.Add(-1)
 	start := time.Now()
 	defer func() { h.metrics.wait.Observe(time.Since(start).Seconds()) }()
 	select {

@@ -259,6 +259,7 @@ func testStack(ctx context.Context, root, mode string, failFast bool) (err error
 	// from race instrumentation and other tests.
 	for _, flags := range [][]string{
 		nil, // Repeated bursts at the production capture size.
+		{"-args", "-load-queued", "36"},
 		{"-args", "-load-profile", "dev", "-load-waves", "1", "-load-concurrency", "8"},
 	} {
 		load := []string{"go", "test", "-count=1", "-tags", "integration,loadtest", "-run", "^TestCaptureLoad$", "-v", "./integration"}

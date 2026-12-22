@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,12 +19,14 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/sql"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -57,6 +60,8 @@ func checkMetrics(t *testing.T, reg prometheus.Gatherer, lines ...string) {
 
 type resultMetrics struct {
 	unfinished, oldest, waitSum, uploadWaitSum float64
+	waiting                                    float64
+	pauses                                     float64
 	waits, queued                              uint64
 }
 
@@ -69,6 +74,10 @@ func sampleResults(t *testing.T, reg prometheus.Gatherer) resultMetrics {
 	var result resultMetrics
 	for _, f := range families {
 		switch f.GetName() {
+		case "capture_scheduling_pauses_total":
+			result.pauses = f.Metric[0].GetCounter().GetValue()
+		case "capture_result_uploads_waiting":
+			result.waiting = f.Metric[0].GetGauge().GetValue()
 		case "capture_results_unfinished":
 			result.unfinished = f.Metric[0].GetGauge().GetValue()
 		case "capture_oldest_result_age_seconds":
@@ -233,7 +242,109 @@ func TestCaptureRequestBurst(t *testing.T) {
 	}
 	s.Stop()
 	checkMetrics(t, s.Registry, "capture_results_unfinished 0", "capture_oldest_result_age_seconds 0",
+		"capture_scheduling_pauses_total 1",
 		"capture_results_processing 0", "capture_result_wait_seconds_count 12", `capture_result_wait_seconds_bucket{le="5"} 0`)
+}
+
+type observedCrawler struct {
+	resultCrawler
+	passes chan []store.Reservation
+}
+
+func (c observedCrawler) Reconcile(ctx context.Context, live []store.Reservation) ([]uuid.UUID, error) {
+	select {
+	case c.passes <- live:
+	case <-ctx.Done():
+	}
+	return nil, nil
+}
+
+func TestDispatchDuringQueuedUpload(t *testing.T) {
+	ctx := t.Context()
+	db, c := database(t)
+	r := &remote.Runner{Config: c, DB: db}
+	reg := prometheus.NewRegistry()
+	h := r.Handler(reg)
+	body, err := json.Marshal(captureResult(mustLink(t, "test-target")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := []store.Attempt{gatewayAttempt(t, db), gatewayAttempt(t, db), gatewayAttempt(t, db)}
+	release := holdUploads(t, h, attempts[:2], body)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer release()
+	wg.Go(func() {
+		w := serveRequest(h, "PUT", "/v1/result", attempts[2].Token, bytes.NewReader(body))
+		if w.Code != http.StatusNoContent {
+			t.Errorf("queued upload: %d %s", w.Code, w.Body)
+		}
+	})
+	waitForQueuedUploads(t, reg, 1)
+
+	create := func() *store.Job {
+		t.Helper()
+		job, _, err := db.CreateJob(ctx, mustLink(t, "example.com"), 0, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	// A restart left one reservation untouched and one with an outstanding
+	// Kubernetes request. Only the latter needs reconciliation during a pause.
+	reserved, requested := create(), create()
+	staged, err := db.Stage(ctx, 2)
+	if err != nil || len(staged) != 2 {
+		t.Fatalf("stage: %v %v", staged, err)
+	}
+	if _, err := db.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), staged[1].AttemptID, true); err != nil {
+		t.Fatal(err)
+	}
+	fresh, expired := create(), create()
+	if _, err := db.Shared.Exec(ctx, "update crawl_job set deadline = now() where id = $1", expired.ID); err != nil {
+		t.Fatal(err)
+	}
+	crawler := observedCrawler{resultCrawler{r}, make(chan []store.Reservation)}
+	s := service.New(ctx, c, db, &objects{data: make(map[uuid.UUID][]byte)}, crawler, noop.NewTracerProvider().Tracer("test"))
+	defer s.Stop()
+	next := func() []store.Reservation {
+		t.Helper()
+		select {
+		case live := <-crawler.passes:
+			return live
+		case <-time.After(5 * time.Second):
+			t.Fatal("dispatch stalled")
+			return nil
+		}
+	}
+	for range 2 {
+		live := next()
+		if len(live) != 4 || live[3].JobID != requested.ID || !live[3].CreationRequested {
+			t.Fatalf("expected three running captures and the outstanding Pod request: %+v", live)
+		}
+	}
+	if _, err := db.Attempt(ctx, fresh.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("reserved a new job during the pause: %v", err)
+	}
+	if j := terminal(t, &fixture{db: db}, expired.ID); j.Status != "failed" || j.StartedAt != nil {
+		t.Fatalf("job did not expire while paused: %+v", j)
+	}
+	checkMetrics(t, s.Registry, "capture_pending_pod_limit 0", "capture_scheduling_pauses_total 1")
+	release()
+	wg.Wait()
+	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
+		live := next()
+		if len(live) != 3 || live[0].JobID != reserved.ID || live[1].JobID != requested.ID || live[2].JobID != fresh.ID {
+			continue
+		}
+		if a, err := db.Attempt(ctx, fresh.ID); err != nil || !a.JobDeadline.Equal(fresh.Deadline) {
+			t.Fatalf("deadline changed on resume: %v %v", a.JobDeadline, err)
+		}
+		if ok, _ := db.FinishedJobs(); ok == uint64(len(attempts)) {
+			return
+		}
+	}
+	t.Fatal("dispatch did not resume and finish the uploads")
 }
 
 func TestQueuedUploadCancellation(t *testing.T) {

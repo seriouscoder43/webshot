@@ -23,6 +23,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
@@ -40,6 +41,7 @@ var (
 	loadProfile     = flag.String("load-profile", "prod", "capture settings to exercise (prod or dev)")
 	loadConcurrency = flag.Int("load-concurrency", 12, "simultaneous uploads per wave")
 	loadWaves       = flag.Int("load-waves", 3, "waves of uploads without waiting for archive creation")
+	loadQueued      = flag.Int("load-queued", 0, "queue this many jobs for dispatch instead of sending upload waves")
 )
 
 // Read the same capture limits and webshotd resource budget as the deployment.
@@ -154,49 +156,72 @@ func receiveArchives(t *testing.T, c *config.Config) *atomic.Int64 {
 	return &stored
 }
 
-func submitWave(t *testing.T, db *store.Store, budget time.Duration, url string, payload func(uuid.UUID) io.Reader) int {
+func submitResult(ctx context.Context, url string, a store.Attempt, body io.Reader) error {
+	client, err := capture.NewClient(url, a.Token)
+	if err != nil {
+		return err
+	}
+	defer client.HTTP.CloseIdleConnections()
+	ctx, cancel := context.WithDeadline(ctx, a.Deadline)
+	defer cancel()
+	resp, err := client.Request(ctx, http.MethodPut, "/v1/result", body)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("unexpected result status: %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func submitWave(t *testing.T, db *store.Store, budget time.Duration, submit func(store.Attempt)) {
 	t.Helper()
 	attempts := make([]store.Attempt, *loadConcurrency)
 	for i := range attempts {
 		attempts[i] = runningAttempt(t, db, budget)
 	}
-	var rejected atomic.Int64
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for _, a := range attempts {
 		wg.Go(func() {
-			client, err := capture.NewClient(url, a.Token)
-			if err != nil {
-				rejected.Add(1)
-				t.Error(err)
-				return
-			}
-			defer client.HTTP.CloseIdleConnections()
-			ctx, cancel := context.WithDeadline(t.Context(), a.Deadline)
-			defer cancel()
 			<-start
-			resp, err := client.Request(ctx, http.MethodPut, "/v1/result", payload(a.JobID))
-			if err != nil {
-				rejected.Add(1)
-				t.Errorf("result submission: %v", err)
-				return
-			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusNoContent {
-				t.Errorf("unexpected result status: %d", resp.StatusCode)
-			}
+			submit(a)
 		})
 	}
 	close(start)
 	wg.Wait()
-	return int(rejected.Load())
+}
+
+// Simulate instant Pod startup and capture. Only the dispatcher can start
+// jobs, so any time waiting in PostgreSQL counts against their deadlines.
+type queuedCrawler struct {
+	resultCrawler
+	start func(store.Attempt)
+}
+
+func (c queuedCrawler) Reconcile(ctx context.Context, live []store.Reservation) ([]uuid.UUID, error) {
+	for _, a := range live {
+		if a.Status != "pending" {
+			continue
+		}
+		if err := startTestAttempt(ctx, c.DB, a.JobID, time.Now().Add(c.Config.Crawler.JobTimeout())); err != nil {
+			return nil, err
+		}
+		attempt, err := c.DB.Attempt(ctx, a.JobID)
+		if err != nil {
+			return nil, err
+		}
+		c.start(attempt)
+	}
+	return nil, nil
 }
 
 // Run this test in its own process. Linux reports peak RSS for the process
 // lifetime, including the shared fixture and the local HTTP receivers.
 func TestCaptureLoad(t *testing.T) {
-	if *loadConcurrency < 1 || *loadWaves < 1 {
-		t.Fatal("expected positive upload concurrency and wave count")
+	if *loadConcurrency < 1 || *loadWaves < 1 || *loadQueued < 0 {
+		t.Fatal("expected positive upload concurrency and wave count and nonnegative queued job count")
 	}
 	db, c := database(t)
 	cpu, memoryMiB := loadLimits(t, &c)
@@ -210,37 +235,70 @@ func TestCaptureLoad(t *testing.T) {
 
 	r := &remote.Runner{Config: c, DB: db}
 	tracer := noop.NewTracerProvider().Tracer("load")
-	s := service.New(t.Context(), c, db, storage.New(c, tracer), resultCrawler{r}, tracer)
-	defer s.Stop()
-	server := httptest.NewServer(r.Handler(s.Registry))
+	reg := prometheus.NewRegistry()
+	server := httptest.NewServer(r.Handler(reg))
 	defer server.Close()
 
+	var rejected atomic.Int64
+	submit := func(a store.Attempt) {
+		if err := submitResult(t.Context(), server.URL, a, payload(a.JobID)); err != nil {
+			rejected.Add(1)
+			t.Errorf("result submission: %v", err)
+		}
+	}
+	var uploads sync.WaitGroup
+	defer uploads.Wait()
+	var crawler service.Crawler = resultCrawler{r}
 	total := *loadConcurrency * *loadWaves
 	started := time.Now()
-	var peakUnfinished, oldest float64
-	rejected := 0
-	for range *loadWaves {
-		rejected += submitWave(t, db, c.Crawler.JobTimeout(), server.URL, payload)
-		sample := sampleResults(t, s.Registry)
+	if *loadQueued > 0 {
+		total = *loadQueued
+		for range total {
+			if _, _, err := db.CreateJob(t.Context(), mustLink(t, "test-target"), 0, c.Crawler.JobTimeout()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		crawler = queuedCrawler{resultCrawler{r}, func(a store.Attempt) {
+			uploads.Go(func() { submit(a) })
+		}}
+	}
+	s := service.New(t.Context(), c, db, storage.New(c, tracer), crawler, tracer)
+	defer s.Stop()
+	metrics := prometheus.Gatherers{s.Registry, reg}
+	var peakUnfinished, oldest, peakWaiting float64
+	observe := func() {
+		sample := sampleResults(t, metrics)
 		peakUnfinished = max(peakUnfinished, sample.unfinished)
 		oldest = max(oldest, sample.oldest)
+		peakWaiting = max(peakWaiting, sample.waiting)
 	}
-	target := total - rejected
+	if *loadQueued == 0 {
+		for range *loadWaves {
+			submitWave(t, db, c.Crawler.JobTimeout(), submit)
+			observe()
+		}
+	}
 	until := time.Now().Add(c.Crawler.JobTimeout() + 5*time.Second)
 	for {
 		ok, failed := db.FinishedJobs()
+		target := total - int(rejected.Load())
 		if int(ok+failed) >= target {
 			break
 		}
 		if time.Now().After(until) {
 			t.Fatalf("jobs stranded after deadline: %d of %d finished", ok+failed, target)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if *loadQueued > 0 {
+			observe()
+			time.Sleep(100 * time.Millisecond)
+		} else {
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	elapsed := time.Since(started)
 	ok, failed := db.FinishedJobs()
 	pendingTimeouts, runningTimeouts := db.TimedOutJobs()
-	sample := sampleResults(t, s.Registry)
+	sample := sampleResults(t, metrics)
 	// A commit can recover after the deadline and still succeed.
 	var late int
 	if err := db.Shared.QueryRow(t.Context(),
@@ -248,12 +306,17 @@ func TestCaptureLoad(t *testing.T) {
 	).Scan(&late); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%s, GOMAXPROCS=%d, %d MiB capture limit, %s job deadline, %d x %d uploads",
-		*loadProfile, cpu, c.Crawler.SizeLimitBytes>>20, c.Crawler.JobTimeout(), *loadWaves, *loadConcurrency)
+	t.Logf("%s, GOMAXPROCS=%d, %d MiB capture limit, %s job deadline",
+		*loadProfile, cpu, c.Crawler.SizeLimitBytes>>20, c.Crawler.JobTimeout())
+	if *loadQueued > 0 {
+		t.Logf("%d queued jobs, %.0f scheduling pauses, sampled peak %.0f uploads waiting for capacity", total, sample.pauses, peakWaiting)
+	} else {
+		t.Logf("%d x %d uploads, sampled at wave boundaries", *loadWaves, *loadConcurrency)
+	}
 	onTime := int(ok) - late
 	t.Logf("%d/%d succeeded on time in %.2fs (%.2f/s), %d rejected, %d failed, %d timeouts, %d late",
-		onTime, total, elapsed.Seconds(), float64(onTime)/elapsed.Seconds(), rejected, failed, pendingTimeouts+runningTimeouts, late)
-	t.Logf("wave boundaries reached %.0f unfinished results and %.3fs oldest age, mean wait for processing %.3fs",
+		onTime, total, elapsed.Seconds(), float64(onTime)/elapsed.Seconds(), rejected.Load(), failed, pendingTimeouts+runningTimeouts, late)
+	t.Logf("sampled peak %.0f unfinished results and %.3fs oldest age, mean wait for processing %.3fs",
 		peakUnfinished, oldest, sample.waitSum/float64(max(1, sample.waits)))
 	t.Logf("%d submissions queued, mean wait among queued submissions %.3fs",
 		sample.queued, sample.uploadWaitSum/float64(max(1, sample.queued)))
@@ -262,7 +325,7 @@ func TestCaptureLoad(t *testing.T) {
 	}
 	// A rejected submission leaves its Pod responsible for ending the attempt.
 	// Only check cleanup for jobs that received a result in this fixture.
-	if rejected == 0 {
+	if rejected.Load() == 0 {
 		for {
 			active, err := db.Active(t.Context())
 			if err != nil {
@@ -277,7 +340,7 @@ func TestCaptureLoad(t *testing.T) {
 			time.Sleep(25 * time.Millisecond)
 		}
 	}
-	checkMetrics(t, s.Registry, "capture_results_unfinished 0", "capture_results_processing 0",
+	checkMetrics(t, metrics, "capture_results_unfinished 0", "capture_results_processing 0",
 		"capture_requests_in_flight 0", "capture_result_uploads_waiting 0",
 		"capture_result_uploads_in_flight 0", "capture_result_upload_bytes_in_flight 0")
 	var usage unix.Rusage

@@ -4,6 +4,7 @@ select
     j.status,
     a.deadline,
     coalesce(a.pod_uid, ''),
+    a.creation_requested,
     a.replacing,
     a.result is not null
 from capture_attempt a join crawl_job j on j.id = a.job_id

@@ -70,6 +70,33 @@ func offerBatch(worker chan<- []uuid.UUID, ids []uuid.UUID) {
 	}
 }
 
+// Keep one dispatch batch of work between Kubernetes and the archive
+// worker. Captures still running in Chromium do not consume this budget.
+const dispatchBatchSize = 10
+
+func needsPod(a store.Reservation) bool {
+	return a.Status == "pending" && a.PodUID == "" && !a.CreationRequested && !a.Replacing
+}
+
+func podCapacity(active []store.Reservation, waiting int64) (limit, available int) {
+	if waiting > 0 {
+		return 0, 0
+	}
+	var pending, saved int
+	for _, a := range active {
+		switch {
+		case a.Status == "pending" && !needsPod(a):
+			pending++
+		case a.Status == "running" && a.HasResult:
+			saved++
+		}
+	}
+	// Each result that finishes makes room for one more Pod request.
+	// Existing Pods may still submit results while dispatch is paused.
+	limit = max(0, dispatchBatchSize-saved)
+	return limit, max(0, limit-pending)
+}
+
 // Keep slow termination checks out of the result worker. A finished job
 // remains reserved until the cleanup worker sees it on a later pass.
 func (s *Service) dispatch() {
@@ -81,6 +108,7 @@ func (s *Service) dispatch() {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 
+	paused := false
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -92,15 +120,19 @@ func (s *Service) dispatch() {
 		if err := s.DB.ExpirePending(ctx); err != nil {
 			s.Error(ctx, "capture", "expire", err)
 		}
-		if err := s.DB.Stage(ctx); err != nil {
-			s.Error(ctx, "capture", "stage", err)
-		}
 		active, err := s.DB.Active(ctx)
 		if err != nil {
 			cancel()
 			s.Error(s.ctx, "capture", "reservations", err)
 			continue
 		}
+
+		limit, available := podCapacity(active, s.Crawler.UploadsWaiting())
+		if limit == 0 && !paused {
+			s.pauses.Inc()
+		}
+		paused = limit == 0
+		s.podLimit.Set(float64(limit))
 
 		// Saved results and expired attempts can be processed immediately,
 		// even if listing other Pods takes the whole dispatch interval.
@@ -113,12 +145,27 @@ func (s *Service) dispatch() {
 				finished = append(finished, a.JobID)
 			case a.HasResult || (a.Deadline != nil && !now.Before(*a.Deadline)):
 				ready = append(ready, a.JobID)
+			case needsPod(a):
+				// A previous pass reserved the job without requesting a Pod.
+				if available > 0 {
+					live = append(live, a)
+					available--
+				}
 			default:
+				// Always reconcile Pods that have already been requested.
 				live = append(live, a)
 			}
 		}
 		offerBatch(cleanup, finished)
 		offerBatch(complete, ready)
+
+		if available > 0 {
+			staged, err := s.DB.Stage(ctx, available)
+			if err != nil {
+				s.Error(ctx, "capture", "stage", err)
+			}
+			live = append(live, staged...)
+		}
 
 		stopped, err := s.Crawler.Reconcile(ctx, live)
 		cancel()

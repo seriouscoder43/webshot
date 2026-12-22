@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	sql "github.com/seriouscoder43/webshot/sql"
@@ -83,36 +84,48 @@ func (s *Store) ExpirePending(ctx context.Context) error {
 	return nil
 }
 
-// Stage reserves up to ten of the oldest pending jobs without an attempt.
-func (s *Store) Stage(ctx context.Context) error {
+// Stage reserves the oldest pending jobs without an attempt. Return only
+// the new reservations so dispatch can use them without rereading all attempts.
+func (s *Store) Stage(ctx context.Context, limit int) ([]Reservation, error) {
 	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	defer tx.Rollback(ctx)
 
-	rows, err := tx.Query(ctx, sql.Query("select_pending_capture_job"))
+	rows, err := tx.Query(ctx, sql.Query("select_pending_capture_job"), limit)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	if err != nil || len(ids) == 0 {
-		return err
+		return nil, err
 	}
 
 	var batch pgx.Batch
+	staged := make([]Reservation, 0, len(ids))
 	for _, id := range ids {
 		token := make([]byte, 32)
 		if _, err := rand.Read(token); err != nil {
-			return err
+			return nil, err
 		}
-		batch.Queue(sql.Query("insert_attempt"), id, uuid.New(), hex.EncodeToString(token))
+		a := Reservation{JobID: id, AttemptID: uuid.New(), Status: "pending"}
+		q := batch.Queue(sql.Query("insert_attempt"), id, a.AttemptID, hex.EncodeToString(token))
+		q.Exec(func(tag pgconn.CommandTag) error {
+			if tag.RowsAffected() == 1 {
+				staged = append(staged, a)
+			}
+			return nil
+		})
 	}
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return staged, nil
 }
 
 // StartAttempt commits the earlier of the job and Pod deadlines together
@@ -250,11 +263,11 @@ func (l *AttemptLock) Monitor(ctx context.Context) (context.Context, func() erro
 
 // Reservation holds the fields webshotd needs to schedule or clean up a capture Pod.
 type Reservation struct {
-	JobID, AttemptID uuid.UUID
-	Status, PodUID   string
-	Deadline         *time.Time
-	Replacing        bool
-	HasResult        bool
+	JobID, AttemptID             uuid.UUID
+	Status, PodUID               string
+	Deadline                     *time.Time
+	CreationRequested, Replacing bool
+	HasResult                    bool
 }
 
 // Active lists reserved attempts, including finished jobs awaiting Pod cleanup.
@@ -272,6 +285,7 @@ func (s *Store) Active(ctx context.Context) ([]Reservation, error) {
 			&r.Status,
 			&r.Deadline,
 			&r.PodUID,
+			&r.CreationRequested,
 			&r.Replacing,
 			&r.HasResult,
 		)

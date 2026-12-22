@@ -9,13 +9,12 @@ import (
 type requestMetrics struct {
 	requests *prometheus.CounterVec
 	inFlight prometheus.Gauge
-	waiting  prometheus.Gauge
 	wait     prometheus.Histogram
 	uploads  prometheus.Gauge
 	bytes    prometheus.Gauge
 }
 
-func newRequestMetrics(reg prometheus.Registerer) *requestMetrics {
+func (r *Runner) newRequestMetrics(reg prometheus.Registerer) *requestMetrics {
 	m := &requestMetrics{
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "capture_requests_total",
@@ -24,10 +23,6 @@ func newRequestMetrics(reg prometheus.Registerer) *requestMetrics {
 		inFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "capture_requests_in_flight",
 			Help: "Attempts with an active request on this replica, including queued uploads.",
-		}),
-		waiting: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "capture_result_uploads_waiting",
-			Help: "Authorized submissions waiting for this replica to start reading their bodies.",
 		}),
 		wait: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "capture_result_upload_wait_seconds",
@@ -47,7 +42,11 @@ func newRequestMetrics(reg prometheus.Registerer) *requestMetrics {
 		m.requests.WithLabelValues(op, "admitted")
 		m.requests.WithLabelValues(op, "rejected")
 	}
-	reg.MustRegister(m.requests, m.inFlight, m.waiting, m.wait, m.uploads, m.bytes)
+	waiting := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "capture_result_uploads_waiting",
+		Help: "Authorized submissions waiting for this replica to start reading their bodies.",
+	}, func() float64 { return float64(r.UploadsWaiting()) })
+	reg.MustRegister(m.requests, m.inFlight, waiting, m.wait, m.uploads, m.bytes)
 	return m
 }
 
