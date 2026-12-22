@@ -1,32 +1,42 @@
-create extension if not exists ltree;
+create table webshot_schema_contract (
+    singleton boolean primary key default true check (singleton),
+    version integer not null
+);
+
+insert into webshot_schema_contract (version) values (1);
 
 create table host_denylist (
     prefix_key text collate "C" not null,
-    prefix_tree ltree not null,
     created_at timestamptz not null default now(),
     reason text not null,
-    constraint host_denylist_pk primary key (prefix_key),
-    constraint host_denylist_prefix_tree_uniq unique (prefix_tree)
+    id uuid primary key default gen_random_uuid(),
+    constraint host_denylist_prefix_excl exclude using hash (prefix_key with =)
 );
 
-create index if not exists host_denylist_created_at_idx
-on host_denylist (created_at desc);
-create index if not exists host_denylist_prefix_tree_gist_idx
-on host_denylist using gist (prefix_tree);
+create index host_denylist_created_at_idx on host_denylist (created_at desc);
+create index host_denylist_long_prefix_idx
+on host_denylist (left(prefix_key, 256)) where length(prefix_key) > 256;
 
 create table host_allowlist (
     prefix_key text collate "C" not null,
-    prefix_tree ltree not null,
     created_at timestamptz not null default now(),
     reason text not null,
-    constraint host_allowlist_pk primary key (prefix_key),
-    constraint host_allowlist_prefix_tree_uniq unique (prefix_tree)
+    id uuid primary key default gen_random_uuid(),
+    constraint host_allowlist_prefix_excl exclude using hash (prefix_key with =)
 );
 
-create index if not exists host_allowlist_created_at_idx
-on host_allowlist (created_at desc);
-create index if not exists host_allowlist_prefix_tree_gist_idx
-on host_allowlist using gist (prefix_tree);
+create index host_allowlist_created_at_idx on host_allowlist (created_at desc);
+create index host_allowlist_long_prefix_idx
+on host_allowlist (left(prefix_key, 256)) where length(prefix_key) > 256;
+
+create table purge_request (
+    id uuid primary key,
+    traceparent text not null,
+    ready_at timestamptz not null default now(),
+    denylist_id uuid not null unique references host_denylist (id)
+);
+
+create index purge_request_ready_idx on purge_request (ready_at, id);
 
 create table crawl_job (
     id uuid primary key,
@@ -49,13 +59,34 @@ create table crawl_job (
     finished_at timestamptz,
     result_created_at timestamptz,
     result_capture_id uuid,
+    traceparent text not null default '',
+    deadline timestamptz not null,
     constraint crawl_job_succeeded_result
     check (
         status <> 'succeeded' or (result_created_at is not null and result_capture_id is not null)
     )
 );
 
-create index if not exists crawl_job_status_created_idx
-on crawl_job (status, created_at asc, id);
-create index if not exists crawl_job_link_created_idx
-on crawl_job (link, created_at desc, id desc);
+create index crawl_job_status_created_idx on crawl_job (status, created_at asc, id);
+create index crawl_job_link_created_idx
+on crawl_job (hashtextextended(link, 0), created_at desc, id desc);
+
+create table capture_attempt (
+    job_id uuid primary key references crawl_job (id),
+    token text not null unique,
+    deadline timestamptz,
+    pod_uid text,
+    gateway_id text,
+    terminated boolean not null default false,
+    revoked boolean not null default false,
+    reserved boolean not null default true,
+    result bytea,
+    downloaded bigint not null default 0,
+    created_at timestamptz not null default now(),
+    creation_requested boolean not null default false,
+    attempt_id uuid not null unique,
+    replacing boolean not null default false,
+    check (not replacing or (revoked and pod_uid is not null and deadline is null))
+);
+
+create index capture_attempt_reserved_idx on capture_attempt (reserved) where reserved;

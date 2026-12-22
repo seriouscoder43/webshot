@@ -1,22 +1,37 @@
-create extension if not exists ltree;
+create table webshot_schema_contract (
+    singleton boolean primary key default true check (singleton),
+    version integer not null
+);
+
+insert into webshot_schema_contract (version) values (1);
 
 create table capture (
     id uuid primary key,
     created_at timestamptz not null default now(),
-    link text collate "C" not null,
+    host text collate "C" not null,
     replay_url text collate "C" not null,
-    prefix_key text collate "C" not null,
-    prefix_tree ltree not null,
+    policy_path text collate "C" not null,
+    link_suffix text collate "C" not null,
     content_sha256 bytea not null,
+    link text collate "C" generated always as (host || policy_path || link_suffix) virtual,
     constraint capture_content_sha256_len check (octet_length(content_sha256) = 32)
 );
 
--- For prefix/paged scans by link
-create index if not exists capture_link_idx on capture (link, created_at desc, id);
+create index capture_link_idx on capture (
+    (reverse(host) || '.'),
+    left(policy_path || link_suffix, 256),
+    hashtextextended(host || policy_path || link_suffix, 0),
+    created_at desc, id
+);
+create index capture_link_hash_idx on capture (
+    hashtextextended(host || policy_path || link_suffix, 0),
+    content_sha256, created_at desc, id
+);
 
--- For dedup lookup (same link + same content)
-create index if not exists capture_link_hash_idx
-on capture (link, content_sha256, created_at desc, id);
+create table archive_deletion (
+    id uuid primary key,
+    traceparent text not null,
+    ready_at timestamptz not null default now()
+);
 
--- For purges and denylist checks via prefix_tree
-create index if not exists capture_prefix_tree_gist_idx on capture using gist (prefix_tree);
+create index archive_deletion_ready_idx on archive_deletion (ready_at, id);

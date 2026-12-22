@@ -631,8 +631,8 @@ func (s *Store) PurgeIDs(
 }
 
 const (
-	captureSchemaVersion = 4
-	SharedSchemaVersion  = 6
+	captureSchemaVersion = 1
+	SharedSchemaVersion  = 1
 )
 
 // CheckSchema checks the database schema version at webshotd and egressd startup.
