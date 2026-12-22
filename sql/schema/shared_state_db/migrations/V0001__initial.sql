@@ -81,11 +81,13 @@ create table capture_attempt (
     revoked boolean not null default false,
     reserved boolean not null default true,
     result bytea,
+    result_submitted_at timestamptz,
     downloaded bigint not null default 0,
     created_at timestamptz not null default now(),
     creation_requested boolean not null default false,
     attempt_id uuid not null unique,
     replacing boolean not null default false,
+    check ((result is null) = (result_submitted_at is null)),
     check (not replacing or (revoked and pod_uid is not null and deadline is null))
 );
 

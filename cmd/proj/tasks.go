@@ -255,6 +255,17 @@ func testStack(ctx context.Context, root, mode string, failFast bool) (err error
 	if mode == "dev" {
 		return goRace(ctx, root, append(args, "./...", "-timeout", "15m")...)
 	}
+	// Peak RSS belongs to the whole test process. Isolate each workload
+	// from race instrumentation and other tests.
+	for _, flags := range [][]string{
+		nil, // Repeated bursts at the production capture size.
+		{"-args", "-load-profile", "dev", "-load-waves", "1", "-load-concurrency", "8"},
+	} {
+		load := []string{"go", "test", "-count=1", "-tags", "integration,loadtest", "-run", "^TestCaptureLoad$", "-v", "./integration"}
+		if err := execute(ctx, root, append(load, flags...)...); err != nil {
+			return err
+		}
+	}
 	if err := goRace(
 		ctx,
 		root,

@@ -18,6 +18,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/kube"
@@ -45,7 +46,7 @@ func TestBrowserLinkPolicy(t *testing.T) {
 	db, c := database(t)
 	a := gatewayAttempt(t, db)
 	runner := remote.Runner{Config: c, DB: db}
-	server := httptest.NewServer(runner.Handler())
+	server := httptest.NewServer(runner.Handler(prometheus.NewRegistry()))
 	defer server.Close()
 	client, err := capture.NewClient(server.URL, a.Token)
 	if err != nil {
@@ -417,6 +418,9 @@ func TestCompletionsBeforeStart(t *testing.T) {
 	if !bytes.Contains(metrics, []byte(`capture_jobs_finished_total{result="failed"} 3`+"\n")) {
 		t.Error("expected three failed jobs")
 	}
+	if !bytes.Contains(metrics, []byte(`capture_jobs_timed_out_total{stage="pending"} 2`+"\n")) {
+		t.Error("expected two pending timeouts")
+	}
 	if bytes.Contains(metrics, []byte(`capture_captures_total{result="failed"}`)) ||
 		bytes.Contains(metrics, []byte(`capture_duration_ms_sum{result="failed"}`)) {
 		t.Error("jobs that never ran affected execution metrics")
@@ -488,15 +492,8 @@ func TestDispatchDuringKubernetesOutage(t *testing.T) {
 	}
 }
 
-func submitCaptureResult(t *testing.T, r *remote.Runner) (store.Attempt, link.Link) {
-	t.Helper()
-	a := gatewayAttempt(t, r.DB)
-	l, err := link.Parse(a.Link)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	result := capture.Result{
+func captureResult(l link.Link) capture.Result {
+	return capture.Result{
 		Exchange: archive.Exchange{
 			SeedURL: l.URL(true),
 			PageID:  uuid.New().String(),
@@ -512,7 +509,13 @@ func submitCaptureResult(t *testing.T, r *remote.Runner) (store.Attempt, link.Li
 			},
 		},
 	}
-	b, err := json.Marshal(result)
+}
+
+func submitCaptureResult(t *testing.T, r *remote.Runner) (store.Attempt, link.Link) {
+	t.Helper()
+	a := gatewayAttempt(t, r.DB)
+	l := mustLink(t, a.Link)
+	b, err := json.Marshal(captureResult(l))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,12 +523,12 @@ func submitCaptureResult(t *testing.T, r *remote.Runner) (store.Attempt, link.Li
 	req := httptest.NewRequest(http.MethodPut, "/v1/result", bytes.NewReader(b))
 	req.Header.Set("Authorization", "Bearer "+a.Token)
 	w := httptest.NewRecorder()
-	r.Handler().ServeHTTP(w, req)
+	r.Handler(prometheus.NewRegistry()).ServeHTTP(w, req)
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("submit result: %d %s", w.Code, w.Body)
 	}
 
-	a, err = r.DB.Attempt(t.Context(), a.JobID)
+	a, err = r.DB.AttemptWithResult(t.Context(), a.JobID)
 	if err != nil || !a.Revoked || len(a.Result) == 0 {
 		t.Fatalf("accepted result: revoked=%v bytes=%d err=%v", a.Revoked, len(a.Result), err)
 	}
@@ -539,6 +542,12 @@ func TestPersistedCaptureResultRecovery(t *testing.T) {
 		DB:     db,
 	}
 	a, l := submitCaptureResult(t, r)
+
+	metadata, err := db.Attempt(t.Context(), a.JobID)
+	if err != nil || metadata.AttemptID != a.AttemptID || !metadata.Revoked || metadata.Result != nil {
+		t.Fatalf("cleanup metadata: attempt=%s revoked=%v bytes=%d err=%v",
+			metadata.AttemptID, metadata.Revoked, len(metadata.Result), err)
+	}
 
 	// After a restart, webshotd can process the saved result without the Pod or a valid token.
 	got, err := r.Capture(capture.WithJob(t.Context(), a.JobID), l)
@@ -642,7 +651,7 @@ func TestAttemptWritesAfterDisconnect(t *testing.T) {
 	if err := second.Release(ctx); err == nil {
 		t.Fatal("session that lost the attempt lock released the reservation")
 	}
-	saved, err := db.Attempt(ctx, a.JobID)
+	saved, err := db.AttemptWithResult(ctx, a.JobID)
 	if err != nil || !saved.Reserved || !bytes.Equal(saved.Result, a.Result) {
 		t.Fatalf("accepted result lost: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
 	}
@@ -702,6 +711,9 @@ func TestJobDeadlineCancelsUpload(t *testing.T) {
 	if done.Status != "failed" || done.Error == nil || done.Error.Error.Message != "capture timed out" {
 		t.Fatalf("upload deadline: %+v", done)
 	}
+	s.Stop()
+	checkMetrics(t, s.Registry, `capture_jobs_timed_out_total{stage="running"} 1`,
+		"capture_results_unfinished 0", "capture_oldest_result_age_seconds 0", "capture_results_processing 0")
 }
 
 func TestCaptureLosesAttemptLock(t *testing.T) {
@@ -743,6 +755,11 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("upload did not start")
 	}
+	checkMetrics(t, s.Registry, "capture_results_processing 1")
+	sample := sampleResults(t, s.Registry)
+	if sample.unfinished != 1 || sample.waits != 1 || sample.waitSum <= 0 || sample.oldest < sample.waitSum {
+		t.Fatalf("metrics during archive upload: %+v", sample)
+	}
 
 	// Keep the new lock holder idle until the first webshotd replica stops.
 	gate.Disconnect()
@@ -759,7 +776,7 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 	if err != nil || job.Status != "running" {
 		t.Fatalf("first webshotd replica finished the job after losing its lock: %+v %v", job, err)
 	}
-	saved, err := db.Attempt(ctx, a.JobID)
+	saved, err := db.AttemptWithResult(ctx, a.JobID)
 	if err != nil || !saved.Reserved || !bytes.Equal(saved.Result, a.Result) {
 		t.Fatalf("accepted result lost: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
 	}
@@ -780,8 +797,9 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 	if done.Result == nil || done.Result.ID != a.JobID || upload.count() != 1 {
 		t.Fatalf("recovered capture: %+v", done)
 	}
+	checkMetrics(t, next.Registry, "capture_results_unfinished 0", "capture_result_wait_seconds_count 1")
 	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
-		saved, err = db.Attempt(ctx, a.JobID)
+		saved, err = db.AttemptWithResult(ctx, a.JobID)
 		if err != nil || !saved.Reserved {
 			break
 		}

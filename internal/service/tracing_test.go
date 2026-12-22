@@ -75,7 +75,7 @@ func TestHTTPTracing(t *testing.T) {
 					"00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
 				)
 				response := httptest.NewRecorder()
-				svc.middleware(mux).ServeHTTP(response, r)
+				svc.middleware("public", mux).ServeHTTP(response, r)
 				spans := recorder.Ended()
 				if len(spans) != 1 {
 					t.Fatalf("spans: %v", spans)

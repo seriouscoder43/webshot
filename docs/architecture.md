@@ -82,6 +82,19 @@ time. The queue, Pod startup, browser runs, result submission, archive creation,
 upload and metadata write share this deadline. Restarts and retries keep
 the original deadline.
 
+Each `webshotd` replica serves one request at a time per authorized capture
+attempt. A concurrent request for the same attempt gets HTTP 429, or HTTP
+409 for a duplicate result submission. Assignment and policy requests from
+other attempts can proceed while uploads wait.
+
+Each replica reads, validates and saves at most two result bodies at once.
+The [load test](workflows.md#capture-load-test) checks this limit against the
+replica's memory budget. With `Expect: 100-continue`, `captured` keeps the
+body in the Pod until the replica starts reading it. A queued upload holds
+its attempt's request slot and no database connection. The replica checks
+the token again after waiting. The final database write checks the deadline
+and revokes the token atomically across replicas.
+
 Each dispatch pass expires overdue pending jobs in PostgreSQL before contacting
 Kubernetes. The attempt token expires at the earlier of the job deadline and
 the Pod's runtime limit measured from kubelet start. An expired job reports

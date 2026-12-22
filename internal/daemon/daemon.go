@@ -104,10 +104,16 @@ func Run(ctx context.Context, c config.Config) error {
 	defer svc.Stop()
 
 	public, admin := svc.Handlers()
-	handlers := []http.Handler{
-		public,
-		withReadiness(admin, captureConfig.EgressCA, objects),
-		runner.Handler(),
+	const apiTimeout = 65 * time.Second
+	endpoints := []struct {
+		address string
+		handler http.Handler
+		timeout time.Duration
+	}{
+		{c.Listen, public, apiTimeout},
+		{c.AdminListen, withReadiness(admin, captureConfig.EgressCA, objects), apiTimeout},
+		// Waiting to send a result can take the rest of the attempt budget.
+		{captureConfig.ProtocolListen, runner.Handler(svc.Registry), max(apiTimeout, c.Crawler.JobTimeout())},
 	}
 	var servers []*http.Server
 	var listeners []net.Listener
@@ -121,12 +127,8 @@ func Run(ctx context.Context, c config.Config) error {
 		}
 	}()
 
-	for i, address := range []string{
-		c.Listen,
-		c.AdminListen,
-		captureConfig.ProtocolListen,
-	} {
-		l, err := net.Listen("tcp", address)
+	for _, endpoint := range endpoints {
+		l, err := net.Listen("tcp", endpoint.address)
 		if err != nil {
 			return err
 		}
@@ -135,10 +137,10 @@ func Run(ctx context.Context, c config.Config) error {
 		servers = append(
 			servers,
 			&http.Server{
-				Handler:           handlers[i],
+				Handler:           endpoint.handler,
 				ReadHeaderTimeout: 5 * time.Second,
-				ReadTimeout:       65 * time.Second,
-				WriteTimeout:      65 * time.Second,
+				ReadTimeout:       endpoint.timeout,
+				WriteTimeout:      endpoint.timeout,
 				IdleTimeout:       60 * time.Second,
 				MaxHeaderBytes:    65536,
 			},

@@ -8,7 +8,7 @@ select
     coalesce(a.pod_uid, ''),
     a.revoked,
     a.reserved,
-    a.result,
+    case when $2::boolean then a.result end as result,
     a.downloaded,
     a.terminated,
     a.creation_requested,

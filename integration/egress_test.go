@@ -69,7 +69,12 @@ func gatewayCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 
 func gatewayAttempt(t *testing.T, db *store.Store) store.Attempt {
 	t.Helper()
-	j, _, err := db.CreateJob(t.Context(), mustLink(t, "test-target"), 0, time.Minute)
+	return runningAttempt(t, db, time.Minute)
+}
+
+func runningAttempt(t *testing.T, db *store.Store, budget time.Duration) store.Attempt {
+	t.Helper()
+	j, _, err := db.CreateJob(t.Context(), mustLink(t, "test-target"), 0, budget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +82,7 @@ func gatewayAttempt(t *testing.T, db *store.Store) store.Attempt {
 	if err := db.Stage(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := startTestAttempt(t.Context(), db, j.ID, time.Now().Add(time.Minute)); err != nil {
+	if err := startTestAttempt(t.Context(), db, j.ID, j.Deadline); err != nil {
 		t.Fatal(err)
 	}
 

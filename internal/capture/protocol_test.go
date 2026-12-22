@@ -3,7 +3,12 @@ package capture
 import (
 	"encoding/json/v2"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -19,6 +24,46 @@ func TestMain(m *testing.M) {
 	}
 
 	m.Run()
+}
+
+type resultBody struct {
+	io.Reader
+	ready atomic.Bool
+}
+
+func (b *resultBody) Read(p []byte) (int, error) {
+	if !b.ready.Load() {
+		return 0, errors.New("client read the result before receiving HTTP 100 Continue")
+	}
+	return b.Reader.Read(p)
+}
+
+func TestResultWaitsForContinue(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Expect") != "100-continue" {
+			t.Error("result submission omitted Expect header")
+		}
+		b, err := io.ReadAll(req.Body)
+		if err != nil || string(b) != "result" {
+			t.Errorf("received %q: %v", b, err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.HTTP.CloseIdleConnections()
+	body := &resultBody{Reader: strings.NewReader("result")}
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		Got100Continue: func() { body.ready.Store(true) },
+	})
+	resp, err := client.Request(ctx, http.MethodPut, "/v1/result", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
 }
 
 func TestAssignmentPreservesByteLimits(t *testing.T) {

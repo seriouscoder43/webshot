@@ -140,11 +140,18 @@ func (s *Service) complete(id uuid.UUID, lock *store.AttemptLock) {
 		return
 	}
 
-	// The submitting HTTP request may have ended on another replica.
+	// Submission can happen on a different replica. Use the database clock
+	// for both ends of the wait, including recovery after a restart.
 	var parent string
-	if err := s.DB.Shared.QueryRow(ctx, sql.Query("select_capture_trace"), id).Scan(&parent); err != nil {
-		s.Error(ctx, "capture", "trace", err)
+	var wait *float64
+	if err := s.DB.Shared.QueryRow(ctx, sql.Query("select_capture_processing"), id).Scan(&parent, &wait); err != nil {
+		s.Error(ctx, "capture", "processing", err)
 		return
+	}
+	if wait != nil {
+		s.resultWait.Observe(max(0, *wait))
+		s.processing.Inc()
+		defer s.processing.Dec()
 	}
 
 	jobCtx := telemetry.WithTraceparent(ctx, parent)

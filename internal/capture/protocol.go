@@ -72,12 +72,13 @@ func NewClient(server, token string) (*Client, error) {
 		return nil, fmt.Errorf("capture endpoint must be an HTTP URL with a Service IPv4 address")
 	}
 
+	const timeout = 80 * time.Second
 	return &Client{
 		Base:  server,
 		Token: token,
 		HTTP: &http.Client{
-			Transport: &http.Transport{},
-			Timeout:   80 * time.Second,
+			Transport: &http.Transport{ExpectContinueTimeout: timeout},
+			Timeout:   timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -99,6 +100,10 @@ func (c Client) Request(
 
 	r.Header.Set("Authorization", "Bearer "+c.Token)
 	r.Header.Set("Content-Type", "application/json")
+	if method == http.MethodPut && path == "/v1/result" {
+		// Keep the body in the Pod until webshotd starts reading the upload.
+		r.Header.Set("Expect", "100-continue")
+	}
 	resp, err := c.HTTP.Do(r)
 	if err != nil {
 		return nil, err

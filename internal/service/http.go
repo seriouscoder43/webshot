@@ -339,7 +339,7 @@ func (s *Service) Handlers() (http.Handler, http.Handler) {
 	public.HandleFunc("GET /rapidoc", docs("public", "Webshot Public API"))
 	admin.HandleFunc("GET /rapidoc", docs("admin", "Webshot Admin API"))
 
-	return s.middleware(public), s.middleware(admin)
+	return s.middleware("public", public), s.middleware("admin", admin)
 }
 
 func docs(kind, title string) http.HandlerFunc {
@@ -359,7 +359,7 @@ func docs(kind, title string) http.HandlerFunc {
 
 // middleware gives each listener its own request limit and assigns deadlines
 // by route. The request slot is returned even when a handler panics.
-func (s *Service) middleware(next *http.ServeMux) http.Handler {
+func (s *Service) middleware(listener string, next *http.ServeMux) http.Handler {
 	slots := make(chan struct{}, s.Config.MaxRequests)
 
 	return http.HandlerFunc(
@@ -442,6 +442,7 @@ func (s *Service) middleware(next *http.ServeMux) http.Handler {
 							<-slots
 						}()
 					default:
+						s.rejected.WithLabelValues(listener).Inc()
 						fail(
 							w,
 							429,
@@ -500,6 +501,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 
 	j, err := s.Create(r.Context(), l)
 	if errors.Is(err, store.ErrQueueFull) {
+		s.rejected.WithLabelValues("capture_queue").Inc()
 		fail(w, 429, "capture queue is full")
 		return
 	}

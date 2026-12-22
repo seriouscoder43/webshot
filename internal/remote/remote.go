@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
@@ -27,8 +30,6 @@ type Runner struct {
 	CaptureConfig capture.Config
 	DB            *store.Store
 	Kube          *kube.Client
-	mu            sync.Mutex
-	submitting    map[uuid.UUID]bool
 }
 
 // Capture reads an attempt result from PostgreSQL and builds the WACZ on
@@ -42,7 +43,7 @@ func (r *Runner) Capture(
 		return archive.Result{}, fmt.Errorf("missing capture job UUID in context")
 	}
 
-	a, err := r.DB.Attempt(ctx, id)
+	a, err := r.DB.AttemptWithResult(ctx, id)
 	if err != nil {
 		return archive.Result{}, err
 	}
@@ -64,7 +65,7 @@ func (r *Runner) Capture(
 		}
 
 		// The result may have arrived between the first read and the Pod status check.
-		a, err = r.DB.Attempt(ctx, id)
+		a, err = r.DB.AttemptWithResult(ctx, id)
 		if err != nil {
 			return archive.Result{}, err
 		}
@@ -190,72 +191,91 @@ func (r *Runner) cleanup(ctx context.Context, a store.Attempt) (bool, error) {
 	return false, err
 }
 
-// Handler serves the capture protocol. Each webshotd replica limits concurrent
-// requests on this listener independently of the public and admin APIs.
-func (r *Runner) Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/assignment", r.assignment)
-	mux.HandleFunc("POST /v1/policy", r.policy)
-	mux.HandleFunc("PUT /v1/result", r.result)
-	slots := make(chan struct{}, 8)
+// Each replica serves one request per authorized attempt. Only result
+// submissions compete for the memory used to decode and persist a body.
+type captureHandler struct {
+	*Runner
+	active  sync.Map // attempt UUID to operation
+	uploads chan struct{}
+	metrics *requestMetrics
+}
 
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		select {
-		case slots <- struct{}{}:
-			defer func() {
-				<-slots
-			}()
-		default:
-			http.Error(w, "busy", 429)
+// Handler serves assignment, policy and result requests from capture Pods.
+func (r *Runner) Handler(reg prometheus.Registerer) http.Handler {
+	h := &captureHandler{
+		Runner:  r,
+		uploads: make(chan struct{}, 2),
+		metrics: newRequestMetrics(reg),
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/assignment", h.authorized("assignment", h.assignment))
+	mux.HandleFunc("POST /v1/policy", h.authorized("policy", h.policy))
+	mux.HandleFunc("PUT /v1/result", h.authorized("result", h.result))
+	return mux
+}
+
+// Read only the fields needed by the listener. Fetching the saved result
+// here could bring a large payload into memory outside the upload limit.
+func (h *captureHandler) authorize(ctx context.Context, token string) (store.Attempt, error) {
+	a := store.Attempt{Token: token}
+	err := h.DB.Shared.QueryRow(ctx, sql.Query("authorize_capture_attempt"), token).Scan(
+		&a.AttemptID, &a.JobID, &a.Link, &a.Deadline,
+	)
+	return a, err
+}
+
+func (h *captureHandler) authorized(
+	operation string,
+	serve func(http.ResponseWriter, *http.Request, store.Attempt),
+) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		token, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+		if !ok || len(token) != 64 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		ctx, cancel := context.WithTimeout(req.Context(), h.Config.Crawler.JobTimeout())
+		defer cancel()
+		a, err := h.authorize(ctx, token)
+		if errors.Is(err, pgx.ErrNoRows) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if err != nil {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(
-			req.Context(),
-			r.Config.Crawler.JobTimeout(),
-		)
-		defer cancel()
+		if active, busy := h.active.LoadOrStore(a.AttemptID, operation); busy {
+			h.metrics.requests.WithLabelValues(operation, "rejected").Inc()
+			if active == "result" && operation == "result" {
+				http.Error(w, "result already submitted", http.StatusConflict)
+			} else {
+				http.Error(w, "attempt busy", http.StatusTooManyRequests)
+			}
+			return
+		}
+		defer h.active.Delete(a.AttemptID)
+		h.metrics.requests.WithLabelValues(operation, "admitted").Inc()
+		h.metrics.inFlight.Inc()
+		defer h.metrics.inFlight.Dec()
 
-		mux.ServeHTTP(w, req.WithContext(ctx))
-	})
+		ctx, stop := context.WithDeadline(ctx, a.Deadline)
+		defer stop()
+		// For requests on an HTTP server, interrupt blocked socket reads too.
+		// Canceling the context alone would leave the upload slot occupied.
+		if req.Body != http.NoBody && ctx.Value(http.ServerContextKey) != nil {
+			deadline, _ := ctx.Deadline()
+			if err := http.NewResponseController(w).SetReadDeadline(deadline); err != nil {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		serve(w, req.WithContext(ctx), a)
+	}
 }
 
-func (r *Runner) authorize(
-	w http.ResponseWriter,
-	req *http.Request,
-) (store.Attempt, bool) {
-	token, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
-	if !ok || len(token) != 64 {
-		http.Error(w, "unauthorized", 401)
-		return store.Attempt{}, false
-	}
-
-	var id uuid.UUID
-	err := r.DB.Shared.QueryRow(
-		req.Context(),
-		sql.Query("authorize_capture_attempt"),
-		token,
-	).Scan(&id)
-	if err != nil {
-		http.Error(w, "unauthorized", 401)
-		return store.Attempt{}, false
-	}
-
-	a, err := r.DB.Attempt(req.Context(), id)
-	if err != nil {
-		http.Error(w, "unavailable", 503)
-		return store.Attempt{}, false
-	}
-
-	return a, true
-}
-
-func (r *Runner) assignment(w http.ResponseWriter, req *http.Request) {
-	a, ok := r.authorize(w, req)
-	if !ok {
-		return
-	}
-
+func (r *Runner) assignment(w http.ResponseWriter, req *http.Request, a store.Attempt) {
 	proxy, err := capture.ResolveServiceURL(req.Context(), r.CaptureConfig.ProxyURL)
 	if err != nil {
 		http.Error(w, "proxy unavailable", 503)
@@ -275,12 +295,7 @@ func (r *Runner) assignment(w http.ResponseWriter, req *http.Request) {
 	)
 }
 
-func (r *Runner) policy(w http.ResponseWriter, req *http.Request) {
-	_, ok := r.authorize(w, req)
-	if !ok {
-		return
-	}
-
+func (r *Runner) policy(w http.ResponseWriter, req *http.Request, _ store.Attempt) {
 	var p capture.PolicyRequest
 
 	if err := json.UnmarshalRead(
@@ -311,52 +326,80 @@ func (r *Runner) policy(w http.ResponseWriter, req *http.Request) {
 	_ = json.MarshalWrite(w, capture.PolicyResponse{Reason: reason})
 }
 
-func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
-	a, ok := r.authorize(w, req)
-	if !ok {
+// waitForUpload holds neither a database connection nor the result body.
+// The attempt keeps its request slot until the submission ends.
+func (h *captureHandler) waitForUpload(ctx context.Context) error {
+	h.metrics.waiting.Inc()
+	defer h.metrics.waiting.Dec()
+	start := time.Now()
+	defer func() { h.metrics.wait.Observe(time.Since(start).Seconds()) }()
+	select {
+	case h.uploads <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (h *captureHandler) result(w http.ResponseWriter, req *http.Request, a store.Attempt) {
+	ctx := req.Context()
+	queued := false
+	select {
+	case h.uploads <- struct{}{}:
+	default:
+		queued = true
+		if err := h.waitForUpload(ctx); err != nil {
+			http.Error(w, "attempt expired", http.StatusConflict)
+			return
+		}
+	}
+	defer func() { <-h.uploads }()
+	if ctx.Err() != nil {
+		http.Error(w, "attempt expired", http.StatusConflict)
 		return
 	}
-
-	// Limit concurrent decoding of the same attempt's payload on this replica.
-	r.mu.Lock()
-
-	if r.submitting == nil {
-		r.submitting = map[uuid.UUID]bool{}
+	if queued {
+		// egressd or another replica may have revoked the token during the wait.
+		current, err := h.authorize(ctx, a.Token)
+		if errors.Is(err, pgx.ErrNoRows) || ctx.Err() != nil {
+			http.Error(w, "expired or duplicate result", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if current.AttemptID != a.AttemptID {
+			http.Error(w, "expired or duplicate result", http.StatusConflict)
+			return
+		}
 	}
-
-	busy := r.submitting[a.AttemptID]
-	if !busy {
-		r.submitting[a.AttemptID] = true
-	}
-
-	r.mu.Unlock()
-
-	if busy || len(a.Result) > 0 {
-		http.Error(w, "result already submitted", 409)
-		return
-	}
-
-	defer func() {
-		r.mu.Lock()
-		delete(r.submitting, a.AttemptID)
-		r.mu.Unlock()
-	}()
 
 	var result capture.Result
 	// Cap the encoded payload separately from the decoded capture limit.
 	// JSON and base64 framing can make the wire payload larger.
-	limit := r.Config.Crawler.SizeLimitBytes*2 + 2<<20
+	limit := h.Config.Crawler.SizeLimitBytes*2 + 2<<20
+	body := &resultReader{Reader: http.MaxBytesReader(w, req.Body, limit), total: h.metrics.bytes}
+	h.metrics.uploads.Inc()
+	defer func() {
+		h.metrics.bytes.Sub(float64(body.read))
+		h.metrics.uploads.Dec()
+	}()
 
 	if err := json.UnmarshalRead(
-		http.MaxBytesReader(w, req.Body, limit),
+		body,
 		&result,
 		json.RejectUnknownMembers(true),
 	); err != nil {
+		if ctx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			http.Error(w, "attempt expired", http.StatusConflict)
+			return
+		}
 		http.Error(w, "invalid or oversized result", 400)
 		return
 	}
 
-	if err := capture.Validate(result, r.Config); err != nil {
+	if err := capture.Validate(result, h.Config); err != nil {
 		http.Error(w, "invalid capture", 400)
 		return
 	}
@@ -369,7 +412,7 @@ func (r *Runner) result(w http.ResponseWriter, req *http.Request) {
 
 	// Only one replica can store the attempt result. The same update revokes
 	// the attempt token.
-	tag, err := r.DB.Shared.Exec(
+	tag, err := h.DB.Shared.Exec(
 		req.Context(),
 		sql.Query("submit_capture_result"),
 		a.AttemptID,

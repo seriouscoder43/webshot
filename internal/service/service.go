@@ -39,23 +39,26 @@ type Objects interface {
 }
 
 type Service struct {
-	tracer    trace.Tracer
-	Config    config.Config
-	DB        *store.Store
-	Objects   Objects
-	Crawler   Crawler
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	stopping  bool
-	wg        sync.WaitGroup
-	purges    chan struct{}
-	deletions chan struct{}
-	Registry  *prometheus.Registry
-	jobs      prometheus.Counter
-	captures  *prometheus.CounterVec
-	durations *prometheus.CounterVec
-	errors    *prometheus.CounterVec
+	tracer     trace.Tracer
+	Config     config.Config
+	DB         *store.Store
+	Objects    Objects
+	Crawler    Crawler
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	stopping   bool
+	wg         sync.WaitGroup
+	purges     chan struct{}
+	deletions  chan struct{}
+	Registry   *prometheus.Registry
+	jobs       prometheus.Counter
+	captures   *prometheus.CounterVec
+	durations  *prometheus.CounterVec
+	rejected   *prometheus.CounterVec
+	processing prometheus.Gauge
+	resultWait prometheus.Histogram
+	errors     *prometheus.CounterVec
 }
 
 // New starts job dispatch, purges and retention cleanup under parent. Call Stop to
@@ -101,6 +104,22 @@ func New(
 		},
 		[]string{"result"},
 	)
+	s.rejected = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "api_requests_rejected_total",
+		Help: "HTTP 429 responses due to an API listener limit or a full capture queue.",
+	}, []string{"limit"})
+	for _, limit := range []string{"public", "admin", "capture_queue"} {
+		s.rejected.WithLabelValues(limit)
+	}
+	s.processing = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "capture_results_processing",
+		Help: "Saved results this replica is processing through job finalization.",
+	})
+	s.resultWait = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "capture_result_wait_seconds",
+		Help:    "Time from saving a capture result to starting processing on this replica.",
+		Buckets: []float64{0.01, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 45, 60, 75, 120},
+	})
 	s.errors = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "errors_total",
@@ -115,6 +134,9 @@ func New(
 		s.jobs,
 		s.captures,
 		s.durations,
+		s.rejected,
+		s.processing,
+		s.resultWait,
 		s.errors,
 		newCaptureMetrics(db),
 		collectors.NewGoCollector(),

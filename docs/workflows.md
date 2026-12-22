@@ -64,6 +64,39 @@ change API ports. The S3 port is fixed. Use `-browser-context`,
 `-browser-kubeconfig` and `-browser-config` to override the dev context,
 kubeconfig and generated host configuration.
 
+### Capture load test
+
+CI checks that uploads wait for capacity, other attempts can still get
+assignments and policy decisions, and expired requests release their slots.
+It runs two Linux workloads in separate processes for independent peak
+memory readings. The production workload sends three waves of twelve
+near-limit results. The dev workload sends eight larger results at once.
+
+```sh
+go test -count=1 -tags integration,loadtest -run '^TestCaptureLoad$' -v ./integration
+go test -count=1 -tags integration,loadtest -run '^TestCaptureLoad$' -v ./integration \
+  -args -load-profile dev -load-waves 1 -load-concurrency 8
+```
+
+Each wave starts once the preceding uploads return, while archive creation
+can continue. The test drives the capture HTTP client and listener, PostgreSQL, WACZ creation,
+the S3 client and job finalization. It supplies synthetic captures with 80
+resources, simulates Pod lifecycle and sends archives to a local HTTP receiver.
+It omits browser execution, Pod scheduling and remote storage latency.
+
+The test uses the chart's CPU limit for Go parallelism and compares peak
+process RSS with the `webshotd` memory limit. RSS includes the shared input
+and local HTTP endpoints. PostgreSQL runs separately. The test runs without a
+Pod memory cap and can exceed the configured limit.
+
+The check fails on unexpected rejections, missed job deadlines, failed or
+stranded jobs, missing uploads, leftover reservations or excess memory. Throughput and
+[result wait times](observability.md#diagnosing-congestion) are diagnostic.
+Compare them on similar hardware.
+
+For a longer run with 96 captures, append
+`-args -load-waves 12 -load-concurrency 8` to the first command.
+
 ## Helm releases
 
 Preview manifests with `helmfile -e dev template`. After pushing images,

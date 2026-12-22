@@ -31,10 +31,21 @@ type Attempt struct {
 	Downloaded                    int64
 }
 
+// Attempt returns metadata for scheduling and cleanup without copying a
+// potentially large saved result out of PostgreSQL.
 func (s *Store) Attempt(ctx context.Context, id uuid.UUID) (Attempt, error) {
+	return s.attempt(ctx, id, false)
+}
+
+// AttemptWithResult reads the payload and its attempt metadata together.
+func (s *Store) AttemptWithResult(ctx context.Context, id uuid.UUID) (Attempt, error) {
+	return s.attempt(ctx, id, true)
+}
+
+func (s *Store) attempt(ctx context.Context, id uuid.UUID, withResult bool) (Attempt, error) {
 	a := Attempt{JobID: id}
 	var deadline *time.Time
-	err := s.Shared.QueryRow(ctx, sql.Query("select_attempt"), id).Scan(
+	err := s.Shared.QueryRow(ctx, sql.Query("select_attempt"), id, withResult).Scan(
 		&a.AttemptID,
 		&a.Status,
 		&a.JobDeadline,
@@ -67,6 +78,7 @@ func (s *Store) ExpirePending(ctx context.Context) error {
 	}
 	if n := tag.RowsAffected(); n > 0 {
 		s.finished.failed.Add(uint64(n))
+		s.finished.timedOutPending.Add(uint64(n))
 	}
 	return nil
 }

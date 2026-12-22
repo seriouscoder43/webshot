@@ -3,11 +3,11 @@ select
         select count(*) from crawl_job
         where status = 'pending'
     ),
-    (
-        select count(*) from capture_attempt
-        where reserved
-    ),
-    (
-        select count(*) from capture_attempt a join crawl_job j on j.id = a.job_id
-        where a.reserved and not a.terminated and j.status in ('succeeded', 'failed')
-    );
+    count(*),
+    count(*) filter (where not a.terminated and j.status in ('succeeded', 'failed')),
+    count(a.result_submitted_at) filter (where j.status = 'running'),
+    greatest(0, extract(epoch from (
+        statement_timestamp() - min(a.result_submitted_at) filter (where j.status = 'running')
+    )))::double precision
+from capture_attempt a join crawl_job j on j.id = a.job_id
+where a.reserved;

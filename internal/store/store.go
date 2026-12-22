@@ -61,12 +61,18 @@ type Store struct {
 }
 
 type jobCompletions struct {
-	succeeded, failed atomic.Uint64
+	succeeded, failed                atomic.Uint64
+	timedOutPending, timedOutRunning atomic.Uint64
 }
 
 // FinishedJobs counts terminal writes confirmed by PostgreSQL for this replica.
 func (s *Store) FinishedJobs() (succeeded, failed uint64) {
 	return s.finished.succeeded.Load(), s.finished.failed.Load()
+}
+
+// TimedOutJobs splits confirmed capture timeouts by the job status before failure.
+func (s *Store) TimedOutJobs() (pending, running uint64) {
+	return s.finished.timedOutPending.Load(), s.finished.timedOutRunning.Load()
 }
 
 type checkPublicationKey struct{}
@@ -420,6 +426,16 @@ func (l *AttemptLock) Finish(
 		return nil, err
 	}
 	counter.Add(1)
+	if result == nil && category == "crawler_failed" {
+		_, timeout := capture.PublicFailure(context.DeadlineExceeded)
+		if message == timeout {
+			if durationMS == nil {
+				l.finished.timedOutPending.Add(1)
+			} else {
+				l.finished.timedOutRunning.Add(1)
+			}
+		}
+	}
 	return durationMS, nil
 }
 

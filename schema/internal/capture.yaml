@@ -4,7 +4,8 @@ info:
   description: |
     Requests from `captured` in the capture Pod are sent to the private HTTP
     port of `webshotd` and authenticated with the attempt token. The same
-    attempt deadline is applied to all requests.
+    attempt deadline is applied to all requests. Each webshotd replica
+    allows one concurrent request per authorized attempt.
   version: 2.0.0
 security:
   - attempt: []
@@ -23,7 +24,9 @@ paths:
         '401':
           description: Missing, invalid, expired or revoked attempt token.
         '429':
-          description: The limit on concurrent capture requests to this webshotd replica has been reached.
+          description: This replica is already serving a request for this attempt.
+        '503':
+          description: Authorization or proxy lookup is unavailable.
   /v1/policy:
     post:
       operationId: postPolicy
@@ -38,7 +41,9 @@ paths:
         '401':
           description: Missing, invalid, expired or revoked attempt token.
         '429':
-          description: The limit on concurrent capture requests to this webshotd replica has been reached.
+          description: This replica is already serving a request for this attempt.
+        '503':
+          description: Authorization or policy lookup is unavailable.
       requestBody:
         required: true
         content:
@@ -49,15 +54,20 @@ paths:
     put:
       operationId: putResult
       summary: Submit the collected responses or a failure for this attempt
+      description: |
+        Send Expect: 100-continue to keep the body in the Pod until webshotd
+        has capacity to read it. Waiting counts against the attempt deadline.
       responses:
         '204':
           description: Attempt result stored and token revoked. The job can still fail during processing.
         '401':
           description: Missing, invalid, expired or revoked attempt token.
         '409':
-          description: Another submission is in progress, the result was already stored or the attempt expired during submission.
+          description: Another submission is queued or in progress, or the attempt expired or was revoked during submission.
         '429':
-          description: The limit on concurrent capture requests to this webshotd replica has been reached.
+          description: This replica is serving an assignment or policy request for this attempt.
+        '503':
+          description: Authorization or result storage is unavailable.
       requestBody:
         required: true
         content:
