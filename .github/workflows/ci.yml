@@ -42,6 +42,13 @@ jobs:
         run: |
           nixpkgs_rev=$(jq -er '.nodes.nixpkgs.locked.rev | select(test("^[0-9a-f]{40}$"))' devenv.lock)
           nix profile add "github:NixOS/nixpkgs/$nixpkgs_rev#devenv"
+      - name: Cache Go modules and build outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/.go/pkg/mod
+            build/.go/cache
+          key: go-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('devenv.lock', 'go.mod', 'go.sum', 'cmd/capture-abi-probe/go.mod') }}
       - name: Build and test in one devenv session
         run: |
           mkdir -p ci-artifacts
