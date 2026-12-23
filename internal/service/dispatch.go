@@ -70,9 +70,7 @@ func offerBatch(worker chan<- []uuid.UUID, ids []uuid.UUID) {
 	}
 }
 
-// Keep one dispatch batch of work between Kubernetes and the archive
-// worker. Captures still running in Chromium do not consume this budget.
-const dispatchBatchSize = 10
+const maxUnfinishedResults = 10
 
 func needsPod(a store.Reservation) bool {
 	return a.Status == "pending" && a.PodUID == "" && !a.CreationRequested && !a.Replacing
@@ -91,10 +89,12 @@ func podCapacity(active []store.Reservation, waiting int64) (limit, available in
 			saved++
 		}
 	}
-	// Each result that finishes makes room for one more Pod request.
-	// Existing Pods may still submit results while dispatch is paused.
-	limit = max(0, dispatchBatchSize-saved)
-	return limit, max(0, limit-pending)
+	if saved >= maxUnfinishedResults {
+		return 0, 0
+	}
+	// Keep the queue in PostgreSQL so Kubernetes cannot schedule a newer
+	// capture ahead of an older Pod waiting for resources.
+	return 1, max(0, 1-pending)
 }
 
 // Keep slow termination checks out of the result worker. A finished job
@@ -160,11 +160,12 @@ func (s *Service) dispatch() {
 		offerBatch(complete, ready)
 
 		if available > 0 {
-			staged, err := s.DB.Stage(ctx, available)
+			staged, err := s.DB.Stage(ctx)
 			if err != nil {
 				s.Error(ctx, "capture", "stage", err)
+			} else if staged != nil {
+				live = append(live, *staged)
 			}
-			live = append(live, staged...)
 		}
 
 		stopped, err := s.Crawler.Reconcile(ctx, live)

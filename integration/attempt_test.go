@@ -4,8 +4,9 @@ package integration
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,19 @@ import (
 	"github.com/seriouscoder43/webshot/internal/store"
 	"github.com/seriouscoder43/webshot/sql"
 )
+
+// Set up an attempt independently of queue order for tests that exercise
+// expiry, uploads or egress directly.
+func reserveTestAttempt(t *testing.T, db *store.Store, id uuid.UUID) {
+	t.Helper()
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Shared.Exec(t.Context(), sql.Query("insert_attempt"), id, uuid.New(), hex.EncodeToString(token)); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func startTestAttempt(ctx context.Context, db *store.Store, id uuid.UUID, deadline time.Time) error {
 	attempt, err := db.Attempt(ctx, id)
@@ -34,69 +48,72 @@ func startTestAttempt(ctx context.Context, db *store.Store, id uuid.UUID, deadli
 	return nil
 }
 
-func TestCaptureAttemptsWaitWithoutCountLimit(t *testing.T) {
-	db, _ := database(t)
+func TestOnePendingCaptureAcrossReplicas(t *testing.T) {
+	ctx := t.Context()
+	db, c := database(t)
+	replicas := []*store.Store{db, openTestStore(t, c)}
 	const count = 12
 	var jobs []uuid.UUID
 	for range count {
-		job, _, err := db.CreateJob(t.Context(), mustLink(t, "example.com"), 0, time.Minute)
+		job, _, err := db.CreateJob(ctx, mustLink(t, "example.com"), 0, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
 		jobs = append(jobs, job.ID)
 	}
-	staged, err := db.Stage(t.Context(), 10)
+	for i, id := range jobs {
+		// Both replicas saw room for a Pod before either tried to reserve it.
+		var wg sync.WaitGroup
+		staged := make(chan *store.Reservation, len(replicas))
+		for _, replica := range replicas {
+			wg.Go(func() {
+				a, err := replica.Stage(ctx)
+				if err != nil {
+					t.Error(err)
+				} else if a != nil {
+					staged <- a
+				}
+			})
+		}
+		wg.Wait()
+		if len(staged) != 1 {
+			t.Fatalf("reserved %d jobs in one pass", len(staged))
+		}
+		a := <-staged
+		if a.JobID != id || a.Deadline != nil || a.Status != "pending" {
+			t.Fatalf("expected pending job %s, got %+v", id, a)
+		}
+		active, err := db.Active(ctx)
+		if err != nil || len(active) != i+1 || active[i] != *a {
+			t.Fatalf("expected %d running and one pending: %v %v", i, active, err)
+		}
+		if err := startTestAttempt(ctx, db, id, time.Now().Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		job, err := db.Job(ctx, id)
+		if err != nil || job.Status != "running" || job.StartedAt == nil {
+			t.Fatalf("start capture: %+v %v", job, err)
+		}
+	}
+	if staged, err := db.Stage(ctx); err != nil || staged != nil {
+		t.Fatalf("staging reserved jobs: %v %v", staged, err)
+	}
+}
+
+func TestRevokedAttemptCannotStart(t *testing.T) {
+	db, _ := database(t)
+	job, _, err := db.CreateJob(t.Context(), mustLink(t, "example.com"), 0, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := db.Active(t.Context())
-	if err != nil || len(first) != 10 || !slices.Equal(first, staged) {
-		t.Fatalf("first batch: %v %v", first, err)
+	staged, err := db.Stage(t.Context())
+	if err != nil || staged == nil || staged.JobID != job.ID {
+		t.Fatalf("stage: %v %v", staged, err)
 	}
-	for i, a := range first {
-		if a.JobID != jobs[i] {
-			t.Fatalf("position %d: staged %s instead of %s", i, a.JobID, jobs[i])
-		}
-	}
-
-	var wg sync.WaitGroup
-	for range count * 2 {
-		wg.Go(func() {
-			if _, err := db.Stage(t.Context(), 1); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	wg.Wait()
-
-	reservations, err := db.Active(t.Context())
-	if err != nil || len(reservations) != count {
-		t.Fatalf("stage %d jobs: %v %v", count, reservations, err)
-	}
-
-	for _, pending := range reservations {
-		if pending.Deadline != nil || pending.Status != "pending" {
-			t.Fatalf("staging started the attempt: %+v", pending)
-		}
-	}
-	if staged, err := db.Stage(t.Context(), 1); err != nil || len(staged) != 0 {
-		t.Fatalf("staging reserved jobs: %v %v", staged, err)
-	}
-
-	id := reservations[0].JobID
-	if err := startTestAttempt(t.Context(), db, id, time.Now().Add(time.Minute)); err != nil {
+	if err := db.Revoke(t.Context(), job.ID); err != nil {
 		t.Fatal(err)
 	}
-	job, err := db.Job(t.Context(), id)
-	if err != nil || job.Status != "running" || job.StartedAt == nil {
-		t.Fatalf("start capture: %+v %v", job, err)
-	}
-
-	id = reservations[1].JobID
-	if err := db.Revoke(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
-	a := store.Attempt{JobID: id, AttemptID: reservations[1].AttemptID, PodUID: "test-pod"}
+	a := store.Attempt{JobID: job.ID, AttemptID: staged.AttemptID, PodUID: "test-pod"}
 	if _, err := db.Shared.Exec(t.Context(), sql.Query("set_capture_pod_uid"), a.AttemptID, a.PodUID); err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +136,8 @@ func TestPendingDeadline(t *testing.T) {
 		return job.ID
 	}
 	queued, replacing, creating := create(), create(), create()
-	if _, err := db.Stage(ctx, 3); err != nil {
-		t.Fatal(err)
+	for _, id := range []uuid.UUID{queued, replacing, creating} {
+		reserveTestAttempt(t, db, id)
 	}
 	unstaged := create()
 	if _, err := db.Shared.Exec(ctx, "update capture_attempt set pod_uid = 'pod' where job_id <> $1", creating); err != nil {
@@ -171,7 +188,7 @@ func TestPendingDeadline(t *testing.T) {
 			t.Fatalf("expired job: %+v %v", job, err)
 		}
 	}
-	if _, err := db.Stage(ctx, 1); err != nil {
+	if _, err := db.Stage(ctx); err != nil {
 		t.Fatal(err)
 	}
 	active, err := db.Active(ctx)

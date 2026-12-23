@@ -290,15 +290,11 @@ func TestDispatchDuringQueuedUpload(t *testing.T) {
 		}
 		return job
 	}
-	// A restart left one reservation untouched and one with an outstanding
-	// Kubernetes request. Only the latter needs reconciliation during a pause.
-	reserved, requested := create(), create()
-	staged, err := db.Stage(ctx, 2)
-	if err != nil || len(staged) != 2 {
+	// A restart left a reservation without a Pod request.
+	reserved := create()
+	staged, err := db.Stage(ctx)
+	if err != nil || staged == nil || staged.JobID != reserved.ID {
 		t.Fatalf("stage: %v %v", staged, err)
-	}
-	if _, err := db.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), staged[1].AttemptID, true); err != nil {
-		t.Fatal(err)
 	}
 	fresh, expired := create(), create()
 	if _, err := db.Shared.Exec(ctx, "update crawl_job set deadline = now() where id = $1", expired.ID); err != nil {
@@ -317,11 +313,21 @@ func TestDispatchDuringQueuedUpload(t *testing.T) {
 			return nil
 		}
 	}
-	for range 2 {
-		live := next()
-		if len(live) != 4 || live[3].JobID != requested.ID || !live[3].CreationRequested {
-			t.Fatalf("expected three running captures and the outstanding Pod request: %+v", live)
-		}
+	if live := next(); len(live) != 3 {
+		t.Fatalf("expected only the three running captures during the pause: %+v", live)
+	}
+	// Another replica requests the Pod. Reconcile it even during the pause.
+	if _, err := db.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), staged.AttemptID, true); err != nil {
+		t.Fatal(err)
+	}
+	if live := next(); len(live) != 4 || live[3].JobID != reserved.ID || !live[3].CreationRequested {
+		t.Fatalf("missed the outstanding Pod request: %+v", live)
+	}
+	if err := startTestAttempt(ctx, db, reserved.ID, reserved.Deadline); err != nil {
+		t.Fatal(err)
+	}
+	if live := next(); len(live) != 4 || live[3].Status != "running" {
+		t.Fatalf("expected four running captures during the pause: %+v", live)
 	}
 	if _, err := db.Attempt(ctx, fresh.ID); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("reserved a new job during the pause: %v", err)
@@ -334,13 +340,14 @@ func TestDispatchDuringQueuedUpload(t *testing.T) {
 	wg.Wait()
 	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
 		live := next()
-		if len(live) != 3 || live[0].JobID != reserved.ID || live[1].JobID != requested.ID || live[2].JobID != fresh.ID {
+		if len(live) != 2 || live[0].JobID != reserved.ID || live[1].JobID != fresh.ID {
 			continue
 		}
 		if a, err := db.Attempt(ctx, fresh.ID); err != nil || !a.JobDeadline.Equal(fresh.Deadline) {
 			t.Fatalf("deadline changed on resume: %v %v", a.JobDeadline, err)
 		}
 		if ok, _ := db.FinishedJobs(); ok == uint64(len(attempts)) {
+			checkMetrics(t, s.Registry, "capture_pending_pod_limit 1", "capture_scheduling_pauses_total 1")
 			return
 		}
 	}

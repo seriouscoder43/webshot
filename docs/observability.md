@@ -45,7 +45,7 @@ PostgreSQL state.
 
 | Gauge per replica | What it measures |
 | --- | --- |
-| `capture_pending_pod_limit` | Target number of pending jobs with a Pod request outstanding, including Pods already created |
+| `capture_pending_pod_limit` | One pending Pod shared across replicas, or zero while this replica pauses new Pod requests |
 | `capture_requests_in_flight` | Attempts with an active request on this replica, including queued uploads |
 | `capture_result_uploads_waiting` | Authorized submissions waiting for an upload slot |
 | `capture_result_uploads_in_flight` | Authorized submissions being decoded, validated or saved |
@@ -101,9 +101,9 @@ before Pod cleanup. The `capture_result_wait_seconds` histogram records the
 time from the database write to each processing start, including recovery
 on another replica. Use the oldest age to spot results still waiting.
 
-When uploads queue on a replica or ten saved results remain unfinished
-across replicas, `capture_pending_pod_limit` drops to zero. A smaller
-backlog of saved results reduces the limit by one per result. Check
+When uploads queue on a replica or at least ten saved results remain unfinished
+across replicas, `capture_pending_pod_limit` drops from one to zero.
+The limit stays at one while a Pod waits for a node. Check
 `capture_scheduling_pauses_total` for pauses between scrapes. If
 `capture_queue_pending` grows during a pause, check for pending job
 timeouts. Jobs keep their original deadlines while waiting for capacity.

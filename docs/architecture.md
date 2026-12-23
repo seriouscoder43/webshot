@@ -82,18 +82,18 @@ time. The queue, Pod startup, browser runs, result submission, archive creation,
 upload and metadata write share this deadline. Restarts and retries keep
 the original deadline.
 
-On each dispatch pass, each `webshotd` replica can
-request up to ten capture Pods. Each pending job with a Pod already requested
-and each running job with a saved result takes one place in that batch.
-For example, with three Pods waiting to start and five unfinished results,
-the replica can request two more Pods.
-If any upload is waiting for a slot on this replica, it pauses new Pod requests.
-The next pass checks again. Waiting jobs keep their original deadlines.
+Only one pending job across all `webshotd` replicas can have a Pod reserved.
+Under the PostgreSQL queue lock, a replica checks for an existing reservation
+and reserves the oldest pending job. It releases the lock before contacting
+Kubernetes. Once the job starts or finishes, the next job can get a Pod.
+This keeps waiting jobs in queue order while Kubernetes determines how many
+browsers can run at once.
 
-Kubernetes still determines how many browsers can run. Pods already requested
-continue through startup, capture and cleanup during a pause. Several captures
-can finish together, and replicas can request Pods concurrently, so the number
-of unfinished results can exceed one batch.
+A replica pauses new Pod requests while an upload is waiting for a slot on
+that replica or at least ten saved results remain unfinished across replicas.
+Each dispatch pass checks again. Pods already requested continue through
+startup, capture and cleanup, so more than ten results can accumulate.
+Waiting jobs keep their original deadlines.
 
 Each `webshotd` replica serves one request at a time per authorized capture
 attempt. A concurrent request for the same attempt gets HTTP 429, or HTTP

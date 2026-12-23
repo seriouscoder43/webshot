@@ -12,7 +12,7 @@ func TestPodCapacity(t *testing.T) {
 		{Status: "succeeded", HasResult: true},
 		{Status: "failed", HasResult: true},
 	}
-	for range 2 * dispatchBatchSize {
+	for range 2 * maxUnfinishedResults {
 		active = append(active, store.Reservation{Status: "running"})
 	}
 	check := func(waiting int64, wantLimit, wantAvailable int) {
@@ -22,22 +22,25 @@ func TestPodCapacity(t *testing.T) {
 			t.Fatalf("limit %d, available %d, want %d and %d", limit, available, wantLimit, wantAvailable)
 		}
 	}
-	check(0, dispatchBatchSize, dispatchBatchSize)
+	check(0, 1, 1)
 	check(1, 0, 0)
-	check(0, dispatchBatchSize, dispatchBatchSize)
+	check(0, 1, 1)
 
-	active = append(active,
-		store.Reservation{Status: "pending", PodUID: "pod"},
-		store.Reservation{Status: "pending", CreationRequested: true},
-		store.Reservation{Status: "pending", Replacing: true},
-	)
-	check(0, dispatchBatchSize, dispatchBatchSize-3)
-	for range dispatchBatchSize + 1 {
-		active = append(active, store.Reservation{Status: "running", HasResult: true})
-	}
-	check(0, 0, 0)
-	for remaining := 0; remaining <= dispatchBatchSize; remaining++ {
+	for _, pending := range []store.Reservation{
+		{Status: "pending", PodUID: "pod"},
+		{Status: "pending", CreationRequested: true},
+		{Status: "pending", Replacing: true},
+	} {
+		active = append(active, pending)
+		check(0, 1, 0)
 		active = active[:len(active)-1]
-		check(0, remaining, max(0, remaining-3))
 	}
+	for range maxUnfinishedResults - 1 {
+		active = append(active, store.Reservation{Status: "running", HasResult: true})
+		check(0, 1, 1)
+	}
+	active = append(active, store.Reservation{Status: "running", HasResult: true})
+	check(0, 0, 0)
+	active = active[:len(active)-1]
+	check(0, 1, 1)
 }

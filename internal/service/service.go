@@ -125,9 +125,9 @@ func New(
 	})
 	s.podLimit = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "capture_pending_pod_limit",
-		Help: "Pending Pods this replica allows before deferring new Pod requests. Zero while paused.",
+		Help: "One pending Pod shared across replicas. Zero while this replica pauses new Pod requests.",
 	})
-	s.podLimit.Set(dispatchBatchSize)
+	s.podLimit.Set(1)
 	s.pauses = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "capture_scheduling_pauses_total",
 		Help: "Times this replica paused new Pod requests due to queued uploads or saved results.",

@@ -9,7 +9,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	sql "github.com/seriouscoder43/webshot/sql"
@@ -84,9 +83,9 @@ func (s *Store) ExpirePending(ctx context.Context) error {
 	return nil
 }
 
-// Stage reserves the oldest pending jobs without an attempt. Return only
-// the new reservations so dispatch can use them without rereading all attempts.
-func (s *Store) Stage(ctx context.Context, limit int) ([]Reservation, error) {
+// Stage reserves the oldest pending job if no other job is waiting for its
+// Pod to start. The next replica must see this reservation before it chooses.
+func (s *Store) Stage(ctx context.Context) (*Reservation, error) {
 	tx, err := s.Shared.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -94,38 +93,31 @@ func (s *Store) Stage(ctx context.Context, limit int) ([]Reservation, error) {
 
 	defer tx.Rollback(ctx)
 
-	rows, err := tx.Query(ctx, sql.Query("select_pending_capture_job"), limit)
+	if _, err := tx.Exec(ctx, sql.Query("capture_queue_lock")); err != nil {
+		return nil, err
+	}
+	var id uuid.UUID
+	err = tx.QueryRow(ctx, sql.Query("select_pending_capture_job")).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-	if err != nil || len(ids) == 0 {
+
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
 		return nil, err
 	}
-
-	var batch pgx.Batch
-	staged := make([]Reservation, 0, len(ids))
-	for _, id := range ids {
-		token := make([]byte, 32)
-		if _, err := rand.Read(token); err != nil {
-			return nil, err
-		}
-		a := Reservation{JobID: id, AttemptID: uuid.New(), Status: "pending"}
-		q := batch.Queue(sql.Query("insert_attempt"), id, a.AttemptID, hex.EncodeToString(token))
-		q.Exec(func(tag pgconn.CommandTag) error {
-			if tag.RowsAffected() == 1 {
-				staged = append(staged, a)
-			}
-			return nil
-		})
-	}
-	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+	a := &Reservation{JobID: id, AttemptID: uuid.New(), Status: "pending"}
+	tag, err := tx.Exec(ctx, sql.Query("insert_attempt"), id, a.AttemptID, hex.EncodeToString(token))
+	if err != nil || tag.RowsAffected() == 0 {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return staged, nil
+	return a, nil
 }
 
 // StartAttempt commits the earlier of the job and Pod deadlines together

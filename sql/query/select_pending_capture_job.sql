@@ -4,7 +4,8 @@ where
     and j.deadline > now()
     and not exists (
         select 1 from capture_attempt a
-        where a.job_id = j.id
+        join crawl_job pending on pending.id = a.job_id
+        where a.reserved and pending.status = 'pending'
     )
 order by j.created_at, j.id
-limit $1 for update of j skip locked;
+limit 1 for update of j;
