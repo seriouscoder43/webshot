@@ -65,7 +65,7 @@
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"]
         || builtins.elem rel ["deploy" "deploy/values" "deploy/values/yandex.example.yaml"];
     };
-    vendorHash = "sha256-rcGumt7T1f72o7cbqi3pin+OynWZUxZXDMzt2DOe2dA=";
+    vendorHash = "sha256-aGxNFJ9zq5MQR4bl5hyiI3nVuTG34dw/ejjRPrZlKwk=";
     subPackages = [
       "cmd/webshotd"
       "cmd/captured"

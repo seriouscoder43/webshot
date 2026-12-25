@@ -16,23 +16,31 @@ exceptions:
     reason: The affected DNS check script comes from Debian packaging. The pinned nixpkgs build uses upstream Avahi and omits the Debian script and its network hook.
     evidence:
       - https://security-tracker.debian.org/tracker/CVE-2021-26720
-      - https://github.com/NixOS/nixpkgs/blob/2786a2a72088ecf32aea5b3ec52099e6a7cff78f/pkgs/by-name/av/avahi/package.nix
+      - https://github.com/NixOS/nixpkgs/blob/cdaea047fcab9e534ffff5011e32872ec500665d/pkgs/by-name/av/avahi/package.nix
+    expires: 2027-02-26
+  - package: avahi
+    version: '0.8'
+    cves: [CVE-2025-59529]
+    reason: The client limit affects the local socket served by avahi-daemon. Only the browser images include Avahi, and neither starts the daemon or mounts its socket.
+    evidence:
+      - https://github.com/avahi/avahi/security/advisories/GHSA-73wf-3xmj-x82q
+      - https://github.com/seriouscoder43/webshot/blob/84edf60ce655c902b5eff94422d5acbc11b9df69/devenv.nix#L135-L205
+    expires: 2027-02-26
+  - package: coreutils
+    version: '9.12'
+    cves: [CVE-2016-2781]
+    reason: The report requires chroot --userspec with a shared controlling terminal. The image entrypoints run as UID 1000 and do not invoke chroot.
+    evidence:
+      - https://security-tracker.debian.org/tracker/CVE-2016-2781
+      - https://github.com/seriouscoder43/webshot/blob/84edf60ce655c902b5eff94422d5acbc11b9df69/devenv.nix#L135-L205
     expires: 2027-02-26
   - package: cups
-    version: '2.4.20'
+    version: '2.4.21'
     cves: [CVE-2018-6553]
     reason: The finding concerns the CUPS AppArmor profile shipped by Debian and Ubuntu. The pinned nixpkgs CUPS build omits that profile.
     evidence:
       - https://security-tracker.debian.org/tracker/CVE-2018-6553
-      - https://github.com/NixOS/nixpkgs/blob/58d0d3e9d527ca7263be6a45d1f86eacdc700dab/pkgs/by-name/cu/cups/package.nix
-    expires: 2027-02-26
-  - package: cups
-    version: '2.4.20'
-    cves: [CVE-2026-107885]
-    reason: The advisory affects the scheduler in cupsd. The Linux amd64 and arm64 image closures contain only the CUPS lib output.
-    evidence:
-      - https://github.com/OpenPrinting/cups/security/advisories/GHSA-hhw5-qqmc-p6rg
-      - https://github.com/NixOS/nixpkgs/blob/58d0d3e9d527ca7263be6a45d1f86eacdc700dab/pkgs/by-name/cu/cups/package.nix
+      - https://github.com/NixOS/nixpkgs/blob/cdaea047fcab9e534ffff5011e32872ec500665d/pkgs/by-name/cu/cups/package.nix
     expires: 2027-02-26
   - package: gcc
     version: '16.2.0'
@@ -42,15 +50,15 @@ exceptions:
       - https://gcc.gnu.org/pipermail/gcc-cvs/2023-September/389345.html
     expires: 2027-02-26
   - package: glibc
-    version: '2.44-57'
+    version: '2.44-94'
     cves: [CVE-2026-5435, CVE-2026-6238]
-    reason: The glibc 2.44 release resolves upstream bugs 34033 and 34069. nixpkgs 2.44-57 builds on that release.
+    reason: The glibc 2.44 release resolves upstream bugs 34033 and 34069. nixpkgs 2.44-94 builds on that release.
     evidence:
       - https://www.openwall.com/lists/oss-security/2026/07/25/1
       - https://sourceware.org/pipermail/libc-alpha/2026-July/178550.html
     expires: 2027-02-26
   - package: glibc
-    version: '2.44-57'
+    version: '2.44-94'
     cves: [CVE-2010-4756]
     reason: The reported resource use is standard POSIX glob behavior. Callers must bound untrusted patterns. None of the scanned images starts an FTP daemon.
     evidence:
@@ -58,7 +66,7 @@ exceptions:
       - https://bugzilla.redhat.com/show_bug.cgi?id=681681#c1
     expires: 2027-02-26
   - package: glibc
-    version: '2.44-57'
+    version: '2.44-94'
     cves: [CVE-2019-1010022, CVE-2019-1010023, CVE-2019-1010024, CVE-2019-1010025]
     reason: The glibc maintainers assessed all four reports as non-security issues. NVD marks each record disputed.
     evidence:
@@ -68,18 +76,31 @@ exceptions:
       - https://security-tracker.debian.org/tracker/CVE-2019-1010025
     expires: 2027-02-26
   - package: gnutls
-    version: '3.8.13'
+    version: '3.8.14'
     cves: [CVE-2025-32989, CVE-2025-32990, CVE-2026-3832, CVE-2026-3833, CVE-2026-33845]
     reason: The upstream advisories identify fixes in GnuTLS 3.8.10 and 3.8.13, all included in this release.
     evidence:
       - https://gnutls.org/security-new.html
     expires: 2027-02-26
   - package: libpq
-    version: '18.7'
+    version: '19.0'
     cves: [CVE-2017-8806]
     reason: The vulnerable cluster administration scripts belong to Debian's postgresql-common package and are absent from upstream libpq.
     evidence:
       - https://security-tracker.debian.org/tracker/CVE-2017-8806
+    expires: 2027-02-26
+  - package: libsndfile
+    version: '1.2.2'
+    cves: [CVE-2022-33065, CVE-2024-50613, CVE-2025-52194, CVE-2025-56226]
+    reason: Only Chromium's PulseAudio client pulls in libsndfile. Chromium streams PCM samples through libpulse. This path never opens AU, MAT or IRCAM files with libsndfile or invokes its MP3 encoder.
+    evidence:
+      - https://security-tracker.debian.org/tracker/CVE-2022-33065
+      - https://security-tracker.debian.org/tracker/CVE-2024-50613
+      - https://security-tracker.debian.org/tracker/CVE-2025-52194
+      - https://security-tracker.debian.org/tracker/CVE-2025-56226
+      - https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/media/audio/pulse/pulse_output.cc#261
+      - https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/meson.build#L201-L212
+      - https://github.com/NixOS/nixpkgs/blob/cdaea047fcab9e534ffff5011e32872ec500665d/pkgs/by-name/pu/pulseaudio/package.nix#L246-L251
     expires: 2027-02-26
   - package: libxml2
     version: '2.15.4'
@@ -96,9 +117,9 @@ exceptions:
       - https://www.cve.org/CVERecord?id=CVE-2025-7424
     expires: 2027-02-26
   - package: linux-pam
-    version: '1.7.2'
+    version: '1.7.4'
     cves: [CVE-2024-10041]
-    reason: The upstream fixes landed in Linux-PAM 1.6.0 and 1.6.1 and are included in 1.7.2.
+    reason: The upstream fixes landed in Linux-PAM 1.6.0 and 1.6.1 and are included in 1.7.4.
     evidence:
       - https://security-tracker.debian.org/tracker/CVE-2024-10041
     expires: 2027-02-26
@@ -109,6 +130,14 @@ exceptions:
     evidence:
       - https://github.com/p11-glue/p11-kit/blob/0.26.5/NEWS
     expires: 2027-02-26
+  - package: pixman
+    version: '0.46.4'
+    cves: [CVE-2023-37769]
+    reason: Debian identifies the crash as confined to Pixman's stress test. The images omit that test executable.
+    evidence:
+      - https://security-tracker.debian.org/tracker/CVE-2023-37769
+      - https://github.com/NixOS/nixpkgs/blob/cdaea047fcab9e534ffff5011e32872ec500665d/pkgs/by-name/pi/pixman/package.nix
+    expires: 2027-02-26
   - package: postgresql
     version: '18.7'
     cves: [CVE-2017-8806]
@@ -116,49 +145,49 @@ exceptions:
     evidence:
       - https://security-tracker.debian.org/tracker/CVE-2017-8806
     expires: 2027-02-26
-  - package: sqlite
-    version: '3.54.0'
-    cves: [CVE-2026-119586]
-    reason: SQLite limits the finding to the CLI's .recover command. The Linux amd64 and arm64 image closures contain the library output only.
+  - package: ungoogled-chromium-unwrapped
+    version: '159.0.8154.112'
+    cves: [CVE-2008-5915]
+    reason: The phishing report requires a logged-in user to act on a spoofed pop-up. Capture and replay run headless with fresh profiles and no interactive user.
     evidence:
-      - https://www.sqlite.org/cves.html
-      - https://github.com/NixOS/nixpkgs/blob/58d0d3e9d527ca7263be6a45d1f86eacdc700dab/pkgs/development/libraries/sqlite/default.nix
+      - https://www.cve.org/CVERecord?id=CVE-2008-5915
+      - https://github.com/seriouscoder43/webshot/blob/84edf60ce655c902b5eff94422d5acbc11b9df69/internal/browser/browser.go#L78-L101
     expires: 2027-02-26
   - package: ungoogled-chromium-unwrapped
-    version: '158.0.8127.88'
+    version: '159.0.8154.112'
     cves: [CVE-2009-1598]
     reason: The report concerns the Adobe Acrobat PDF plug-in. Chromium removed NPAPI support in version 45, and the pinned build uses its bundled PDFium viewer.
     evidence:
       - https://www.cve.org/CVERecord?id=CVE-2009-1598
       - https://www.chromium.org/developers/npapi-deprecation/
-      - https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.88/DEPS
+      - https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/DEPS
     expires: 2027-02-26
   - package: ungoogled-chromium-unwrapped
-    version: '158.0.8127.88'
+    version: '159.0.8154.112'
     cves: [CVE-2010-1731]
     reason: The CVE identifies the HTC Hero build. The images ship desktop Chromium for Linux amd64 and arm64.
     evidence:
       - https://www.cve.org/CVERecord?id=CVE-2010-1731
     expires: 2027-02-26
   - package: ungoogled-chromium-unwrapped
-    version: '158.0.8127.88'
+    version: '159.0.8154.112'
     cves: [CVE-2011-3389, CVE-2012-4930, CVE-2015-4000]
-    reason: Chromium 158 lacks the affected TLS 1.0 CBC mode, SPDY protocol, and finite-field DHE cipher suites. Chromium removed those features in earlier releases.
+    reason: Chromium 159 lacks the affected TLS 1.0 CBC mode, SPDY protocol, and finite-field DHE cipher suites. Chromium removed those features in earlier releases.
     evidence:
       - https://developer.chrome.com/blog/chrome-84-deps-rems#remove-tls-10-and-tls-11
       - https://blog.chromium.org/2016/02/transitioning-from-spdy-to-http2.html
       - https://chromeenterprise.google/policies/dhe-enabled/
     expires: 2027-02-26
   - package: ungoogled-chromium-unwrapped
-    version: '158.0.8127.88'
+    version: '159.0.8154.112'
     cves: [CVE-2012-4929]
     reason: Chromium's pinned BoringSSL TLS client supports only the null compression method.
     evidence:
-      - https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.88/DEPS
-      - https://boringssl.googlesource.com/boringssl/+/ea9f3a34c3977144c45d272be81842fd891a0bdb/ssl/handshake_client.cc#759
+      - https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/DEPS
+      - https://boringssl.googlesource.com/boringssl/+/7968531b8f882e3ab4c38fac8d8674231f40442e/ssl/handshake_client.cc#177
     expires: 2027-02-26
   - package: ungoogled-chromium-unwrapped
-    version: '158.0.8127.88'
+    version: '159.0.8154.112'
     cves: [CVE-2013-6647, CVE-2013-6662]
     reason: Debian's Chromium tracker identifies CVE-2013-6647 as affecting an interim build and records the CVE-2013-6662 fix in 2013.
     evidence:
@@ -166,10 +195,30 @@ exceptions:
       - https://security-tracker.debian.org/tracker/CVE-2013-6662
     expires: 2027-02-26
   - package: ungoogled-chromium-unwrapped
-    version: '158.0.8127.88'
+    version: '159.0.8154.112'
     cves: [CVE-2015-1239]
     reason: The pinned PDFium revision uses OpenJPEG 2.5.4, which postdates the affected revisions and the fix recorded in OpenJPEG 2.1.1.
     evidence:
-      - https://pdfium.googlesource.com/pdfium/+/b23fee3ac22360878efaa8aa533dac892fe777ab/third_party/libopenjpeg/README.pdfium
+      - https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/DEPS
+      - https://pdfium.googlesource.com/pdfium/+/0e1e2a6f7b72d979f6771d922c61c3c52323632a/third_party/libopenjpeg/README.pdfium
       - https://security-tracker.debian.org/tracker/CVE-2015-1239
+    expires: 2027-02-26
+  - package: ungoogled-chromium-unwrapped
+    version: '159.0.8154.112'
+    cves: [CVE-2016-7152, CVE-2016-7153]
+    reason: HEIST relies on a victim's third-party session cookies. Each capture starts with an empty profile and uses HTTP/1.1 through egressd. The replay probe allows only its two local HTTP origins.
+    evidence:
+      - https://www.cve.org/CVERecord?id=CVE-2016-7152
+      - https://www.cve.org/CVERecord?id=CVE-2016-7153
+      - https://github.com/seriouscoder43/webshot/blob/84edf60ce655c902b5eff94422d5acbc11b9df69/internal/crawler/crawler.go#L80-L87
+      - https://github.com/seriouscoder43/webshot/blob/84edf60ce655c902b5eff94422d5acbc11b9df69/internal/egress/gateway.go#L553
+      - https://github.com/seriouscoder43/webshot/blob/84edf60ce655c902b5eff94422d5acbc11b9df69/internal/crawler/probe.go#L22-L104
+    expires: 2027-02-26
+  - package: ungoogled-chromium-unwrapped
+    version: '159.0.8154.112'
+    cves: [CVE-2018-10229]
+    reason: GLitch requires WebGL access to an integrated GPU sharing memory with the CPU. Capture and replay launch Chromium with hardware acceleration disabled and no GPU device.
+    evidence:
+      - https://www.kb.cert.org/vuls/id/283803
+      - https://github.com/seriouscoder43/webshot/blob/84edf60ce655c902b5eff94422d5acbc11b9df69/internal/browser/browser.go#L78-L101
     expires: 2027-02-26
