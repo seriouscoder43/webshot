@@ -48,8 +48,8 @@ jobs:
       - name: Install devenv
         id: devenv
         run: |
-          nixpkgs_rev=$(jq -er '.nodes.nixpkgs.locked.rev | select(test("^[0-9a-f]{40}$"))' devenv.lock)
-          nix profile add "github:NixOS/nixpkgs/$nixpkgs_rev#devenv"
+          nix profile add "github:NixOS/nixpkgs/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6#devenv" # 2.4.0
+          readlink -f "$(command -v devenv)"
       - name: Cache Go modules and build outputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
