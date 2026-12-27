@@ -6,6 +6,7 @@ Run project tasks from the repository root.
 devenv tasks run proj:check     # Check Go formatting, run vet and test with -race
 devenv tasks run proj:devUp     # Build, deploy and print local URLs
 devenv tasks run proj:devTest   # Run the full suite against the deployment
+devenv tasks run proj:devBenchmark  # Deploy and measure real captures
 ```
 
 ## Local deployment
@@ -63,6 +64,55 @@ Pass browser flags after `-args`. Use `-browser-url` and `-browser-admin` to
 change API ports. The S3 port is fixed. Use `-browser-context`,
 `-browser-kubeconfig` and `-browser-config` to override the dev context,
 kubeconfig and generated host configuration.
+
+### Dev benchmark
+
+`proj:devBenchmark` runs `proj:devUp` first. Once an existing deployment
+is ready, use `--mode single` to keep its images and forwards in place.
+Run benchmarks without other capture traffic on the dev VM. Each successful
+request stores a real capture of a distinct `test-target/with-subresource` URL.
+
+```sh
+devenv tasks run --mode single proj:devBenchmark
+devenv tasks run --mode single proj:devBenchmark \
+  --input burst=3 --input burstInterval=3ms \
+  --input steady=2 --input steadyInterval=1s
+```
+
+By default the burst sends 30 requests spaced 3 ms apart. The steady
+workload sends 60 requests spaced 1.5 s apart. Each waits for the queue
+and reservations to clear and checks capture node eligibility. Submissions
+follow the schedule independently of response times. Once jobs finish, the
+runner reads their public timestamps. Timeouts, failures and HTTP 429
+responses are benchmark results. A collection error fails the task.
+
+Open `build/benchmark/<run-id>/report.html` in a browser. Select a service
+to inspect CPU, RAM and job counts together, or a request under **Captures**
+to see its own `captured` container including Chromium. **Compare** shows
+absolute and percentage changes from a saved baseline. Use directory names
+as IDs in these commands.
+
+```sh
+devenv tasks run proj:devBenchmark --input baseline=BASELINE_ID
+go run ./cmd/proj benchmark --run RUN_ID --baseline BASELINE_ID
+```
+
+The second command regenerates the HTML, `jobs.csv` and `resources.csv`
+offline from `run.json`. Omit `--baseline` for one run. The JSON includes
+the checkout revision, workload settings, observed images, requests,
+Pod identities and raw cgroup counters. Job times and resource samples
+use the guest clock. The client measures submission latency locally.
+In `resources.csv`, filter for an empty `job_id` to see service totals,
+or a specific UUID for the corresponding capture.
+
+The task sends a temporary sampler to the dev VM over SSH. It reads
+container cgroups every 250 ms with five seconds of idle sampling on
+each side. CPU is measured in cores and RAM in MiB including cache.
+Service peaks use concurrent samples between the first job creation
+and last finish. Brief spikes and the last fraction of a container's CPU
+time can fall between samples. The separate container peak uses the
+highest individual `memory.peak` reading, including idle time.
+The report flags missing measurements, resets and isolation probe activity.
 
 ### Capture load test
 

@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>devBenchmark · Webshot</title>
+<style>
+:root {--ink:#172e31;--muted:#586d70;--line:#dce4e1;--teal:#007769;--mint:#e2f5ee;--amber:#b76713;--blue:#4661aa;--red:#af4135}
+* {box-sizing:border-box}
+body {margin:0;background:#f5f7f5;color:var(--ink);font:14px/1.5 "Inter","Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+header,main,footer {width:min(1240px,94%);margin:auto}
+header,.row,nav,.switch,.flex {display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header,.row {justify-content:space-between}
+header {padding:24px 0;border-bottom:1px solid var(--line)}
+.brand {font-size:17px;font-weight:650;letter-spacing:-.4px}
+.brand svg {background:var(--ink);border-radius:8px;padding:6px}
+small,.small,footer,th,summary {font-size:12px;color:var(--muted)}
+code {font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
+h1,h2,p {margin:0}
+h1 {font-size:30px;letter-spacing:-1px;line-height:1.25}
+h2 {font-size:17px;letter-spacing:-.35px}
+.title {margin:30px 0 22px}
+p {color:var(--muted);margin:5px 0}
+nav {gap:24px;border-bottom:1px solid var(--line);margin-bottom:20px}
+button,select {background:none;border:0;color:var(--muted);font:inherit;cursor:pointer;padding:0}
+button:hover,.link {color:var(--teal)}
+button,select,summary {font-weight:600}
+nav button {padding:10px 0;border-bottom:3px solid transparent}
+nav [aria-pressed=true] {border-color:var(--teal);color:var(--teal)}
+.switch {background:#e5ebe8;padding:4px;border-radius:10px;gap:2px}
+.switch button {border-radius:7px;padding:7px 17px;text-transform:capitalize}
+.switch [aria-pressed=true] {background:white;color:var(--ink);box-shadow:0 1px 3px #18313320}
+select {padding:7px 12px;border:1px solid #bacbc5;border-radius:7px;max-width:100%;color:var(--ink)}
+input {accent-color:var(--teal);vertical-align:middle}
+summary {cursor:pointer}
+section,.card {background:white;border:1px solid var(--line);border-radius:13px;padding:20px;min-width:0}
+section {margin-bottom:16px}
+section>.row {margin-bottom:12px}
+.cards {display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:16px}
+.card b {font-size:29px;font-weight:600;letter-spacing:-1px;display:block;margin:4px 0}
+.card:first-child {background:#153e40;color:#fff;border-color:#153e40}
+.card:first-child small {color:#bde8dd}
+.card:first-child b {color:#99f4d0}
+.split {display:grid;grid-template-columns:1fr 1.25fr;gap:16px}
+.warning {background:#fff0d9;color:#824309;padding:10px 14px;border-radius:8px;margin-bottom:14px;overflow-wrap:anywhere}
+.legend {display:inline-flex;align-items:center;gap:6px}
+.dot {display:inline-block;border-radius:50%;width:9px;height:9px}
+.track {display:flex;border-radius:5px;overflow:hidden;background:#eff3f2;height:13px;min-width:120px}
+.outcomes {margin:14px 0 18px;height:18px}
+.scroll {overflow:auto}
+table {border-collapse:collapse;width:100%;white-space:nowrap;font-size:13px;text-align:right}
+td,th {padding:10px 9px;border-bottom:1px solid #e8edea}
+th {font-weight:500}
+td:first-child,th:first-child {text-align:left;padding-left:0}
+tr:last-child td {border:0}
+tbody tr:hover,.selected {background:#f0f8f6}
+td svg {display:block;width:100%;min-width:80px;height:28px}
+td small {display:block}
+td .link:hover {text-decoration:underline}
+.muted {color:var(--muted)}
+.chart {margin-top:14px}
+.chart svg {display:block;width:100%;height:118px;background:linear-gradient(#edf2f0 1px,transparent 1px) 0 0/100% 50%;border-bottom:1px solid var(--line);cursor:crosshair}
+.chart .row {margin:4px 0}
+.chart line {stroke:#304748;stroke-width:1;vector-effect:non-scaling-stroke}
+#cursor {width:100%;margin:12px 0 0}
+#clock {font:13px ui-monospace,monospace}
+footer {padding:10px 0 40px;line-height:1.8}
+details {margin-top:12px}
+details div {overflow-wrap:anywhere;margin-top:8px}
+@media(max-width:850px) {.split {display:block}.cards {grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px) {section,.card {padding:12px}nav {gap:12px;font-size:13px}h1 {font-size:26px}.card b {font-size:23px}.cards {gap:8px}}
+</style>
+<header>
+  <div class="flex brand">
+    <svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true"><path d="M4 20v-8m8 8V4m8 16V9" stroke="#99f4d0" stroke-width="4" stroke-linecap="round"/></svg>
+    Webshot <span class="muted">/</span> devBenchmark
+  </div>
+  <div id="run" class="small"></div>
+</header>
+<main>
+  <div class="row title">
+    <div><h1>Capture benchmark</h1><p id="subtitle"></p></div>
+    <div class="switch" id="workloads" aria-label="Workloads"></div>
+  </div>
+  <nav aria-label="Report views" id="tabs"></nav>
+  <div id="alerts"></div>
+  <div id="view"></div>
+</main>
+<footer id="info"></footer>
+<script>
+const {Current:run,Baseline:base} = {{.}};
+const el = id => document.getElementById(id);
+const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const fmt = (v, d=2, unit='') => v == null ? '—' : v.toFixed(d)+unit;
+const stat = (s,k='Max') => s.N ? s[k] : null;
+const colors = {'On time':'#008576',Late:'#6e74af','Queue timeout':'#dc9135','Run timeout':'#bd5041',Failed:'#983d4d',Rejected:'#9770bf',Incomplete:'#687e88'};
+const teal='#008576', blue='#4661aa', amber='#db9238';
+const dot = (color,label) => `<span class="legend"><i class="dot" style="background:${color}"></i>${esc(label)}</span>`;
+const table = (heads,rows) => `<div class="scroll"><table><thead><tr>${heads.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+const notice = s => s ? `<div class="warning">${esc(s)}</div>` : '';
+const card = (name,value,note) => `<div class="card"><small>${name}</small><b>${value}</b><small>${note}</small></div>`;
+const views = ['Overview','Resources','Captures','Compare'];
+let which=0, tab=0, selected=0, job=null, limits=false, cursor=0;
+let w, time, services;
+const serviceLink = svc => `<button class="link" data-service="${services.indexOf(svc)}">${esc(svc.Name)}</button>`;
+const utc = date => date.slice(0,19).replace('T',' ')+' UTC';
+
+function draw(values, color, max, dashed=false) {
+  let path='', move=true;
+  values.forEach((value,i)=>{
+    if (value==null) { move=true; return; }
+    const x=xpos(time[i].T);
+    const y=98-95*value/(max||1);
+    path+=(move?'M':'L')+x.toFixed(2)+' '+y.toFixed(2);
+    move=false;
+  });
+  return `<path d="${path}" fill="none" stroke="${color}" stroke-width="1.7" vector-effect="non-scaling-stroke" ${dashed?'stroke-dasharray="5 5"':''}/>`;
+}
+const svg = content => `<svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">${content}</svg>`;
+function spark(s,key,color) {
+  const values=s.Points.map(p=>p?.[key]);
+  return svg(draw(values,color,Math.max(0,...values.map(v=>v??0))));
+}
+
+function overview() {
+  const n=key=>w.Outcomes[key]||0;
+  const outcomes=Object.keys(colors).filter(n);
+  const failures={};
+  for (const c of w.Captures||[]) if (c.Problem) failures[c.Problem]=(failures[c.Problem]||0)+1;
+  const latency = [['Submission · ms',w.Post],['Queue · s',w.Queue],['Running · s',w.Running],['Total · s',w.Total]];
+  return `<div class="cards">
+    ${card('On time',n('On time')+' / '+w.Count,fmt(100*n('On time')/w.Count,1,'% within '+run.Budget+' s'))}
+    ${card('Throughput',fmt(w.Throughput,3),'On-time captures per second')}
+    ${card('Total time · p95',fmt(stat(w.Total,'P95'),2,' s'),fmt(stat(w.Total,'P50'),2,' s median'))}
+    ${card('Timeouts',n('Queue timeout')+n('Run timeout'),n('Queue timeout')+' queued · '+n('Run timeout')+' running')}
+  </div>
+  <div class="split">
+    <section><h2>Outcomes</h2>
+      <div class="track outcomes">${outcomes.map(k=>`<i style="background:${colors[k]};width:${100*n(k)/w.Count}%"></i>`).join('')}</div>
+      <div class="flex">${outcomes.map(k=>dot(colors[k],k+'  '+n(k))).join('')}</div>
+      <p>${fmt(w.Seconds,2,' s')} from first creation to last finish.</p>
+      ${Object.entries(failures).map(([m,count])=>`<p>${count} × ${esc(m)}</p>`).join('')}
+    </section>
+    <section><h2>Latency</h2>
+      ${table(['Stage','Count','Median','p95','Max'],latency.map(([label,s])=>[label,s.N,...['P50','P95','Max'].map(k=>fmt(stat(s,k)))]))}
+      <small>Submission covers all requests. Job timings cover successful captures.</small>
+    </section>
+  </div>
+  <section><div class="row"><h2>Service peaks</h2><small>Choose a service to inspect its timeline</small></div>
+    ${table(['Service',dot(teal,'CPU'),'Peak cores','At',dot(blue,'RAM'),'Peak MiB','At'],services.map(s=>[
+      serviceLink(s),spark(s,'CPU',teal),fmt(stat(s.CPU),3),fmt(s.CPU.N?s.CPUAt:null,2,' s'),
+      spark(s,'RAM',blue),fmt(stat(s.RAM),1),fmt(s.RAM.N?s.RAMAt:null,2,' s')]))}
+    <small>Each trace has its own scale and includes idle time. Peaks use the workload window.</small>
+  </section>`;
+}
+
+function resources() {
+  const peak=(statistic,at,d)=>fmt(stat(statistic),d)+(statistic.N?`<small>at ${fmt(at)} s</small>`:'');
+  const cpu=services.map(s=>[serviceLink(s),fmt(stat(s.CPUBefore,'Mean'),3),fmt(stat(s.CPU,'Mean'),3),fmt(stat(s.CPU,'P95'),3),peak(s.CPU,s.CPUAt,3),
+    fmt(s.CPUPct,1,'%'),fmt(stat(s.CPUAfter,'Mean'),3),fmt(s.CPU.N?s.CoreSeconds:null,3),fmt(s.CPU.N?s.Throttled:null,3)]);
+  const ram=services.map(s=>[serviceLink(s),fmt(stat(s.RAMBefore,'Mean'),1),fmt(stat(s.RAM,'Mean'),1),fmt(stat(s.RAM,'P95'),1),
+    peak(s.RAM,s.RAMAt,1),fmt(s.RAMPct,1,'%'),fmt(stat(s.RAMAfter,'Mean'),1),fmt(s.KernelPeak||null,1)]);
+  return `<section>
+    <div class="row"><div class="flex">
+      <select aria-label="Service" id="service">
+        ${job?.Points?`<option value="-1" ${selected===-1?'selected':''}>Capture #${job.Number} · captured</option>`:''}
+        ${services.map((s,i)=>`<option value="${i}" ${i===selected?'selected':''}>${esc(s.Name)}</option>`).join('')}
+      </select>
+      <label><input id="limits" type="checkbox" ${limits?'checked':''}> Show limits</label>
+    </div><span id="clock"></span></div>
+    ${job?`<div class="row"><span>Highlighted request #${job.Number} · ${esc(job.Outcome)} · ${fmt(job.Total)} s</span><button class="link" id="clear">Clear highlight</button></div>`:''}
+    ${job&&!job.Points?'<p>No captured container was observed for this request. The highlight shows its time in the selected service timeline.</p>':''}
+    <div id="charts"></div>
+  </section>
+  <section><h2>CPU · cores</h2>
+    ${table(['Service','Before','Average','p95','Max','Peak / limit','After','Core seconds','Throttled s'],cpu)}
+    <small>Average CPU is weighted by elapsed time. Percentages use the limits in effect at each sample. Short intervals can exceed 100% across CPU quota periods.</small>
+  </section>
+  <section><h2>RAM · MiB</h2>
+    ${table(['Service','Before','Average','p95','Max','Peak / limit','After','Container peak'],ram)}
+    <small>Before and after are means outside the workload. Container peak is the highest individual kernel reading during sampling, including idle time.</small>
+  </section>`;
+}
+
+function charts() {
+  if (time.length<2) { el('charts').textContent='No timeline available.'; return; }
+  const points=selected===-1?job.Points:services[selected].Points;
+  const values=key=>time.map((_,i)=>points[i]?.[key]);
+  const band=(start,end,color)=>`<rect x="${xpos(start)}" y="0" width="${Math.max(0,xpos(end)-xpos(start))}" height="100" fill="${color}"/>`;
+  const bg=band(time[0].T,0,'#70898910')+band(w.Seconds,time.at(-1).T,'#70898910')+
+    (job?band(job.From,job.From+job.Total,'#d5942225'):'');
+  function plot(label,color,data,second,line,dashed) {
+    const max=Math.max(0,...data.map(v=>v??0),...second.map(v=>v??0));
+    const axis=fmt(max,max<10?3:1);
+    return `<div class="chart"><div class="row">${label}<span class="small">${axis}</span></div>${
+      svg(bg+draw(data,color,max)+draw(second,line,max,dashed)+'<line y1="0" y2="100"/>')}</div>`;
+  }
+  const label=(title,color,id)=>`<span>${dot(color,title)} &nbsp;<b id="${id}"></b></span>`;
+  el('charts').innerHTML=
+    plot(label('CPU · cores',teal,'cpu'),teal,values('CPU'),limits?values('CPULimit'):[],'#78898d',true)+
+    plot(label('RAM · MiB',blue,'ram'),blue,values('RAM'),limits?values('RAMLimit'):[],'#78898d',true)+
+    plot(`<div class="flex">${label('Queued',amber,'queued')}${label('Running',teal,'running')}</div>`,amber,time.map(t=>t.Queued),time.map(t=>t.Running),teal,false)+
+    `<input type="range" min="0" max="${time.length-1}" aria-label="Sample" id="cursor">
+     <div class="row small"><span>${fmt(time[0].T,1,' s')}</span><span>Seconds from first job · shaded ends show idle time</span><span>${fmt(time.at(-1).T,1,' s')}</span></div>`;
+  function show(i) {
+    cursor=i;
+    const t=time[i], p=points[i], x=xpos(t.T);
+    el('cursor').value=i;
+    for (const line of el('charts').querySelectorAll('line')) {
+      line.setAttribute('x1',x); line.setAttribute('x2',x);
+    }
+    el('clock').textContent=fmt(t.T,2,' s')+'  ·  '+new Date(Date.parse(w.Start)+1000*t.T).toISOString().slice(11,23)+' UTC';
+    el('cpu').textContent=fmt(p?.CPU,3)+(limits&&p?.CPULimit?' / '+fmt(p.CPULimit,2):'');
+    el('ram').textContent=fmt(p?.RAM,1)+(limits&&p?.RAMLimit?' / '+fmt(p.RAMLimit,1):'');
+    el('queued').textContent=t.Queued; el('running').textContent=t.Running;
+  }
+  el('cursor').oninput=e=>show(Number(e.target.value));
+  for (const chart of el('charts').querySelectorAll('svg')) {
+    chart.onpointermove=chart.onpointerdown=e=>{
+      const rect=chart.getBoundingClientRect(), x=1000*(e.clientX-rect.left)/rect.width;
+      const i=time.findIndex(t=>xpos(t.T)>=x);
+      show(i<0?time.length-1:i>0&&x-xpos(time[i-1].T)<xpos(time[i].T)-x?i-1:i);
+    };
+  }
+  show(cursor);
+  el('service').onchange=e=>{selected=Number(e.target.value); charts()};
+  el('limits').onchange=e=>{limits=e.target.checked; charts()};
+}
+
+function captures() {
+  const bars=c=>`<div class="track" style="min-width:170px" title="${fmt(c.From)} to ${fmt(c.From+c.Total)} seconds">
+    <i style="margin-left:${100*c.From/w.Seconds}%;width:${100*c.Queue/w.Seconds}%;background:${amber}"></i>
+    <i style="width:${100*c.Running/w.Seconds}%;background:${teal}"></i></div>`;
+  return `<section><div class="row"><h2>Capture timeline</h2>
+    <div class="flex">${dot(amber,'Queued')}${dot(teal,'Running')}<span class="small">0 – ${fmt(w.Seconds)} s</span></div></div>
+    <p>Select a request to inspect its resource timeline. Times are relative to the first job.</p>
+    ${table(['Request','POST ms','Queue s','Run s','Total s','Timeline','Outcome'],(w.Captures||[]).map(c=>[
+      c.Finished?`<button class="link" data-job="${c.Number}" title="${esc(c.ID)}">#${c.Number} · ${esc(c.ID.slice(0,8))}</button>`:'#'+c.Number,
+      fmt(c.PostMS),fmt(c.Finished?c.Queue:null),fmt(c.Finished&&c.Started?c.Running:null),fmt(c.Finished?c.Total:null),
+      c.Finished&&w.Seconds?bars(c):'—',dot(colors[c.Outcome],c.Outcome)+(c.Problem?`<small>${esc(c.Problem)}</small>`:'')]))}
+  </section>`;
+}
+
+function compare() {
+  if (!base) return `<section><h2>Compare with another run</h2><p>Use a saved ID to regenerate this report offline.</p>
+    <code>go run ./cmd/proj benchmark --run ${esc(run.ID)} --baseline &lt;run-id&gt;</code></section>`;
+  const old=base.Workloads.find(item=>item.Name===w.Name);
+  if (!old) return notice('The baseline has no matching workload.');
+  const changes=[];
+  for (const key of ['CPUs','MemoryMiB','Budget','Page','Context']) if (base[key]!==run[key]) changes.push(key);
+  for (const key of ['Interval','Count']) if (old[key]!==w[key]) changes.push(key);
+  if (Object.keys(w.Images).some(k=>old.Images[k]&&String(w.Images[k])!==String(old.Images[k]))) changes.push('deployed images');
+  const heads=['Metric','Baseline','Current','Change','Change %'];
+  const delta=(label,b,a,d=3)=>{
+    const diff=a==null||b==null?null:a-b;
+    const sign=diff>0?'+':'';
+    return [label,fmt(b,d),fmt(a,d),sign+fmt(diff,d),b&&diff!=null?sign+fmt(100*diff/b,1,'%'):'—'];
+  };
+  const rows=[
+    delta('On time / s',old.Throughput,w.Throughput),
+    ...Object.keys(colors).map(k=>delta(k,old.Outcomes[k]||0,w.Outcomes[k]||0,0)),
+    ...['Post','Queue','Running','Total'].flatMap(k=>['P50','P95'].map(q=>delta(k+' '+q.toLowerCase()+(k==='Post'?' · ms':' · s'),stat(old[k],q),stat(w[k],q))))];
+  const metrics=[];
+  for (const s of services) {
+    const other=old.Services.find(v=>v.Name===s.Name);
+    if (!other) continue;
+    const name=esc(s.Name)+' · ';
+    metrics.push(delta(name+'peak cores',stat(other.CPU),stat(s.CPU)),
+      delta(name+'core seconds',other.CPU.N?other.CoreSeconds:null,s.CPU.N?s.CoreSeconds:null),
+      delta(name+'peak MiB',stat(other.RAM),stat(s.RAM),1));
+  }
+  return `<section><h2>Change from baseline</h2>
+    <p>${esc(base.ID)} · ${esc(base.Revision.slice(0,10))}${base.Dirty?' (modified)':''} · ${old.Count} requests every ${esc(old.Interval)}</p>
+    ${notice(base.Failure)}${notice((old.Warnings||[]).join(' · '))}
+    ${notice(old.ProbeActivity?'The baseline includes isolation probes.':'')}
+    ${changes.length?notice('Settings differ for '+changes.join(', ')+'.'):''}
+    ${table(heads,rows)}</section><section><h2>Service changes</h2>${table(heads,metrics)}</section>`;
+}
+
+function xpos(t) {
+  return 1000*(t-time[0].T)/(time.at(-1).T-time[0].T||1);
+}
+function focusTime(t) {
+  cursor=time.findIndex(m=>m.T>=t);
+  if (cursor<0) cursor=0;
+}
+function render() {
+  w=run.Workloads[which];
+  time=w.Timeline||[];
+  services=[...w.Services].sort((a,b)=>a.Group.localeCompare(b.Group));
+  const button=(key,i,active,label)=>`<button data-${key}="${i}" aria-pressed="${i===active}">${esc(label)}</button>`;
+  el('run').textContent=utc(run.Started)+'  ·  '+run.Revision.slice(0,10)+(run.Dirty?' (modified)':'');
+  el('subtitle').textContent=w.Count+' requests every '+w.Interval+'  ·  '+run.Page;
+  el('workloads').innerHTML=run.Workloads.map((item,i)=>button('work',i,which,item.Name)).join('');
+  el('tabs').innerHTML=views.map((v,i)=>button('tab',i,tab,v)).join('');
+  el('alerts').innerHTML=notice(run.Failure)+notice(w.Warnings?'Incomplete measurements · '+w.Warnings.join(' · '):'')+
+    notice(w.ProbeActivity?'Isolation probes ran during this workload and may have delayed captures.':'');
+  el('view').innerHTML=[overview,resources,captures,compare][tab]();
+  if (tab===1) charts();
+  el('info').innerHTML=`<code>${esc(run.ID)}</code> · ${esc(run.Context)} · ${run.CPUs} vCPUs · ${run.MemoryMiB} MiB · ${time.length} samples
+    <details><summary>Measurement details and image digests</summary>
+      <p>Capture &amp; storage includes webshotd, egressd, captured with Chromium, postgres and seaweedfs. Support includes all remaining Webshot containers. Values are summed across instances at each sample. CPU is the change in usage divided by elapsed time. RAM includes cache. Sampled peaks can miss short spikes and container shutdowns.</p>
+      <p>Throughput counts successful jobs within ${run.Budget} s, divided by the time from the first job creation to the last finish. Percentiles use the nearest rank. Queue and running times use public job timestamps.</p>
+      ${Object.entries(w.Images).map(([name,ids])=>`<div>${esc(name)} · <code>${esc(ids.join(', '))}</code></div>`).join('')}
+    </details>`;
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');
+  if (!b) return;
+  const d=b.dataset;
+  if (d.work!=null) {
+    which=Number(d.work); selected=0; cursor=0; job=null;
+  } else if (d.tab!=null) {
+    tab=Number(d.tab);
+    if (tab===1&&!job) focusTime(services[selected].CPUAt);
+  } else if (d.service!=null) {
+    tab=1; selected=Number(d.service); job=null; focusTime(services[selected].CPUAt);
+  } else if (d.job!=null) {
+    tab=1; job=w.Captures[Number(d.job)-1]; selected=job.Points?-1:0;
+    focusTime(job.From+job.Queue+job.Running/2);
+  } else if (b.id==='clear') {
+    job=null; selected=0;
+  }
+  render();
+  if (d.service!=null||d.job!=null) el('tabs').scrollIntoView();
+});
+render();
+</script>
+</html>

@@ -91,6 +91,20 @@
       mainProgram = "webshotd";
     };
   };
+  # Sent over SSH for each benchmark. Keep it out of the VM generation so
+  # changing the sampler never requires restarting the running guest.
+  benchmarkSampler = linuxPkgs.buildGo127Module {
+    pname = "webshot-benchmark-sampler";
+    version = "0.1.0";
+    src = lib.fileset.toSource {
+      root = ./.;
+      fileset = lib.fileset.unions [./go.mod ./go.sum ./cmd/benchmark-sampler ./internal/benchmark/sampler];
+    };
+    vendorHash = null;
+    proxyVendor = true;
+    subPackages = ["cmd/benchmark-sampler"];
+    env = goSettings;
+  };
   imageSpecs = let
     # The native Go toolchain targets the 32-bit compatibility ABI directly; a
     # cross toolchain for that target is not cached and is built from source.
@@ -366,7 +380,7 @@
   cleanTask = apply: task "${proj} clean ${policyArg}${lib.optionalString apply " --apply"}";
 in {
   outputs = {
-    inherit webshot images imageBundle imageContents imageIdentifiers devVM;
+    inherit webshot images imageBundle imageContents imageIdentifiers devVM benchmarkSampler;
     packaging = {inherit pgmigrate assets;};
   };
   packages = with pkgs;
@@ -479,6 +493,13 @@ in {
       "proj:ciVulncheck" = vulncheckTask "ci";
       "proj:generate" = task "go generate ./internal/api";
       "proj:devTest" = (task "${proj} test") // {wantedBy = [];};
+      "proj:devBenchmark" =
+        (task ''${proj} benchmark --input "$DEVENV_TASK_INPUT"'')
+        // {
+          after = ["proj:goDirs" "proj:devUp"];
+          wantedBy = [];
+          showOutput = true;
+        };
       "proj:devTestFailFast" = (task "${proj} test --fail-fast") // {wantedBy = [];};
       "proj:ci" =
         (task "${proj} test --mode ci")

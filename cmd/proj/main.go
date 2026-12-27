@@ -39,7 +39,7 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("Usage: go run ./cmd/proj COMMAND [OPTIONS]")
 		fmt.Println("Commands: build, vm-build, vm, kubeconfig, forward, cluster, ci-docker,")
 		fmt.Println("          registry, publish, image-values, publish-images, clean, logs, up, down, check, test,")
-		fmt.Println("          vulncheck")
+		fmt.Println("          benchmark, vulncheck")
 		return nil
 	}
 
@@ -49,6 +49,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if args[0] == "vm" {
 		return vmCommand(ctx, root, args[1:])
+	}
+	if args[0] == "benchmark" {
+		return benchmarkCommand(ctx, root, args[1:])
 	}
 	if args[0] == "forward" {
 		return forwardCommand(ctx, root, args[1:])
