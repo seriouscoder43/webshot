@@ -34,6 +34,7 @@ func exampleWorkload() Workload {
 	running, end := start.Add(sampler.Interval), start.Add(2*sampler.Interval)
 	job := api.CaptureJob{Uuid: uuid.New(), CreatedAt: start, StartedAt: &running, FinishedAt: &end, Status: api.Succeeded}
 	w := Workload{Name: "burst", Count: 1, IntervalNanos: 3e6,
+		StartupBefore: exampleStartup(), StartupAfter: exampleStartup(.05),
 		Jobs: []Request{{Sent: start, LatencyNanos: 2e6, Status: 202, Job: &job}},
 		Containers: map[string]Container{
 			"a": {Pod: "first", Name: "captured", Job: job.Uuid.String()},
@@ -177,10 +178,16 @@ func TestReportOffline(t *testing.T) {
 	if !bytes.Equal(html, render()) || bytes.Contains(html, []byte("</script><script>")) || !bytes.Contains(html, []byte(`"ID":"first"`)) {
 		t.Fatal("unsafe, missing or unstable report content")
 	}
-	for _, name := range []string{"jobs.csv", "resources.csv"} {
+	for _, name := range []string{"jobs.csv", "resources.csv", "startup.csv"} {
 		rows, err := csv.NewReader(bytes.NewReader(read(name))).ReadAll()
 		if err != nil || len(rows) < 2 {
 			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for _, phase := range []string{"chromium", "devtools"} {
+		if !bytes.Contains(read("startup.csv"), []byte("burst,"+phase+",1,50.000000,50.000000,95.000000")) ||
+			bytes.Count(html, []byte(`"Phase":"`+phase+`"`)) != 2 {
+			t.Fatalf("missing %s measurements in saved report or baseline", phase)
 		}
 	}
 	saved.Workloads = []Workload{{Name: "burst", Count: 1}}

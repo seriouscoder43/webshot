@@ -94,6 +94,7 @@ const fmt = (v, d=2, unit='') => v == null ? '—' : v.toFixed(d)+unit;
 const stat = (s,k='Max') => s.N ? s[k] : null;
 const colors = {'On time':'#008576',Late:'#6e74af','Queue timeout':'#dc9135','Run timeout':'#bd5041',Failed:'#983d4d',Rejected:'#9770bf',Incomplete:'#687e88'};
 const teal='#008576', blue='#4661aa', amber='#db9238';
+const phases={chromium:'Chromium startup',devtools:'DevTools setup'};
 const dot = (color,label) => `<span class="legend"><i class="dot" style="background:${color}"></i>${esc(label)}</span>`;
 const table = (heads,rows) => `<div class="scroll"><table><thead><tr>${heads.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 const notice = s => s ? `<div class="warning">${esc(s)}</div>` : '';
@@ -127,6 +128,8 @@ function overview() {
   const failures={};
   for (const c of w.Captures||[]) if (c.Problem) failures[c.Problem]=(failures[c.Problem]||0)+1;
   const latency = [['Submission · ms',w.Post],['Queue · s',w.Queue],['Running · s',w.Running],['Total · s',w.Total]];
+  const startup=w.Startup||[];
+  const mean=startup.reduce((total,p)=>total+p.MeanMS,0);
   return `<div class="cards">
     ${card('On time',n('On time')+' / '+w.Count,fmt(100*n('On time')/w.Count,1,'% within '+run.Budget+' s'))}
     ${card('Throughput',fmt(w.Throughput,3),'On-time captures per second')}
@@ -145,6 +148,12 @@ function overview() {
       <small>Submission covers all requests. Job timings cover successful captures.</small>
     </section>
   </div>
+  <section><div class="row"><h2>Browser startup</h2><small>${mean?fmt(mean,2,' ms on average before navigation'):'No startup measurements'}</small></div>
+    ${startup.length?table(['Phase','Share of mean','Runs','Mean · ms','Est. median · ms','Est. p95 · ms'],startup.map(p=>[
+      phases[p.Phase],mean?`<div class="track" title="${fmt(100*p.MeanMS/mean,1,'%')}"><i style="background:${teal};width:${100*p.MeanMS/mean}%"></i></div>`:'—',
+      p.N,fmt(p.MeanMS),fmt(p.P50MS),fmt(p.P95MS)])):''}
+    <small>Each browser that reached navigation and submitted an accepted result counts once. HTTP retries count separately. Percentiles use histogram estimates.</small>
+  </section>
   <section><div class="row"><h2>Service peaks</h2><small>Choose a service to inspect its timeline</small></div>
     ${table(['Service',dot(teal,'CPU'),'Peak cores','At',dot(blue,'RAM'),'Peak MiB','At'],services.map(s=>[
       serviceLink(s),spark(s,'CPU',teal),fmt(stat(s.CPU),3),fmt(s.CPU.N?s.CPUAt:null,2,' s'),
@@ -259,6 +268,11 @@ function compare() {
     delta('On time / s',old.Throughput,w.Throughput),
     ...Object.keys(colors).map(k=>delta(k,old.Outcomes[k]||0,w.Outcomes[k]||0,0)),
     ...['Post','Queue','Running','Total'].flatMap(k=>['P50','P95'].map(q=>delta(k+' '+q.toLowerCase()+(k==='Post'?' · ms':' · s'),stat(old[k],q),stat(w[k],q))))];
+  const startup=Object.entries(phases).flatMap(([phase,label])=>{
+    const a=old.Startup?.find(p=>p.Phase===phase), b=w.Startup?.find(p=>p.Phase===phase);
+    return [['MeanMS','mean'],['P50MS','est. median'],['P95MS','est. p95']].map(([key,name])=>
+      delta(label+' · '+name,a?.[key],b?.[key],2));
+  });
   const metrics=[];
   for (const s of services) {
     const other=old.Services.find(v=>v.Name===s.Name);
@@ -273,7 +287,9 @@ function compare() {
     ${notice(base.Failure)}${notice((old.Warnings||[]).join(' · '))}
     ${notice(old.ProbeActivity?'The baseline includes isolation probes.':'')}
     ${changes.length?notice('Settings differ for '+changes.join(', ')+'.'):''}
-    ${table(heads,rows)}</section><section><h2>Service changes</h2>${table(heads,metrics)}</section>`;
+    ${table(heads,rows)}</section>
+    <section><h2>Browser startup · ms</h2>${table(heads,startup)}</section>
+    <section><h2>Service changes</h2>${table(heads,metrics)}</section>`;
 }
 
 function xpos(t) {
@@ -299,7 +315,7 @@ function render() {
   el('info').innerHTML=`<code>${esc(run.ID)}</code> · ${esc(run.Context)} · ${run.CPUs} vCPUs · ${run.MemoryMiB} MiB · ${time.length} samples
     <details><summary>Measurement details and image digests</summary>
       <p>Capture &amp; storage includes webshotd, egressd, captured with Chromium, postgres and seaweedfs. Support includes all remaining Webshot containers. Values are summed across instances at each sample. CPU is the change in usage divided by elapsed time. RAM includes cache. Sampled peaks can miss short spikes and container shutdowns.</p>
-      <p>Throughput counts successful jobs within ${run.Budget} s, divided by the time from the first job creation to the last finish. Percentiles use the nearest rank. Queue and running times use public job timestamps.</p>
+      <p>Throughput counts successful jobs within ${run.Budget} s, divided by the time from the first job creation to the last finish. Job and resource percentiles use the nearest rank. Startup percentiles use linear interpolation within histogram buckets. Queue and running times use public job timestamps.</p>
       ${Object.entries(w.Images).map(([name,ids])=>`<div>${esc(name)} · <code>${esc(ids.join(', '))}</code></div>`).join('')}
     </details>`;
 }

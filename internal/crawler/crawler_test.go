@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/seriouscoder43/webshot/internal/archive"
+	"github.com/seriouscoder43/webshot/internal/browser"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
@@ -144,11 +145,12 @@ func collectPolicyEvents(
 			return "", nil
 		}),
 	}
-	r := Runner{
+	r := collection{Runner: &Runner{
 		Config: c,
 		Tracer: noop.NewTracerProvider().Tracer("test"),
-	}
-	out, err := r.collect(ctx, client, p, "https://example.com/", "token")
+		Token:  "token",
+	}}
+	out, err := r.collect(ctx, client, p, "https://example.com/", browser.Startup{})
 	client.Close()
 	<-done
 

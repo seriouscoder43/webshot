@@ -39,6 +39,11 @@ type Runner struct {
 	Policy                  Policy
 }
 
+type collection struct {
+	*Runner
+	startups []capture.BrowserStartup
+}
+
 type navigationError struct {
 	detail     string
 	noResponse bool
@@ -57,19 +62,20 @@ func (e *navigationError) Unwrap() error {
 func (r *Runner) Collect(
 	ctx context.Context,
 	l link.Link,
-) (archive.Exchange, error) {
-	exchange, err := r.attempt(ctx, l.URL(true))
+) (capture.Result, error) {
+	run := collection{Runner: r}
+	exchange, err := run.attempt(ctx, l.URL(true))
 	var nav *navigationError
 	// Retry over HTTP only for navigation failures marked as having no usable
 	// response. Both browser runs share the attempt deadline.
 	if !r.Config.HTTPSOnly && errors.As(err, &nav) && nav.noResponse {
-		return r.attempt(ctx, l.URL(false))
+		exchange, err = run.attempt(ctx, l.URL(false))
 	}
 
-	return exchange, err
+	return capture.Result{Exchange: exchange, Startups: run.startups}, err
 }
 
-func (r *Runner) attempt(
+func (r *collection) attempt(
 	parent context.Context,
 	seed string,
 ) (archive.Exchange, error) {
@@ -123,7 +129,7 @@ func (r *Runner) attempt(
 			policy: r.Policy,
 		},
 		seed,
-		r.Token,
+		b.Startup,
 	)
 }
 
@@ -168,11 +174,12 @@ func (r *Runner) applyResponse(s *requestState, v *network.Response) {
 
 // collect joins CDP events into a main response, its redirect chain, and the
 // captured subresources. The event loop owns all in-progress request state.
-func (r *Runner) collect(
+func (r *collection) collect(
 	ctx context.Context,
 	client *cdpClient,
 	p *proxy,
-	seed, runID string,
+	seed string,
+	startup browser.Startup,
 ) (out archive.Exchange, err error) {
 	ctx, span := r.Tracer.Start(ctx, "browser.collect")
 	defer func() {
@@ -277,6 +284,7 @@ func (r *Runner) collect(
 
 	frame := tree.Frame.ID
 	navigate := make(chan error, 1)
+	r.startups = append(r.startups, startup.Durations(time.Now()))
 	// Navigation can wait on requests paused by Fetch. Keep draining events
 	// while waiting for the command reply.
 	go func() {
@@ -370,7 +378,7 @@ func (r *Runner) collect(
 					// Send the attempt token only in response to a proxy authentication challenge.
 					if e.AuthChallenge.Source == fetch.AuthChallengeSourceProxy {
 						response.Response = fetch.AuthChallengeResponseResponseProvideCredentials
-						response.Username = runID
+						response.Username = r.Token
 						response.Password = "x"
 					}
 					return fetch.ContinueWithAuth(e.RequestID, response).Do(eventCtx)

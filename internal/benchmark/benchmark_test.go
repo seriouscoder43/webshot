@@ -22,13 +22,16 @@ func TestExercise(t *testing.T) {
 	created := time.Now().UTC()
 	started, finished := created.Add(time.Second), created.Add(3*time.Second)
 	link := Page + "?benchmark=test-burst-1"
+	before, after := exampleStartup(.4), exampleStartup(.4, .05)
+	scrapes := []string{before, after}
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		j := api.CaptureJob{Uuid: id, CreatedAt: created, Status: api.Pending, Link: link}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /health/ready":
 			rw.WriteHeader(204)
 		case "GET /service/monitor":
-			io.WriteString(rw, idleMetrics)
+			io.WriteString(rw, idleMetrics+scrapes[0])
+			scrapes = scrapes[1:]
 		case "POST /v1/capture":
 			var body api.CreateCaptureJSONRequestBody
 			if err := json.UnmarshalRead(r.Body, &body); err != nil {
@@ -59,10 +62,17 @@ func TestExercise(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := Workload{Count: 2, Name: "burst"}
+	var err error
+	if w.StartupBefore, err = client.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if err := client.Exercise(t.Context(), "test", time.Minute, &w); err != nil {
 		t.Fatal(err)
 	}
 	s := summarize(w, 60)
+	if w.StartupBefore != before || w.StartupAfter != after || len(s.Startup) != 2 || s.Startup[0].N != 1 {
+		t.Fatalf("missing workload snapshots or incorrect startup statistics: %+v", s.Startup)
+	}
 	if s.Outcomes["On time"] != 1 || s.Outcomes["Rejected"] != 1 || s.Running.Mean != 2 || s.Queue.Mean != 1 || s.Captures[1].Problem != "capture queue is full" {
 		t.Fatalf("results %+v", s.Captures)
 	}

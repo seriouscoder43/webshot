@@ -230,7 +230,7 @@ chmod 700 "$program"
 
 func measureWorkload(ctx context.Context, client benchmark.Client, vm *devVM, binary string, run *benchmark.Run, w *benchmark.Workload) (err error) {
 	idle, stop := context.WithTimeout(ctx, time.Duration(run.BudgetSeconds)*time.Second+20*time.Second)
-	err = client.WaitIdle(idle)
+	w.StartupBefore, err = client.WaitIdle(idle)
 	stop()
 	if err != nil {
 		return err

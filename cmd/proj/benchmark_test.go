@@ -42,7 +42,7 @@ func TestOfflineBenchmark(t *testing.T) {
 	if err := benchmarkCommand(t.Context(), root, []string{"--run", "after", "--baseline", "before"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"report.html", "jobs.csv", "resources.csv"} {
+	for _, name := range []string{"report.html", "jobs.csv", "resources.csv", "startup.csv"} {
 		if _, err := os.Stat(filepath.Join(dir, "after", name)); err != nil {
 			t.Error(err)
 		}

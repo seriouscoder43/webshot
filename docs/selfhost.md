@@ -115,9 +115,8 @@ A finalizer keeps the probe Pod available for termination checks across
 verifier restarts and node loss.
 
 After `prepare-node` installs the profile, each node must pass isolation, PID,
-network and termination checks. After eight minutes the verifier queues
-the next check. Captures can still start on the node during verification
-while its previous pass is valid. A failed check, a reboot, loss of
+network and termination checks. Captures can still start on the node during repeat
+verification while its previous pass is valid. A failed check, a reboot, loss of
 readiness, profile installation failure or expiration of the ten-minute
 pass removes eligibility until checks pass again.
 On verifier startup or a change of verification generation, all

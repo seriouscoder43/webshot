@@ -47,6 +47,7 @@ type summary struct {
 	Seconds, Throughput         float64
 	Outcomes                    map[string]int
 	Post, Queue, Running, Total distribution
+	Startup                     []startupPhase
 	Captures                    []capture
 	Timeline                    []moment
 	Services                    []*service
@@ -113,6 +114,14 @@ func summarize(w Workload, budget int) summary {
 		s.Captures = append(s.Captures, c)
 	}
 	s.Post, s.Queue, s.Running, s.Total = stats(posts), stats(queue), stats(running), stats(total)
+	phases, err := startupStats(w.StartupBefore, w.StartupAfter)
+	if err != nil {
+		s.Warnings = append(s.Warnings, "Browser startup unavailable: "+err.Error())
+	} else if phases[0].N < uint64(s.Total.N) {
+		s.Warnings = append(s.Warnings, "Fewer browser startups than successful captures")
+	} else {
+		s.Startup = phases
+	}
 	if s.Seconds > 0 {
 		s.Throughput = float64(s.Outcomes["On time"]) / s.Seconds
 	} else {

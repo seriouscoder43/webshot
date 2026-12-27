@@ -97,13 +97,25 @@ func num(x float64) string {
 }
 
 func export(dir string, r report, raw *Run) error {
-	var jobData, resourceData bytes.Buffer
-	jobs, resources := csv.NewWriter(&jobData), csv.NewWriter(&resourceData)
+	var jobData, resourceData, startupData bytes.Buffer
+	jobs, resources, startup := csv.NewWriter(&jobData), csv.NewWriter(&resourceData), csv.NewWriter(&startupData)
+	startup.Write([]string{"workload", "phase", "count", "mean_ms", "estimated_p50_ms", "estimated_p95_ms"})
 	jobs.Write([]string{"workload", "request", "job_id", "url", "client_sent_utc", "http_status", "post_ms", "outcome", "problem",
 		"created_utc", "started_utc", "finished_utc", "queue_s", "running_s", "total_s"})
 	resources.Write([]string{"workload", "time_utc", "offset_s", "queued", "running", "service", "job_id", "instances", "cpu_cores", "cpu_limit_cores", "throttled_s", "ram_mib", "ram_limit_mib"})
 	for wi, w := range r.Workloads {
 		observations := raw.Workloads[wi]
+		for _, p := range w.Startup {
+			row := []string{w.Name, p.Phase, strconv.FormatUint(p.N, 10)}
+			for _, value := range []*float64{p.MeanMS, p.P50MS, p.P95MS} {
+				field := ""
+				if value != nil {
+					field = num(*value)
+				}
+				row = append(row, field)
+			}
+			startup.Write(row)
+		}
 		writePoint := func(i int, name, job string, p *point) {
 			m := w.Timeline[i]
 			cpu, throttle, cores, ram := "", "", "", ""
@@ -156,6 +168,10 @@ func export(dir string, r report, raw *Run) error {
 	}
 	jobs.Flush()
 	resources.Flush()
+	startup.Flush()
+	if err := startup.Error(); err != nil {
+		return err
+	}
 	if err := jobs.Error(); err != nil {
 		return err
 	}
@@ -163,6 +179,9 @@ func export(dir string, r report, raw *Run) error {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "jobs.csv"), jobData.Bytes(), 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "startup.csv"), startupData.Bytes(), 0600); err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "resources.csv"), resourceData.Bytes(), 0600)

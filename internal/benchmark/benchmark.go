@@ -44,6 +44,8 @@ type Workload struct {
 	Jobs          []Request
 	Containers    map[string]Container
 	Frames        []sampler.Frame
+	StartupBefore string
+	StartupAfter  string
 }
 
 type Request struct {
@@ -88,16 +90,16 @@ func (c Client) Ready(ctx context.Context) error {
 	return nil
 }
 
-// WaitIdle observes the shared gauges. Polling every pending job during load
-// would add an increasing amount of HTTP traffic as the queue grows.
-func (c Client) WaitIdle(ctx context.Context) error {
+// WaitIdle returns the startup metrics from the same scrape that saw the
+// queue drain. No extra HTTP traffic is needed to measure a workload.
+func (c Client) WaitIdle(ctx context.Context) (string, error) {
 	for {
 		status, b, err := c.request(ctx, http.MethodGet, c.Admin+"/service/monitor", nil)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if status != http.StatusOK {
-			return fmt.Errorf("dev metrics returned HTTP %d", status)
+			return "", fmt.Errorf("dev metrics returned HTTP %d", status)
 		}
 		idle := true
 		pending := map[string]bool{"capture_queue_pending": true, "capture_reservations": true, "capture_results_unfinished": true}
@@ -106,21 +108,21 @@ func (c Client) WaitIdle(ctx context.Context) error {
 			if pending[string(name)] {
 				n, err := strconv.ParseUint(string(bytes.TrimSpace(value)), 10, 64)
 				if err != nil {
-					return fmt.Errorf("invalid %s metric: %w", name, err)
+					return "", fmt.Errorf("invalid %s metric: %w", name, err)
 				}
 				idle = idle && n == 0
 				delete(pending, string(name))
 			}
 		}
 		if len(pending) > 0 {
-			return fmt.Errorf("missing dev metrics %v", pending)
+			return "", fmt.Errorf("missing dev metrics %v", pending)
 		}
 		if idle {
-			return nil
+			return startupSnapshot(b), nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for captures and reservations to clear: %w", ctx.Err())
+			return "", fmt.Errorf("waiting for captures and reservations to clear: %w", ctx.Err())
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
@@ -231,9 +233,11 @@ func (c Client) Exercise(ctx context.Context, runID string, budget time.Duration
 	}
 	idle, cancel := context.WithTimeout(ctx, budget+20*time.Second)
 	defer cancel()
-	if err := c.WaitIdle(idle); err != nil {
+	after, err := c.WaitIdle(idle)
+	if err != nil {
 		return err
 	}
+	w.StartupAfter = after
 	var errs []error
 	for i := range w.Jobs {
 		r := &w.Jobs[i]

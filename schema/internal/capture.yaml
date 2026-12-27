@@ -161,6 +161,13 @@ components:
       properties:
         exchange:
           $ref: '#/components/schemas/Exchange'
+        startups:
+          description: One entry per browser that reached navigation, including an HTTP retry. Required on success.
+          type: array
+          maxItems: 2
+          x-go-type-skip-optional-pointer: true
+          items:
+            $ref: '#/components/schemas/BrowserStartup'
         error_code:
           type: string
           description: >-
@@ -170,6 +177,14 @@ components:
           type: string
           maxLength: 4096
           x-go-type-skip-optional-pointer: true
+    BrowserStartup:
+      description: Time spent launching Chromium and preparing DevTools before navigation, in seconds.
+      type: object
+      additionalProperties: false
+      required: [chromium, devtools]
+      properties:
+        chromium: {type: number, format: double, minimum: 0, exclusiveMinimum: true}
+        devtools: {type: number, format: double, minimum: 0, exclusiveMinimum: true}
     PolicyRequest:
       description: Link to check before a browser request.
       type: object

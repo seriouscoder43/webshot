@@ -65,6 +65,15 @@ func run() error {
 	}
 
 	if *probe {
+		// A tentative link-local address changing during navigation causes
+		// Chromium to abort even IPv4 requests with ERR_NETWORK_CHANGED.
+		disabled, err := os.ReadFile("/proc/sys/net/ipv6/conf/eth0/disable_ipv6")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(disabled)) != "1" {
+			return fmt.Errorf("isolation failure: IPv6 enabled on eth0")
+		}
 		if err := capture.CheckABI(); err != nil {
 			return err
 		}
@@ -188,17 +197,15 @@ func run() error {
 		CAFile:   *browserCA,
 		Tracer:   noop.NewTracerProvider().Tracer("captured"),
 	}
-	result := capture.Result{}
-	result.Exchange, err = r.Collect(ctx, l)
+	result, err := r.Collect(ctx, l)
 	if err == nil {
 		err = capture.Validate(result, r.Config)
 	}
 
 	if err != nil {
-		// Keep raw browser diagnostics in the captured log. Send only the
-		// approved failure code and message to webshotd.
+		// Keep startup timings but never submit partial responses or raw errors.
 		fmt.Fprintln(os.Stderr, err)
-		result = capture.Result{}
+		result.Exchange = capture.Exchange{}
 		result.ErrorCode, result.Error = capture.PublicFailure(err)
 	}
 

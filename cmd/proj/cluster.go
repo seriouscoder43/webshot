@@ -110,6 +110,9 @@ func prepareCluster(ctx context.Context, root, mode string) error {
 		return err
 	}
 	if !slices.Contains(strings.Fields(string(data)), name) {
+		if err := nixBuild(ctx, root, "cniTuning", "build/cni-plugins"); err != nil {
+			return err
+		}
 		if err := stackExecute(
 			ctx,
 			root,
