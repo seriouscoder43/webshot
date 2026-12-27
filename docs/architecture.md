@@ -186,13 +186,17 @@ by another replica. A running job keeps its Pod.
   from the host and installs the profile atomically under its own digest.
 - Verified. The `isolation-verifier` Deployment runs `verify-isolation`
   in controller mode with the `isolation-verifier` ServiceAccount. It checks
-  each node with credential-free `captured --probe` Pods. A probe waits for
-  resources on its target node and counts against the probe quota until
-  the verifier confirms termination and removes the finalizer.
+  each node with two sequential, credential-free `captured --probe` Pods.
+  The first checks isolation restrictions and the second checks forced
+  termination. Only one probe Pod is allowed at a time. Kubernetes can
+  briefly count a deleted Pod against `probe-budget`. If that quota blocks
+  the next Pod, the verifier retries creating it for up to five seconds,
+  without repeating the first check.
 - Eligible. The verifier labels nodes `webshot.io/capture-isolation=<generation>`
-  after all designated nodes pass on startup. It checks new nodes individually
-  and removes eligibility on reboot, readiness loss, profile installation
-  failure or expiry of the verification period.
+  after all designated nodes pass on startup. It checks new nodes individually.
+  Each pass lasts ten minutes. After eight minutes the verifier queues a
+  renewal while the node stays eligible. A failed check, expired pass, reboot,
+  readiness loss or profile installation failure revokes eligibility.
 
 The `webshot-verify-<generation>-<revision>` Job runs `verify-isolation` in
 wait mode with the read-only `verification-gate` ServiceAccount. Deployment

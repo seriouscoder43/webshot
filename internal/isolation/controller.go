@@ -16,7 +16,13 @@ import (
 	"github.com/seriouscoder43/webshot/internal/kube"
 )
 
-const eligibility = "webshot.io/capture-isolation"
+const (
+	eligibility = "webshot.io/capture-isolation"
+
+	verificationLifetime = 10 * time.Minute
+	verificationTimeout  = 2 * time.Minute
+	renewAfter           = verificationLifetime - verificationTimeout
+)
 
 type node struct {
 	Metadata struct {
@@ -177,6 +183,48 @@ type controller struct {
 	lastNode string
 }
 
+// Keep the worker occupied until it returns, but discard its result even
+// if the node recovers before the controller receives it.
+func (v *controller) cancelProbe() {
+	if v.cancel != nil {
+		v.cancel()
+		v.cancel = nil
+	}
+}
+
+func (v *controller) finish(result outcome) {
+	v.busy = nil
+	if v.cancel == nil {
+		return
+	}
+	v.cancelProbe()
+	name := result.node.Metadata.Name
+	if result.err != nil {
+		// The next step runs immediately and removes the eligibility label.
+		delete(v.passed, name)
+		v.retryAt = time.Now().Add(15 * time.Second)
+		slog.Error("node isolation verification failed", "node", name, "error", result.err)
+		return
+	}
+	v.passed[name] = verified{result.node.identity(), time.Now()}
+	slog.Info("node isolation verified", "node", name, "generation", v.settings.Generation)
+}
+
+// Wake for renewal and expiry even when they fall between regular checks.
+func (v *controller) nextCheck() time.Duration {
+	delay := 15 * time.Second
+	for _, p := range v.passed {
+		age := time.Since(p.at)
+		switch {
+		case age < renewAfter:
+			delay = min(delay, renewAfter-age)
+		case age < verificationLifetime:
+			delay = min(delay, verificationLifetime-age)
+		}
+	}
+	return delay
+}
+
 // step checks all nodes even while the probe goroutine waits for its Pod to stop.
 func (v *controller) step(ctx context.Context) (bool, error) {
 	nodes, err := v.client.nodes(ctx)
@@ -211,29 +259,33 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 		}
 		usable := n.designated() && n.supported() && ready(n.Status.Conditions) && installed[n.Metadata.Name]
 		p, ok := v.passed[n.Metadata.Name]
-		valid := usable && ok && p.identity == n.identity() && time.Since(p.at) < 10*time.Minute
+		age := time.Since(p.at)
+		valid := usable && ok && p.identity == n.identity() && age < verificationLifetime
 		if !valid {
 			// Drop the cached pass on loss of readiness or preparation so
 			// regaining readiness requires a fresh probe.
 			delete(v.passed, n.Metadata.Name)
+			if v.busy != nil && v.busy.Metadata.Name == n.Metadata.Name && (!usable || v.busy.identity() != n.identity()) {
+				v.cancelProbe()
+			}
 			if n.Metadata.Labels[eligibility] != "" {
 				if err := v.client.label(ctx, n, nil); err != nil {
 					return false, err
 				}
 			}
-			if v.busy != nil && v.busy.Metadata.Name == n.Metadata.Name && (!usable || v.busy.identity() != n.identity()) {
-				v.cancel()
-			}
 			if n.designated() {
 				allPassed = false
-			}
-			if usable && (candidate == nil || (candidate.Metadata.Name <= v.lastNode && n.Metadata.Name > v.lastNode)) {
-				copy := n
-				candidate = &copy
 			}
 		} else if !v.initial && n.Metadata.Labels[eligibility] != v.settings.Generation {
 			if err := v.client.label(ctx, n, v.settings.Generation); err != nil {
 				return false, err
+			}
+		}
+		// Share the round-robin queue with renewals. Starting a probe neither
+		// invalidates the current pass nor extends its lifetime.
+		if usable && (!valid || (!v.initial && age >= renewAfter)) {
+			if candidate == nil || (candidate.Metadata.Name <= v.lastNode && n.Metadata.Name > v.lastNode) {
+				candidate = &n
 			}
 		}
 	}
@@ -243,7 +295,7 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 		}
 	}
 	if v.busy != nil && !seen[v.busy.Metadata.Name] {
-		v.cancel()
+		v.cancelProbe()
 	}
 	if allPassed && count > 0 && v.initial {
 		// Wait for every designated node before granting initial eligibility.
@@ -259,12 +311,11 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 	}
 	if candidate != nil && v.busy == nil && !time.Now().Before(v.retryAt) {
 		n := *candidate
-		work, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		work, cancel := context.WithTimeout(ctx, verificationTimeout)
 		v.busy, v.cancel = &n, cancel
 		v.lastNode = n.Metadata.Name
 		go func() {
 			err := v.client.verify(work, v.settings, n)
-			cancel()
 			v.results <- outcome{n, err}
 		}()
 	}
@@ -300,9 +351,9 @@ func Run(ctx context.Context, path string) error {
 		errors <- server.ListenAndServe()
 	}()
 	defer server.Close()
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
+	defer v.cancelProbe()
 	for {
+		check := time.After(v.nextCheck())
 		ok, err := v.step(ctx)
 		healthy.Store(ok)
 		if err != nil {
@@ -310,22 +361,12 @@ func Run(ctx context.Context, path string) error {
 		}
 		select {
 		case <-ctx.Done():
-			if v.cancel != nil {
-				v.cancel()
-			}
 			return nil
 		case err := <-errors:
 			return err
 		case result := <-v.results:
-			v.busy = nil
-			if result.err != nil {
-				v.retryAt = time.Now().Add(15 * time.Second)
-				slog.Error("node isolation verification failed", "node", result.node.Metadata.Name, "error", result.err)
-			} else {
-				v.passed[result.node.Metadata.Name] = verified{result.node.identity(), time.Now()}
-				slog.Info("node isolation verified", "node", result.node.Metadata.Name, "generation", s.Generation)
-			}
-		case <-ticker.C:
+			v.finish(result)
+		case <-check:
 		}
 	}
 }

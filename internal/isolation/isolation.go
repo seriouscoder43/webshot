@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -84,7 +85,19 @@ func (c client) request(
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &httpError{resp.StatusCode, method, path}
+		e := &httpError{status: resp.StatusCode, method: method, path: path}
+		if resp.StatusCode == http.StatusForbidden && method == http.MethodPost && path == probePath {
+			// Kubernetes uses Forbidden for both admission and authorization.
+			// Only the Status message identifies the quota that was exceeded.
+			var status struct {
+				Reason  string `json:"reason"`
+				Message string `json:"message"`
+			}
+			if json.UnmarshalRead(io.LimitReader(resp.Body, 16<<10), &status) == nil {
+				e.probeQuota = status.Reason == "Forbidden" && strings.Contains(status.Message, "exceeded quota: probe-budget,")
+			}
+		}
+		return e
 	}
 
 	if out != nil {
@@ -178,7 +191,7 @@ func (c client) probe(
 				return err
 			}
 		}
-		if err := c.request(ctx, "POST", probePath, pod, nil); err != nil {
+		if err := c.createProbe(ctx, pod); err != nil {
 			return err
 		}
 	}
@@ -231,16 +244,49 @@ func (c client) probe(
 type httpError struct {
 	status       int
 	method, path string
+	probeQuota   bool
 }
 
 func (e *httpError) Error() string {
-	return fmt.Sprintf("verification %s %s: HTTP %d", e.method, e.path, e.status)
+	message := fmt.Sprintf("verification %s %s: HTTP %d", e.method, e.path, e.status)
+	if e.probeQuota {
+		return message + " (exceeded quota: probe-budget)"
+	}
+	return message
 }
 
 const probePath = "/api/v1/namespaces/webshot-probe/pods"
 
 type podList struct {
 	Items []kube.Pod `json:"items"`
+}
+
+func probeQuotaExceeded(err error) bool {
+	e, ok := errors.AsType[*httpError](err)
+	return ok && e.probeQuota
+}
+
+// A deleted probe may still count against probe-budget until Kubernetes
+// updates quota usage. Retry only a definitive rejection of this Pod.
+func (c client) createProbe(ctx context.Context, pod map[string]any) error {
+	err := c.request(ctx, http.MethodPost, probePath, pod, nil)
+	if !probeQuotaExceeded(err) {
+		return err
+	}
+	slog.WarnContext(ctx, "waiting for probe quota release", "error", err)
+	retry, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for delay := 100 * time.Millisecond; ; delay *= 2 {
+		select {
+		case <-retry.Done():
+			return errors.Join(err, retry.Err())
+		case <-time.After(delay):
+		}
+		err = c.request(retry, http.MethodPost, probePath, pod, nil)
+		if !probeQuotaExceeded(err) {
+			return err
+		}
+	}
 }
 
 func (c client) deleteProbe(ctx context.Context, p kube.Pod) error {

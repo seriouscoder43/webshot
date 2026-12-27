@@ -289,8 +289,7 @@ func measureWorkload(ctx context.Context, client benchmark.Client, vm *devVM, bi
 	if err := pause(ctx, benchmark.Idle); err != nil {
 		return err
 	}
-	// The API can remain ready while the verifier renews the node label.
-	// Jobs submitted during that interval cannot start.
+	// The API can be ready before a capture node passes verification.
 	if err := execute(ctx, vm.root, "kubectl", "--context", run.Context, "wait", "node", "-l", "webshot.io/capture-node=true",
 		`--for=jsonpath={.metadata.labels.webshot\.io/capture-isolation}=`+run.Generation, "--timeout=2m"); err != nil {
 		return err

@@ -4,10 +4,9 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -27,10 +26,9 @@ func captureNode(name, arch string) node {
 	return n
 }
 
-func TestNodeLifecycle(t *testing.T) {
-	nodes := []node{captureNode("intel", "amd64"), captureNode("arm", "arm64")}
+func testController(t *testing.T, nodes []node, installed map[string]bool) (*controller, func() bool) {
+	t.Helper()
 	s := Config{Generation: strings.Repeat("a", 40), SeccompProfile: "profile", PrepareImage: "prepare"}
-	installed := map[string]bool{"intel": true, "arm": true}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "PATCH":
@@ -54,6 +52,9 @@ func TestNodeLifecycle(t *testing.T) {
 			}
 		case r.URL.Path == "/api/v1/nodes":
 			json.MarshalWrite(w, map[string]any{"items": nodes})
+		case strings.HasSuffix(r.URL.Path, "/proxy/configz"):
+			// Fail the PID check before the verifier needs cluster DNS.
+			w.Write([]byte(`{"kubeletconfig":{"podPidsLimit":257}}`))
 		case r.URL.Path == "/api/v1/namespaces/webshot-node-preparation/pods":
 			var pods []any
 			for name, ok := range installed {
@@ -74,19 +75,13 @@ func TestNodeLifecycle(t *testing.T) {
 			http.Error(w, "unexpected request", 500)
 		}
 	}))
-	defer server.Close()
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte("test-token"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(server.Close)
 	v := controller{
-		client:   client{http: server.Client(), api: server.URL, tokenFile: token},
-		settings: s, passed: map[string]verified{}, initial: true,
-		// Probe completion is supplied below; this test exercises API reconciliation.
-		busy: &node{}, cancel: func() {},
+		client:   testClient(t, server.Client(), server.URL),
+		settings: s, passed: map[string]verified{}, initial: true, results: make(chan outcome, 1),
 	}
-	nodes[0].Metadata.Labels[eligibility] = "old-generation"
-	step := func() bool {
+	t.Cleanup(v.cancelProbe)
+	return &v, func() bool {
 		t.Helper()
 		ok, err := v.step(t.Context())
 		if err != nil {
@@ -94,6 +89,16 @@ func TestNodeLifecycle(t *testing.T) {
 		}
 		return ok
 	}
+}
+
+func TestNodeLifecycle(t *testing.T) {
+	nodes := []node{captureNode("intel", "amd64"), captureNode("arm", "arm64")}
+	installed := map[string]bool{"intel": true, "arm": true}
+	v, step := testController(t, nodes, installed)
+	s := v.settings
+	// Supply probe results directly while testing label changes.
+	v.busy = &node{}
+	nodes[0].Metadata.Labels[eligibility] = "old-generation"
 	if step() || nodes[0].Metadata.Labels[eligibility] != "" {
 		t.Fatal("startup did not revoke prior eligibility")
 	}
@@ -133,6 +138,90 @@ func TestNodeLifecycle(t *testing.T) {
 	if step() || nodes[0].Metadata.Labels[eligibility] != "" {
 		t.Fatal("removed capture designation retained eligibility")
 	}
+}
+
+func TestRenewal(t *testing.T) {
+	nodes := []node{captureNode("intel", "amd64")}
+	n := &nodes[0]
+	v, step := testController(t, nodes, map[string]bool{"intel": true})
+	v.started, v.initial = true, false
+	n.Metadata.Labels[eligibility] = v.settings.Generation
+	v.passed["intel"] = verified{n.identity(), time.Now().Add(-7 * time.Minute)}
+	if !step() || v.busy != nil {
+		t.Fatal("renewal started early")
+	}
+	old := verified{n.identity(), time.Now().Add(-8 * time.Minute)}
+	v.passed["intel"] = old
+	if !step() || v.busy == nil || n.Metadata.Labels[eligibility] != v.settings.Generation || v.passed["intel"] != old {
+		t.Fatal("renewal should start with the previous pass and label intact")
+	}
+	select {
+	case result := <-v.results:
+		if result.err == nil || !strings.Contains(result.err.Error(), "podPidsLimit") {
+			t.Fatalf("expected a PID check failure, got %v", result.err)
+		}
+		v.finish(result)
+	case <-time.After(3 * time.Second):
+		t.Fatal("renewal did not finish")
+	}
+	if step() || n.Metadata.Labels[eligibility] != "" || v.busy != nil {
+		t.Fatal("failed renewal should revoke eligibility before retrying")
+	}
+}
+
+func TestPendingRenewal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		age      time.Duration
+		ready    string
+		eligible bool
+	}{
+		{"valid pass", 9 * time.Minute, "True", true},
+		{"expired pass", 10 * time.Minute, "True", false},
+		{"readiness lost", 9 * time.Minute, "False", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := []node{captureNode("intel", "amd64")}
+			n := &nodes[0]
+			v, step := testController(t, nodes, map[string]bool{"intel": true})
+			v.started, v.initial = true, false
+			n.Metadata.Labels[eligibility] = v.settings.Generation
+			v.passed["intel"] = verified{n.identity(), time.Now().Add(-tc.age)}
+			v.busy, v.cancel = n, func() {}
+			n.Status.Conditions[0].Status = tc.ready
+			healthy := step()
+			labeled := n.Metadata.Labels[eligibility] == v.settings.Generation
+			if healthy != tc.eligible || labeled != tc.eligible {
+				t.Fatal("incorrect eligibility while renewal was in progress")
+			}
+			n.Status.Conditions[0].Status = "True"
+			before := time.Now()
+			v.finish(outcome{node: *n})
+			if tc.ready == "False" {
+				if _, ok := v.passed["intel"]; ok {
+					t.Fatal("a cancelled renewal restored a stale pass")
+				}
+				return
+			}
+			if !step() || n.Metadata.Labels[eligibility] != v.settings.Generation || v.passed["intel"].at.Before(before) || v.busy != nil {
+				t.Fatal("successful renewal did not grant a fresh pass")
+			}
+		})
+	}
+}
+
+func TestNextCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := controller{passed: map[string]verified{"node": {at: time.Now()}}}
+		time.Sleep(8*time.Minute - time.Second)
+		if got := v.nextCheck(); got != time.Second {
+			t.Fatalf("renewal check in %s, want 1s", got)
+		}
+		time.Sleep(2 * time.Minute)
+		if got := v.nextCheck(); got != time.Second {
+			t.Fatalf("expiry check in %s, want 1s", got)
+		}
+	})
 }
 
 func TestUnsupportedNodes(t *testing.T) {
