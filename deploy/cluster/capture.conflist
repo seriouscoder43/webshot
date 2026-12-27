@@ -1,0 +1,16 @@
+{
+  "cniVersion": "1.0.0",
+  "name": "cilium",
+  "plugins": [
+    {
+      "type": "cilium-cni",
+      "log-file": "/var/run/cilium/cilium-cni.log"
+    },
+    {
+      "type": "tuning",
+      "sysctl": {
+        "net.ipv6.conf.IFNAME.disable_ipv6": "1"
+      }
+    }
+  ]
+}

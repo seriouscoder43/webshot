@@ -19,10 +19,16 @@ In production the operator's public Gateway terminates TLS, limits incoming
 requests and routes only to the public port on `webshotd`. PostgreSQL and S3
 are external. Replay clients download archives directly from S3.
 
-Assume an attacker controls the entire `captured` container. Policy lets capture Pods reach only
-the capture protocol and `egressd`. They have no direct access to PostgreSQL,
-S3, the Kubernetes API, nodes, metadata endpoints, DNS, other Pods or the
-Internet.
+Assume an attacker controls the entire `captured` container. Policy lets
+capture Pods reach only the capture protocol and `egressd`. They have no direct
+access to PostgreSQL, S3, the Kubernetes API, nodes, metadata endpoints, DNS,
+other Pods or the Internet.
+
+Capture Pods use the `webshot-capture-ipv4` RuntimeClass. Cilium configures
+the Pod network and the CNI tuning plugin disables IPv6 on its network
+interface before Chromium starts. This prevents a link-local address
+change during navigation from interrupting requests. Isolation probes
+verify the setting on each node. The dev replay probe uses the same runtime.
 
 The only credential in a capture Pod is a random attempt token. It is
 used for both the capture protocol and proxy authentication.
@@ -100,13 +106,9 @@ attempt. A concurrent request for the same attempt gets HTTP 429, or HTTP
 409 for a duplicate result submission. Assignment and policy requests from
 other attempts can proceed while uploads wait.
 
-Each replica reads, validates and saves at most two result bodies at once.
-The [load test](workflows.md#capture-load-test) checks this limit against the
-replica's memory budget. With `Expect: 100-continue`, `captured` keeps the
-body in the Pod until the replica starts reading it. A queued upload holds
-its attempt's request slot and no database connection. The replica checks
-the token again after waiting. The final database write checks the deadline
-and revokes the token atomically across replicas.
+A queued upload holds its attempt's request slot.
+The replica checks the token again after waiting. The final database write
+checks the deadline and revokes the token atomically across replicas.
 
 Each dispatch pass expires overdue pending jobs in PostgreSQL before contacting
 Kubernetes. The attempt token expires at the earlier of the job deadline and
@@ -166,7 +168,7 @@ are checked before requests are served. The migration Job sets its deadline with
 `activeDeadlineSeconds`.
 
 The verification generation hashes the `captured`, `prepare-node` and
-`verify-isolation` images, capture CPU, memory and scratch limits,
+`verify-isolation` images, capture runtime class, CPU, memory and scratch limits,
 verification settings and the seccomp, network, RBAC and quota files.
 Tracing and storage settings leave the generation unchanged.
 Before migration and rollout, `foundation`

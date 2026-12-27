@@ -17,8 +17,9 @@ request ends, even if another replica finishes it.
 | `capture.wait` | Job creation until the job enters `running` |
 | `capture.browser` | Reading and validating results, checking Pod status if needed and building the WACZ in `webshotd` |
 
-For Chromium startup and response collection, check capture Pod logs.
-No spans are exported by `captured`. In `webshotd`, PostgreSQL connection
+For browser startup timings, use the [phase histograms](#browser-startup).
+Capture Pod logs contain browser diagnostics. No spans are exported by
+`captured`. In `webshotd`, PostgreSQL connection
 waits and queries, S3 uploads and deletes, purges and cleanup are also traced.
 
 Match spans to JSON logs by `trace_id` and `span_id`. HTTP spans use route
@@ -73,6 +74,26 @@ and, when a job span exists, its `webshot.job.outcome` attribute.
 For `errors_total`, match `component` and
 `op` to `component` and `operation` in logs. `component="crawler", op="run"`
 includes database, S3 and browser failures.
+
+### Browser startup
+
+`capture_browser_startup_seconds` measures two consecutive phases. The
+capture Pod submits the durations with its result. The `webshotd` replica
+that accepts the result observes each completed startup once, including
+both launches on an HTTP retry. Navigation failures still count. A browser
+that never reached navigation or whose result was rejected contributes
+no observations.
+
+| Phase | Interval |
+| --- | --- |
+| `chromium` | Launching Chromium through validation of its loopback DevTools endpoint |
+| `devtools` | Connecting to DevTools and preparing the page and interception before navigation |
+
+Estimate p95 in seconds across replicas with
+
+```promql
+histogram_quantile(0.95, sum by (phase, le) (rate(capture_browser_startup_seconds_bucket[5m])))
+```
 
 ### Diagnosing congestion
 

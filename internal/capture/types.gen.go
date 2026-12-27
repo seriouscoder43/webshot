@@ -26,6 +26,12 @@ type Assignment struct {
 	Proxy string `json:"proxy"`
 }
 
+// BrowserStartup Time spent launching Chromium and preparing DevTools before navigation, in seconds.
+type BrowserStartup struct {
+	Chromium float64 `json:"chromium"`
+	Devtools float64 `json:"devtools"`
+}
+
 // Exchange Main document, redirects and subresources collected by Chromium.
 type Exchange = archive.Exchange
 
@@ -72,6 +78,9 @@ type Result struct {
 
 	// Exchange Main document, redirects and subresources collected by Chromium.
 	Exchange Exchange `json:"exchange"`
+
+	// Startups One entry per browser that reached navigation, including an HTTP retry. Required on success.
+	Startups []BrowserStartup `json:"startups,omitempty"`
 }
 
 // PostPolicyJSONRequestBody defines body for PostPolicy for application/json ContentType.

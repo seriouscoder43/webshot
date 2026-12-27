@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -93,6 +94,12 @@ func runningAttempt(t *testing.T, db *store.Store, budget time.Duration) store.A
 }
 
 func TestEgressdEnforcesHTTPSPolicy(t *testing.T) {
+	for _, origin := range []string{"127.0.0.1:0", "[::1]:0"} {
+		t.Run(origin, func(t *testing.T) { testHTTPSPolicy(t, origin) })
+	}
+}
+
+func testHTTPSPolicy(t *testing.T, origin string) {
 	db, c := database(t)
 	ca, roots := gatewayCertificate(t)
 	const resource = "/img//logo.svg?next=//"
@@ -109,6 +116,13 @@ func TestEgressdEnforcesHTTPSPolicy(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, r.RequestURI)
 	}))
+	// The browser uses IPv4 to reach the proxy even for IPv6-only origins.
+	upstream.Listener.Close()
+	listener, err := net.Listen("tcp", origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream.Listener = listener
 	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{ca}}
 	upstream.StartTLS()
 	defer upstream.Close()
@@ -123,6 +137,9 @@ func TestEgressdEnforcesHTTPSPolicy(t *testing.T) {
 	}
 	proxy := httptest.NewServer(g)
 	defer proxy.Close()
+	if proxy.Listener.Addr().(*net.TCPAddr).IP.To4() == nil {
+		t.Fatal("expected an IPv4 proxy listener")
+	}
 
 	a := gatewayAttempt(t, db)
 	u, _ := url.Parse(proxy.URL)

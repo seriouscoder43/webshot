@@ -405,6 +405,7 @@ func Manifest(
 			},
 		},
 		"spec": map[string]any{
+			"runtimeClassName":              "webshot-capture-ipv4",
 			"restartPolicy":                 "Never",
 			"activeDeadlineSeconds":         seconds,
 			"terminationGracePeriodSeconds": 2,

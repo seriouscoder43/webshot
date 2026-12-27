@@ -7,6 +7,7 @@ import (
 )
 
 type requestMetrics struct {
+	startup  *prometheus.HistogramVec
 	requests *prometheus.CounterVec
 	inFlight prometheus.Gauge
 	wait     prometheus.Histogram
@@ -15,7 +16,17 @@ type requestMetrics struct {
 }
 
 func (r *Runner) newRequestMetrics(reg prometheus.Registerer) *requestMetrics {
+	// Match the browser's 50 ms readiness polls.
+	var buckets []float64
+	for ms := 50; ms <= 2000; ms += 50 {
+		buckets = append(buckets, float64(ms)/1000)
+	}
 	m := &requestMetrics{
+		startup: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "capture_browser_startup_seconds",
+			Help:    "Time per browser startup phase for runs that reached navigation and submitted an accepted result.",
+			Buckets: append(buckets, 2.5, 3, 4, 5, 10, 15, 20, 30, 45, 60, 120),
+		}, []string{"phase"}),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "capture_requests_total",
 			Help: "Authorized requests by operation and admission to the attempt's request slot.",
@@ -38,6 +49,9 @@ func (r *Runner) newRequestMetrics(reg prometheus.Registerer) *requestMetrics {
 			Help: "Encoded body bytes read so far across active result submissions.",
 		}),
 	}
+	for _, phase := range []string{"chromium", "devtools"} {
+		m.startup.WithLabelValues(phase)
+	}
 	for _, op := range []string{"assignment", "policy", "result"} {
 		m.requests.WithLabelValues(op, "admitted")
 		m.requests.WithLabelValues(op, "rejected")
@@ -46,7 +60,7 @@ func (r *Runner) newRequestMetrics(reg prometheus.Registerer) *requestMetrics {
 		Name: "capture_result_uploads_waiting",
 		Help: "Authorized submissions waiting for this replica to start reading their bodies.",
 	}, func() float64 { return float64(r.UploadsWaiting()) })
-	reg.MustRegister(m.requests, m.inFlight, waiting, m.wait, m.uploads, m.bytes)
+	reg.MustRegister(m.startup, m.requests, m.inFlight, waiting, m.wait, m.uploads, m.bytes)
 	return m
 }
 

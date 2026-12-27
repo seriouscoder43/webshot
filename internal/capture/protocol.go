@@ -150,6 +150,20 @@ func (c Client) Policy(
 	return result.Reason, err
 }
 
+// ValidateSubmission checks the timings that travel only with the upload.
+// A browser can fail before reaching navigation, or retry once over HTTP.
+func ValidateSubmission(r Result, c config.Config) error {
+	if len(r.Startups) == 0 && r.Error == "" || len(r.Startups) > 2 || c.HTTPSOnly && len(r.Startups) > 1 {
+		return fmt.Errorf("invalid browser startup count")
+	}
+	for _, s := range r.Startups {
+		if !(s.Chromium > 0 && s.Devtools > 0 && s.Chromium+s.Devtools <= c.Crawler.RunTimeout.Seconds()) {
+			return fmt.Errorf("invalid browser startup durations")
+		}
+	}
+	return Validate(r, c)
+}
+
 // Validate checks the attempt result before storage and WACZ creation.
 // A failure must have a recognized code and at most 4096 bytes of error text.
 func Validate(r Result, c config.Config) error {

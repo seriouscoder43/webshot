@@ -494,6 +494,7 @@ func TestDispatchDuringKubernetesOutage(t *testing.T) {
 
 func captureResult(l link.Link) capture.Result {
 	return capture.Result{
+		Startups: []capture.BrowserStartup{{Chromium: 0.2, Devtools: 0.05}},
 		Exchange: archive.Exchange{
 			SeedURL: l.URL(true),
 			PageID:  uuid.New().String(),
@@ -508,6 +509,44 @@ func captureResult(l link.Link) capture.Result {
 				Time:       time.Now(),
 			},
 		},
+	}
+}
+
+func TestBrowserStartupMetrics(t *testing.T) {
+	db, c := database(t)
+	c.HTTPSOnly = false
+	reg := prometheus.NewRegistry()
+	h := (&remote.Runner{Config: c, DB: db}).Handler(reg)
+	a := gatewayAttempt(t, db)
+	result := captureResult(mustLink(t, a.Link))
+	submit := func(want int) {
+		t.Helper()
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := serveRequest(h, "PUT", "/v1/result", a.Token, bytes.NewReader(data))
+		if w.Code != want {
+			t.Fatalf("upload status %d, want %d: %s", w.Code, want, w.Body)
+		}
+	}
+	first := result.Startups[0]
+	result.Startups = nil
+	submit(http.StatusBadRequest)
+	checkMetrics(t, reg,
+		`capture_browser_startup_seconds_count{phase="chromium"} 0`,
+		`capture_browser_startup_seconds_count{phase="devtools"} 0`)
+	result.Startups = []capture.BrowserStartup{first, {Chromium: .3, Devtools: .075}}
+	submit(http.StatusNoContent)
+	submit(http.StatusUnauthorized)
+	checkMetrics(t, reg,
+		`capture_browser_startup_seconds_count{phase="chromium"} 2`,
+		`capture_browser_startup_seconds_sum{phase="chromium"} 0.5`,
+		`capture_browser_startup_seconds_count{phase="devtools"} 2`,
+		`capture_browser_startup_seconds_sum{phase="devtools"} 0.125`)
+	saved, err := db.AttemptWithResult(t.Context(), a.JobID)
+	if err != nil || len(saved.Result) == 0 || bytes.Contains(saved.Result, []byte(`"startups"`)) {
+		t.Fatalf("expected a stored result without startup data: %v", err)
 	}
 }
 

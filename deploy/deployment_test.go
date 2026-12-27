@@ -357,9 +357,18 @@ func TestDeploymentBoundaries(t *testing.T) {
 					"ValidatingAdmissionPolicy",
 					"webshot-capture-generation",
 				)
-				expression := admission["spec"].(object)["validations"].([]any)[0].(object)["expression"].(string)
+				validations := admission["spec"].(object)["validations"].([]any)
+				expression := validations[0].(object)["expression"].(string)
 				if !strings.Contains(expression, generation) {
 					t.Fatal("Pod admission does not require the current verification generation")
+				}
+				const runtimeClass = "webshot-capture-ipv4"
+				class := named(t, foundation, "RuntimeClass", runtimeClass)
+				if class["handler"] != runtimeClass || !strings.Contains(validations[1].(object)["expression"].(string), "runtimeClassName == '"+runtimeClass+"'") {
+					t.Fatal("Pod admission must require the IPv4 capture runtime")
+				}
+				if mode == "dev" && named(t, daemons, "Pod", "replay-probe")["spec"].(object)["runtimeClassName"] != runtimeClass {
+					t.Fatal("replay-probe must use the IPv4 capture runtime")
 				}
 
 				for _, name := range []string{"webshotd", "egressd"} {
@@ -373,6 +382,9 @@ func TestDeploymentBoundaries(t *testing.T) {
 					}
 
 					pod := template["spec"].(object)
+					if pod["runtimeClassName"] == runtimeClass {
+						t.Fatalf("%s cannot use the capture runtime", name)
+					}
 					credential := settings["credentials"].(object)["daemon"]
 
 					if name == "egressd" {

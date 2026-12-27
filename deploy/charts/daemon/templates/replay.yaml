@@ -8,6 +8,7 @@ metadata:
   labels: {program: replayprobe}
   annotations: {helm.sh/hook: test, helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded"}
 spec:
+  runtimeClassName: {{ include "webshot.captureRuntime" . }}
   restartPolicy: Never
   activeDeadlineSeconds: 70
   terminationGracePeriodSeconds: 2

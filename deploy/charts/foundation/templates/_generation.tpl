@@ -1,6 +1,9 @@
+{{- define "webshot.captureRuntime" -}}webshot-capture-ipv4{{- end -}}
+
 {{- define "webshot.generation" -}}
 {{- $inputs := dict
   "images" (pick .Values.images "captured" "prepare-node" "verify-isolation")
+  "runtimeClass" (include "webshot.captureRuntime" .)
   "resources" (pick .Values.capture "cpu" "memoryGiB" "scratchMiB")
   "verification" .Values.verification
   "seccomp" (.Files.Get "files/security.json")

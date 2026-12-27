@@ -14,6 +14,35 @@ ValidatingAdmissionPolicy support, resource quotas, and Linux amd64 or arm64 cap
 nodes. A single deployment can use both architectures. The isolation
 verifier accepts kubelet `podPidsLimit` values from 1 to 256. The
 development cluster uses 256.
+
+### Prepare capture networking
+
+The `foundation` release creates the `webshot-capture-ipv4` RuntimeClass.
+Before rollout, install its handler on each capture node. Both isolation
+probes and real captures use it. For containerd with the v3 configuration
+format and an IPv4 Cilium network, follow these steps.
+
+1. Install the [CNI tuning plugin](https://www.cni.dev/plugins/current/meta/tuning/)
+   alongside `cilium-cni`. If you maintain a sysctl allowlist, allow
+   `net.ipv6.conf.IFNAME.disable_ipv6`.
+2. Install [capture.conflist](../deploy/cluster/capture.conflist) in
+   `/etc/cni/webshot-capture-ipv4.d/`. Match the Cilium settings on the node.
+   The network must allocate only IPv4 on the capture interface. Tuning
+   disables IPv6 on `eth0` before the container starts and leaves loopback
+   alone. Keep this chain separate from the default CNI configuration.
+3. Import [capture.toml](../deploy/cluster/capture.toml) in containerd.
+   Match the default runc options on the node. Restart containerd during
+   maintenance and check that `crictl info` lists the handler and the
+   separate CNI configuration directory.
+
+Keep IPv4 Service addresses for `webshotd` and `egressd`. The latter runs
+on the default runtime and needs DNS resolution of A and AAAA records and
+outbound connectivity to public IPv4 and IPv6 destinations. Verify both
+with captures of allowed HTTPS hostnames, including one with only AAAA
+records. Check the resulting archive for the expected page and resources.
+
+### Designate capture nodes
+
 Designate each capture node with this label.
 
 ```sh

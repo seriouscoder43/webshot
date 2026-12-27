@@ -21,8 +21,21 @@ import (
 
 type Browser struct {
 	Websocket string
+	Startup   Startup
 	cancel    context.CancelFunc
 	done      chan error
+}
+
+// Startup keeps monotonic timestamps until the crawler is ready to navigate.
+type Startup struct {
+	start, endpointReady time.Time
+}
+
+func (s Startup) Durations(navigation time.Time) capture.BrowserStartup {
+	return capture.BrowserStartup{
+		Chromium: s.endpointReady.Sub(s.start).Seconds(),
+		Devtools: navigation.Sub(s.endpointReady).Seconds(),
+	}
 }
 
 // Start launches Chromium with a fresh browser profile that trusts the egressd CA.
@@ -38,10 +51,6 @@ func Start(
 
 	ready, stop := context.WithTimeout(ctx, c.Crawler.DevtoolsStartup)
 	defer stop()
-
-	if err := waitForNetwork(ready, "/proc/net/if_inet6"); err != nil {
-		return nil, fmt.Errorf("wait for Pod network: %w", err)
-	}
 
 	trust := filepath.Join(dir, ".pki", "nssdb")
 
@@ -73,6 +82,7 @@ func Start(
 		}
 	}
 
+	startup := Startup{start: time.Now()}
 	// The startup context bounds readiness checks. Chromium stays tied to the
 	// capture context after DevTools becomes ready.
 	ctx, cancel := context.WithCancel(ctx)
@@ -111,8 +121,9 @@ func Start(
 	}
 
 	b := &Browser{
-		cancel: cancel,
-		done:   make(chan error, 1),
+		Startup: startup,
+		cancel:  cancel,
+		done:    make(chan error, 1),
 	}
 	go func() {
 		b.done <- cmd.Wait()
@@ -150,6 +161,7 @@ func Start(
 				u, parseErr := url.Parse(version.Websocket)
 				if err == nil && parseErr == nil && u.Hostname() == "127.0.0.1" && strings.HasPrefix(u.Path, "/devtools/browser/") {
 					b.Websocket = version.Websocket
+					b.Startup.endpointReady = time.Now()
 					return b, nil
 				}
 			}

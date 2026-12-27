@@ -32,6 +32,17 @@ applying changes to its ports, CPU, memory or disk size.
 
 Local volumes survive Pod rollouts.
 
+The dev VM and CI nodes install the [IPv4 capture runtime](selfhost.md#prepare-capture-networking)
+automatically. When updating an existing dev VM to a new VM definition,
+run `proj:devVMStop` followed by `proj:devUp` to boot it with the updated
+configuration and its existing disk. The CI node mounts are set at kind
+cluster creation.
+
+The dev cluster uses IPv4 for Pod traffic. Capturing a public IPv6-only
+site requires a working IPv6 route from `egressd` through the VM and host.
+The default dev network has no such route. The integration suite exercises
+an IPv4 proxy connection to an IPv6-only HTTPS origin on loopback.
+
 | Task | Effect |
 | --- | --- |
 | `proj:devForward` / `proj:devForwardStop` | Start or stop the service forwards independently |
@@ -97,13 +108,23 @@ devenv tasks run proj:devBenchmark --input baseline=BASELINE_ID
 go run ./cmd/proj benchmark --run RUN_ID --baseline BASELINE_ID
 ```
 
-The second command regenerates the HTML, `jobs.csv` and `resources.csv`
+The second command regenerates the HTML, `jobs.csv`, `startup.csv` and `resources.csv`
 offline from `run.json`. Omit `--baseline` for one run. The JSON includes
 the checkout revision, workload settings, observed images, requests,
 Pod identities and raw cgroup counters. Job times and resource samples
 use the guest clock. The client measures submission latency locally.
 In `resources.csv`, filter for an empty `job_id` to see service totals,
 or a specific UUID for the corresponding capture.
+
+Overview, Compare and `startup.csv` show [browser startup phases](observability.md#browser-startup)
+in milliseconds for each workload. The benchmark saves the startup histograms
+from the idle checks before and after each workload. It subtracts the counts
+and sums to calculate the mean and interpolates within buckets to estimate
+the median and p95. Each browser that reaches navigation and submits an
+accepted result counts once, including HTTP retries. Measurements start
+at Chromium launch, after certificate setup, and end just before navigation.
+Missing metrics, a `webshotd` restart or reset counters invalidate the
+startup measurements for that workload.
 
 The task sends a temporary sampler to the dev VM over SSH. It reads
 container cgroups every 250 ms with five seconds of idle sampling on

@@ -309,8 +309,20 @@
     inherit exec;
   };
   proj = "go run ./cmd/proj";
+  # The same plugin runs in the NixOS guest and kind's node image.
+  cniTuning = linuxPkgs.cni-plugins.overrideAttrs (prev: {
+    env = prev.env // {inherit (goSettings) CGO_ENABLED;};
+    subPackages = ["plugins/meta/tuning"];
+  });
   # The guest is Linux; its QEMU runner is built for the host.
-  devVM = (linuxPkgs.nixos [./deploy/cluster/vm.nix {virtualisation.host.pkgs = pkgs;}]).vm;
+  devVM =
+    (linuxPkgs.nixos [
+      ./deploy/cluster/vm.nix
+      {
+        virtualisation.host.pkgs = pkgs;
+        _module.args = {inherit cniTuning;};
+      }
+    ]).vm;
   policyArg = "--policy ${pkgs.skopeo}/etc/containers/default-policy.json";
   buildTask = task "${proj} build";
   vulncheckTask = mode:
@@ -380,7 +392,7 @@
   cleanTask = apply: task "${proj} clean ${policyArg}${lib.optionalString apply " --apply"}";
 in {
   outputs = {
-    inherit webshot images imageBundle imageContents imageIdentifiers devVM benchmarkSampler;
+    inherit webshot images imageBundle imageContents imageIdentifiers devVM benchmarkSampler cniTuning;
     packaging = {inherit pgmigrate assets;};
   };
   packages = with pkgs;

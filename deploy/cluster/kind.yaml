@@ -6,6 +6,15 @@ networking:
   apiServerPort: 6443
   disableDefaultCNI: true
   podSubnet: 10.244.0.0/16
+# Match kind's runc settings in its containerd v2 configuration.
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.webshot-capture-ipv4]
+      runtime_type = "io.containerd.runc.v2"
+      base_runtime_spec = "/etc/containerd/cri-base.json"
+      cni_conf_dir = "/etc/cni/webshot-capture-ipv4.d"
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.webshot-capture-ipv4.options]
+      SystemdCgroup = true
 nodes:
   - role: control-plane
     labels:
@@ -20,6 +29,12 @@ nodes:
         imageGCLowThresholdPercent: 70
         imageMaximumGCAge: 24h
     extraMounts:
+      - hostPath: ./build/cni-plugins/bin/tuning
+        containerPath: /opt/cni/bin/tuning
+        readOnly: true
+      - hostPath: ./deploy/cluster/capture.conflist
+        containerPath: /etc/cni/webshot-capture-ipv4.d/capture.conflist
+        readOnly: true
       # containerd supports this port namespace without Docker's volume separator.
       - hostPath: ./deploy/registry/certs.d/localhost_5001_
         containerPath: /etc/containerd/certs.d/localhost_5001_

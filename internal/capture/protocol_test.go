@@ -128,6 +128,36 @@ func TestResponseBodySizeLimit(t *testing.T) {
 	}
 }
 
+func TestSubmissionStartupValidation(t *testing.T) {
+	c := config.Defaults()
+	c.HTTPSOnly = false
+	start := BrowserStartup{Chromium: .6, Devtools: .1}
+	failed := Result{ErrorCode: "navigation_failed", Error: "navigation: HTTP 503"}
+	for _, runs := range [][]BrowserStartup{nil, {start}, {start, start}} {
+		failed.Startups = runs
+		if err := ValidateSubmission(failed, c); err != nil {
+			t.Errorf("rejected %d completed startups: %v", len(runs), err)
+		}
+	}
+	c.HTTPSOnly = true
+	if ValidateSubmission(failed, c) == nil {
+		t.Error("accepted HTTP retry with HTTPS only")
+	}
+	c.HTTPSOnly = false
+	for _, runs := range [][]BrowserStartup{
+		{start, start, start},
+		{start, {}},
+		{{Chromium: -1, Devtools: .1}},
+		{{Chromium: .6, Devtools: -1}},
+		{{Chromium: c.Crawler.RunTimeout.Seconds(), Devtools: .1}},
+	} {
+		failed.Startups = runs
+		if ValidateSubmission(failed, c) == nil {
+			t.Errorf("accepted invalid timings %+v", runs)
+		}
+	}
+}
+
 func TestRejectArchiveInjectionInAttemptResult(t *testing.T) {
 	for _, mutate := range []func(*archive.Response){
 		func(r *archive.Response) {

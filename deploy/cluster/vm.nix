@@ -2,6 +2,7 @@
   config,
   pkgs,
   lib,
+  cniTuning,
   modulesPath,
   ...
 }: let
@@ -92,6 +93,12 @@ in {
       ];
     };
   };
+  # K3s imports containerd drop-ins on each start, including after devDown.
+  systemd.services.k3s.preStart = ''
+    install -Dm755 ${cniTuning}/bin/tuning /opt/cni/bin/tuning
+    install -Dm644 ${./capture.conflist} /etc/cni/webshot-capture-ipv4.d/capture.conflist
+    install -Dm644 ${./capture.toml} /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/capture.toml
+  '';
   services.k3s = {
     enable = true;
     role = "server";

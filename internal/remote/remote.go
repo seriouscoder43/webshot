@@ -408,11 +408,14 @@ func (h *captureHandler) result(w http.ResponseWriter, req *http.Request, a stor
 		return
 	}
 
-	if err := capture.Validate(result, h.Config); err != nil {
+	if err := capture.ValidateSubmission(result, h.Config); err != nil {
 		http.Error(w, "invalid capture", 400)
 		return
 	}
 
+	// Consume timings at admission only. Recovery must never replay observations.
+	startups := result.Startups
+	result.Startups = nil
 	b, err := json.Marshal(result)
 	if err != nil {
 		http.Error(w, "invalid result", 400)
@@ -437,5 +440,9 @@ func (h *captureHandler) result(w http.ResponseWriter, req *http.Request, a stor
 		return
 	}
 
+	for _, s := range startups {
+		h.metrics.startup.WithLabelValues("chromium").Observe(s.Chromium)
+		h.metrics.startup.WithLabelValues("devtools").Observe(s.Devtools)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

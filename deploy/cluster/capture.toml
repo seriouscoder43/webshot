@@ -1,0 +1,8 @@
+version = 3
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.webshot-capture-ipv4]
+  runtime_type = "io.containerd.runc.v2"
+  cni_conf_dir = "/etc/cni/webshot-capture-ipv4.d"
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.webshot-capture-ipv4.options]
+  SystemdCgroup = true

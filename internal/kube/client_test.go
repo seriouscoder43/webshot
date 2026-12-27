@@ -32,6 +32,9 @@ func TestManifestResources(t *testing.T) {
 func TestManifestSupportedNodes(t *testing.T) {
 	pod := Manifest(capture.Config{Generation: "generation"}, store.Attempt{}, time.Minute)
 	spec := pod["spec"].(map[string]any)
+	if spec["runtimeClassName"] != "webshot-capture-ipv4" {
+		t.Fatal("capture and isolation probes must use the IPv4 runtime")
+	}
 	selector := spec["nodeSelector"].(map[string]string)
 	if selector["kubernetes.io/os"] != "linux" || selector["webshot.io/capture-node"] != "true" || selector["webshot.io/capture-isolation"] != "generation" {
 		t.Fatal("capture can escape the designated verified Linux pool")
