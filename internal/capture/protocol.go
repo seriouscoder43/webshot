@@ -162,7 +162,7 @@ func ValidateSubmission(r Result, c config.Config) error {
 	return Validate(r, c)
 }
 
-// Validate checks the attempt result before storage and WACZ creation.
+// Validate checks the attempt result before storage and archive creation.
 // A failure must have a recognized code and at most 4096 bytes of error text.
 func Validate(r Result, c config.Config) error {
 	if len(r.Error) > 4096 {
@@ -230,7 +230,7 @@ func Validate(r Result, c config.Config) error {
 			return &Failure{Code: "metadata_limit"}
 		}
 
-		// Count decoded response bodies and headers before WACZ compression.
+		// Count decoded response bodies and headers before compression.
 		size += int64(len(v.Body) + headers)
 		if size > c.Crawler.SizeLimitBytes {
 			return ErrSizeLimit

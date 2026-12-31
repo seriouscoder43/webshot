@@ -8,7 +8,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 )
 
-// DownloadURL appends the WACZ object key to the public base URL.
+// DownloadURL appends the archive's object key to the public base URL.
 // Replay clients fetch this URL directly without a signature.
 func DownloadURL(
 	c config.Config,

@@ -820,7 +820,7 @@ func testCaptureLosesAttemptLock(t *testing.T, lateSuccess bool) {
 		t.Fatalf("accepted result lost: reserved=%v bytes=%d err=%v", saved.Reserved, len(saved.Result), err)
 	}
 	if lateSuccess && upload.count() != 1 {
-		t.Fatal("first webshotd replica deleted the WACZ after losing its lock")
+		t.Fatal("first webshotd replica deleted the archive after losing its lock")
 	}
 
 	next := service.New(

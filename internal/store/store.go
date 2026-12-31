@@ -52,7 +52,7 @@ type Job struct {
 	Error           *ErrorEnvelope `json:"error,omitempty"`
 }
 
-// Store uses Capture for capture metadata and pending WACZ deletions.
+// Store uses Capture for capture metadata and pending archive deletions.
 // Shared holds jobs, attempts, policy rules and purge requests. Each database
 // commits its own transactions.
 type Store struct {

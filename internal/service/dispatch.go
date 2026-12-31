@@ -76,6 +76,9 @@ func needsPod(a store.Reservation) bool {
 	return a.Status == "pending" && a.PodUID == "" && !a.CreationRequested && !a.Replacing
 }
 
+// Uploads wait on this replica, while saved results accumulate across replicas.
+// Pausing new Pod requests still lets existing Pods submit results, so the
+// backlog can grow past maxUnfinishedResults.
 func podCapacity(active []store.Reservation, waiting int64) (limit, available int) {
 	if waiting > 0 {
 		return 0, 0

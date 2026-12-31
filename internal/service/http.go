@@ -744,7 +744,7 @@ func (s *Service) replay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The replay page reads the WACZ download URL from the query and the
+	// The replay page reads the archive URL from the query and the
 	// final document URL from the fragment.
 	w.Header().Set(
 		"Location",

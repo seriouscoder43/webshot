@@ -103,7 +103,7 @@ components:
           description: |
             Capture size limit in bytes. Applies to each encoded response,
             the combined decoded bodies, the bodies plus headers during
-            validation and the final WACZ.
+            validation and the final archive.
           x-go-name: SizeLimitBytes
           format: int64
         run_seconds:
@@ -217,7 +217,7 @@ components:
           description: Initial URL requested by the browser before redirects.
         PageID:
           type: string
-          description: Page UUID inside the WACZ archive.
+          description: Page UUID inside the archive.
           format: uuid
         Title:
           type: string

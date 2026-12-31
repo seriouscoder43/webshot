@@ -45,7 +45,7 @@ type Options struct {
 
 	// SizeLimitBytes Capture size limit in bytes. Applies to each encoded response,
 	// the combined decoded bodies, the bodies plus headers during
-	// validation and the final WACZ.
+	// validation and the final archive.
 	SizeLimitBytes int64 `json:"size_limit_bytes"`
 	StartupSeconds int64 `json:"startup_seconds"`
 	URLBytesMax    int   `json:"url_bytes_max"`

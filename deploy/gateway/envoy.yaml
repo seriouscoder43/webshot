@@ -1,5 +1,4 @@
-# For Envoy Gateway, allow one request per second per client per replica.
-# This example omits the burst of 15 described in the public Gateway guide.
+# Each Envoy Gateway replica tracks its own limit per client IP.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
 metadata:

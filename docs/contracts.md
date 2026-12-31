@@ -1,38 +1,27 @@
 # API and SQL contracts
 
-Use this guide when changing an HTTP API, schema or SQL query and when
-preparing a commit.
+Update contracts, handlers, queries and tests together. Before committing,
+check that the documented inputs and outputs agree with the code.
 
-## HTTP API and DTO schemas
+## HTTP contracts
 
-| Contract | OpenAPI source |
-| --- | --- |
-| Public API | `schema/public/webshot.yaml` |
-| Admin API | `schema/admin/webshot.yaml` |
-| Capture protocol | `schema/internal/capture.yaml` |
-| Shared request and error types | `schema/common/common.yaml` |
+OpenAPI defines the public and admin APIs, the capture protocol and
+shared types. After editing a schema, regenerate the Go types. The
+generator covers the public API, capture protocol and shared types.
 
-Run `go generate ./internal/api` to generate Go types from the public,
-shared and capture protocol schemas. 
+```sh
+devenv tasks run proj:generate
+```
 
-Update each schema together with the affected handlers and queries. Check
-query parameters and returned columns. Update the tests in the relevant Go
-packages and `integration/` in the same change.
+Check the affected handlers and update unit and integration tests as
+part of the [development workflow](workflows.md).
 
 ## SQL contracts
 
-Database migrations live in `sql/schema/capture_meta_db/` and
-`sql/schema/shared_state_db/`. Query contracts live in `sql/query/*.sql`.
+Check query parameters and returned columns against the Go callers.
+The capture metadata and shared state databases have independent schema
+versions. For an incompatible change, increase the affected version in
+a migration and update the matching Go constant in the same change.
 
-The Go commands embed SQL queries. Both `webshotd` connection pools use
-primary endpoints. The database infrastructure handles failover and replica
-routing. The migration Job runs pgmigrate with its native YAML settings.
-pgmigrate tracks migration history.
-
-Each database has a `webshot_schema_contract` row with the schema version
-expected by the Go commands. At startup, both the capture metadata database
-(`capture_meta_db`) and the shared state database (`shared_state_db`) are
-checked by `webshotd`. Only shared state is checked by `egressd`.
-For an incompatible change, increase the affected database's version in a
-migration and update `captureSchemaVersion` or `SharedSchemaVersion` in
-`internal/store` in the same change.
+At startup, `webshotd` checks both databases and `egressd` checks shared
+state. Coordinate incompatible changes with the [deployment](selfhost.md).

@@ -117,10 +117,11 @@ func (r *Runner) advance(ctx context.Context, reservation store.Reservation) err
 		}
 		return nil
 	}
-	// Even a Pod assigned between LIST and GET cannot run captured until
-	// StartAttempt commits and the matching Secret has been issued.
 	lifetime := r.Config.Crawler.JobTimeout()
 	if a.Deadline.IsZero() && !r.Kube.Matches(p, lifetime) {
+		// Replace only the attempt so the job keeps its queue position and
+		// original deadline. Even a Pod assigned between LIST and GET cannot
+		// run captured until StartAttempt commits and we issue the Secret.
 		requested, err := lock.RequestReplacement(ctx, a)
 		if err != nil || !requested {
 			return err

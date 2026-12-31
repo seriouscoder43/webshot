@@ -160,9 +160,9 @@ paths:
       summary: Add a denylist rule and queue a purge
       description: |
         The deny rule and purge request are saved together. Matching capture
-        metadata is removed in the background, and the WACZ files are queued
-        for deletion. Direct download URLs may remain usable until the files
-        are deleted.
+        metadata is removed in the background, and the archives are queued
+        for deletion. Direct download URLs may remain usable until deletion
+        succeeds.
       requestBody:
         required: true
         content:

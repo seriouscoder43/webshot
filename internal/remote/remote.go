@@ -41,7 +41,7 @@ func (r *Runner) UploadsWaiting() int64 {
 	return r.waitingUploads.Load()
 }
 
-// Capture reads an attempt result from PostgreSQL and builds the WACZ on
+// Capture reads an attempt result from PostgreSQL and builds the archive on
 // success. If no result arrived, it checks the deadline and Pod status.
 func (r *Runner) Capture(
 	ctx context.Context,
@@ -109,7 +109,7 @@ func (r *Runner) Capture(
 		return archive.Result{}, err
 	}
 
-	// webshotd builds the WACZ and computes the content hash from the responses.
+	// webshotd builds the archive and computes the content hash from the responses.
 	out, err := archive.Build(
 		ctx,
 		result.Exchange,
@@ -123,7 +123,7 @@ func (r *Runner) Capture(
 		return archive.Result{}, capture.ErrSizeLimit
 	}
 	// egressd uses the capture size limit to cap traffic while Chromium runs.
-	// Now compare the recorded traffic with the actual WACZ size.
+	// Now compare the recorded traffic with the actual archive size.
 	if a.Downloaded > int64(len(out.WACZ))*r.Config.Crawler.NetworkRatio {
 		return archive.Result{}, &capture.Failure{Code: "network_limit"}
 	}

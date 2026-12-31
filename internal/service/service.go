@@ -375,7 +375,7 @@ func (s *Service) run(
 
 	var a archive.Result
 	a, runErr = func() (result archive.Result, err error) {
-		// In webshotd this span covers reading the attempt result and building the WACZ.
+		// This span covers reading the attempt result and building the archive in webshotd.
 		crawlCtx, crawlSpan := s.tracer.Start(ctx, "capture.browser")
 		defer func() {
 			telemetry.End(crawlSpan, err)
@@ -414,7 +414,7 @@ func (s *Service) run(
 		return
 	}
 
-	// Upload the WACZ before committing the metadata that makes its URL public.
+	// Upload the archive before committing the metadata that makes its URL public.
 	if runErr = s.Objects.Put(
 		ctx,
 		id,
@@ -460,7 +460,7 @@ func (s *Service) run(
 	if err != nil {
 		slog.ErrorContext(
 			cleanup,
-			"keeping WACZ because the metadata commit could not be confirmed",
+			"keeping archive because the metadata commit could not be confirmed",
 			"id",
 			id,
 			"error",

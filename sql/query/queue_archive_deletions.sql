@@ -1,4 +1,4 @@
--- Delete capture metadata and queue the capture UUIDs for WACZ deletion in one commit.
+-- Delete capture metadata and queue the archives for deletion in one commit.
 with removed as (
     delete from capture
     where id = any($1::uuid[])

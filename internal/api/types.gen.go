@@ -41,7 +41,7 @@ type CaptureDetails struct {
 	// Link Normalized link without the scheme, port or fragment.
 	Link string `json:"link"`
 
-	// StorageUrl Public WACZ download URL.
+	// StorageUrl Public URL for downloading the archive.
 	StorageUrl string    `json:"storage_url"`
 	Uuid       uuid.UUID `json:"uuid"`
 }

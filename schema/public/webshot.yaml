@@ -3,7 +3,7 @@ info:
   title: Webshot Public API
   description: |
     Submit a link to start or reuse a capture job. Poll with the job UUID.
-    Use the stored capture UUID to get the WACZ download URL or replay the page.
+    Use the stored capture UUID to get the archive download URL or replay the page.
   version: unversioned
 servers:
   - url: /
@@ -273,7 +273,7 @@ paths:
           example: 123e4567-e89b-12d3-a456-426614174000
       responses:
         '200':
-          description: Stored capture metadata and public WACZ download URL.
+          description: Stored capture metadata and public archive download URL.
           content:
             application/json:
               schema:
@@ -429,7 +429,7 @@ components:
         storage_url:
           type: string
           format: uri
-          description: Public WACZ download URL.
+          description: Public URL for downloading the archive.
       example:
         uuid: 123e4567-e89b-12d3-a456-426614174000
         created_at: 2025-11-11T12:34:56+00:00
