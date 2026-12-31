@@ -31,6 +31,11 @@ func main() {
 			"api",
 			"types.gen.go",
 		},
+		{
+			"schema/admin/webshot.yaml",
+			"api",
+			"admin.gen.go",
+		},
 	} {
 		doc, err := util.LoadSwagger("../../" + spec.path)
 		if err != nil {

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +21,8 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/seriouscoder43/webshot/internal/api"
+	"github.com/seriouscoder43/webshot/internal/api/common"
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
@@ -160,8 +163,11 @@ func newFixtureWithStore(
 	}
 }
 
+// Pass a nil contract only for requests outside OpenAPI, such as a metrics
+// scrape or a route deliberately sent to the wrong listener.
 func request(
 	t *testing.T,
+	c contract,
 	base, method, path string,
 	body any,
 	status int,
@@ -187,7 +193,11 @@ func request(
 	}
 
 	r.Header.Set("Content-Type", "application/json")
-	resp, e := (&http.Client{Timeout: 5 * time.Second}).Do(r)
+	client := &http.Client{Timeout: 5 * time.Second}
+	if c != nil {
+		client.Transport = validatingTransport{http.DefaultTransport, c}
+	}
+	resp, e := client.Do(r)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -213,27 +223,30 @@ func request(
 	return b
 }
 
-func create(
-	t *testing.T,
-	f *fixture,
-	raw string,
-) store.Job {
+func decode[T any](t *testing.T, body []byte) T {
 	t.Helper()
-	var j store.Job
-	b := request(
-		t,
-		f.public.URL,
-		"POST",
-		"/v1/capture",
-		map[string]string{"link": raw},
-		202,
-	)
-
-	if e := json.Unmarshal(b, &j); e != nil {
-		t.Fatal(e)
+	var result T
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatal(err)
 	}
+	return result
+}
 
-	return j
+func getPublic[T any](t *testing.T, base, path string) T {
+	t.Helper()
+	return decode[T](t, request(t, publicAPI, base, "GET", path, nil, http.StatusOK))
+}
+
+func create(t *testing.T, f *fixture, raw string) api.CaptureJob {
+	t.Helper()
+	return submitCapture(t, f.public.URL, raw)
+}
+
+func submitCapture(t *testing.T, base, raw string) api.CaptureJob {
+	t.Helper()
+	body := request(t, publicAPI, base, "POST", "/v1/capture",
+		api.CreateCaptureJSONRequestBody{Link: raw}, http.StatusAccepted)
+	return decode[api.CaptureJob](t, body)
 }
 
 func terminal(
@@ -315,6 +328,20 @@ func TestRoutes(t *testing.T) {
 			"capture not found",
 		},
 		{
+			"GET",
+			"/v1/capture/jobs/not-a-uuid",
+			nil,
+			400,
+			"uuid: invalid parameter",
+		},
+		{
+			"GET",
+			"/v1/capture/jobs/" + uuid.New().String(),
+			nil,
+			404,
+			"job not found",
+		},
+		{
 			"POST",
 			"/v1/capture",
 			map[string]string{},
@@ -351,17 +378,13 @@ func TestRoutes(t *testing.T) {
 			func(t *testing.T) {
 				b := request(
 					t,
-					f.public.URL,
+					publicAPI, f.public.URL,
 					tc.method,
 					tc.path,
 					tc.body,
 					tc.status,
 				)
-				var e store.ErrorEnvelope
-
-				if err := json.Unmarshal(b, &e); err != nil {
-					t.Fatal(err)
-				}
+				e := decode[common.ErrorEnvelope](t, b)
 
 				if e.Error.Message != tc.message {
 					t.Fatalf("%s", b)
@@ -372,18 +395,18 @@ func TestRoutes(t *testing.T) {
 
 	request(
 		t,
-		f.public.URL,
+		nil, f.public.URL,
 		"POST",
 		"/v1/allowlist/add",
-		map[string]string{"link": "example.com"},
+		api.AddAllowlistPrefixJSONRequestBody{Link: "example.com"},
 		404,
 	)
 	request(
 		t,
-		f.admin.URL,
+		nil, f.admin.URL,
 		"POST",
 		"/v1/capture",
-		map[string]string{"link": "example.com"},
+		api.CreateCaptureJSONRequestBody{Link: "example.com"},
 		404,
 	)
 }
@@ -394,13 +417,6 @@ func TestCaptureLinkIdentity(t *testing.T) {
 	f := newFixture(t, func(_ context.Context, l link.Link) (archive.Result, error) {
 		return archive.Result{WACZ: []byte("archive"), Hash: make([]byte, 32), ReplayURL: l.URL(true)}, nil
 	})
-	get := func(path string, out any) {
-		t.Helper()
-		b := request(t, f.public.URL, "GET", path, nil, 200)
-		if err := json.Unmarshal(b, out); err != nil {
-			t.Fatal(err)
-		}
-	}
 	ids := map[string]uuid.UUID{}
 	for _, tc := range []struct{ raw, key string }{
 		{"example.com/news//", "example.com/news/"},
@@ -410,26 +426,29 @@ func TestCaptureLinkIdentity(t *testing.T) {
 		{"example.com/a/b/?next=/a//", "example.com/a/b/?next=/a//"},
 	} {
 		j := create(t, f, tc.raw)
-		finished := terminal(t, f, j.ID)
+		finished := terminal(t, f, j.Uuid)
 		if finished.Status != "succeeded" || finished.Result == nil {
 			t.Fatalf("%q: %+v", tc.raw, finished)
 		}
 		id := finished.Result.ID
-		var job store.Job
-		get("/v1/capture/jobs/"+j.ID.String(), &job)
+		job := getPublic[api.CaptureJob](t, f.public.URL, "/v1/capture/jobs/"+j.Uuid.String())
+		details := getPublic[api.CaptureDetails](t, f.public.URL, "/v1/capture/"+id.String())
+		wantURL := f.svc.Config.S3.PublicBaseURL + "/" + id.String() + ".wacz"
+		if details.Uuid != id || details.Link != tc.key || details.StorageUrl != wantURL {
+			t.Fatalf("%q: capture details: %+v", tc.raw, details)
+		}
 		stored, err := f.db.ByID(t.Context(), id)
 		if err != nil || stored == nil || stored.Link != tc.key || stored.ReplayURL != "https://"+tc.key ||
-			j.Link != tc.key || job.Result == nil || job.Result.Link != tc.key || job.Result.ID != id {
+			j.Link != tc.key || job.Result == nil || job.Result.Link != tc.key || job.Result.Uuid != id {
 			t.Fatalf("%q: job=%+v capture=%+v err=%v", tc.raw, job, stored, err)
 		}
 		for _, raw := range []string{tc.raw, tc.key} {
-			var page store.Page
-			get("/v1/capture?link="+url.QueryEscape(raw), &page)
-			if len(page.Items) != 1 || page.Items[0].ID != id {
+			page := getPublic[api.PagedFindCapturesByLinkResponse](t, f.public.URL, "/v1/capture?link="+url.QueryEscape(raw))
+			if len(page.Items) != 1 || page.Items[0].Uuid != id {
 				t.Fatalf("exact search for %q: %+v", raw, page)
 			}
 		}
-		if again := create(t, f, tc.key); again.ID != j.ID {
+		if again := create(t, f, tc.key); again.Uuid != j.Uuid {
 			t.Fatalf("%q and %q produced different jobs", tc.raw, tc.key)
 		}
 		ids[tc.key] = id
@@ -437,9 +456,8 @@ func TestCaptureLinkIdentity(t *testing.T) {
 	if f.objects.count() != len(ids) {
 		t.Fatal("distinct keys shared an archive")
 	}
-	var page store.Page
-	get("/v1/capture/prefix?prefix="+url.QueryEscape("example.com/news//"), &page)
-	if len(page.Items) != 1 || page.Items[0].Link != "example.com/news/" || page.Items[0].ID != ids["example.com/news/"] {
+	page := getPublic[api.PagedFindCapturesByPrefixResponse](t, f.public.URL, "/v1/capture/prefix?prefix="+url.QueryEscape("example.com/news//"))
+	if len(page.Items) != 1 || page.Items[0].Link != "example.com/news/" || page.Items[0].Uuid != ids["example.com/news/"] {
 		t.Fatalf("prefix search: %+v", page)
 	}
 }
@@ -458,7 +476,7 @@ func TestConcurrentRateLimit(t *testing.T) {
 					f,
 					"https://example.com/same",
 				)
-				ids <- j.ID
+				ids <- j.Uuid
 			},
 		)
 	}
@@ -521,21 +539,21 @@ func TestCaptureDurationWithClockSkew(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if j := terminal(t, f, create(t, f, "example.com/first").ID); j.Status != "succeeded" {
+	if j := terminal(t, f, create(t, f, "example.com/first").Uuid); j.Status != "succeeded" {
 		t.Fatalf("first job: %+v", j)
 	}
 
 	f.objects.mu.Lock()
 	f.objects.fail = true
 	f.objects.mu.Unlock()
-	if j := terminal(t, f, create(t, f, "example.com/second").ID); j.Status != "failed" ||
+	if j := terminal(t, f, create(t, f, "example.com/second").Uuid); j.Status != "failed" ||
 		j.StartedAt == nil || j.FinishedAt == nil || !j.StartedAt.After(*j.FinishedAt) {
 		t.Fatalf("second job: %+v", j)
 	}
 
 	// The final job status is visible before webshotd updates its metrics.
 	f.svc.Stop()
-	metrics := request(t, f.admin.URL, "GET", "/service/monitor", nil, http.StatusOK)
+	metrics := request(t, nil, f.admin.URL, "GET", "/service/monitor", nil, http.StatusOK)
 	for _, sample := range []string{
 		`capture_jobs_finished_total{result="succeeded"} 1`,
 		`capture_jobs_finished_total{result="failed"} 1`,
@@ -681,25 +699,20 @@ func TestJobFailures(t *testing.T) {
 						t,
 						f,
 						"example.com",
-					).ID,
+					).Uuid,
 				)
 				if j.Status != "failed" || j.Error == nil ||
 					j.Error.Error.Message != tc.message {
 					t.Fatalf("%+v", j)
 				}
 
-				var public store.Job
-				body := request(t, f.public.URL, "GET", "/v1/capture/jobs/"+j.ID.String(), nil, 200)
-				if err := json.Unmarshal(body, &public); err != nil {
-					t.Fatal(err)
-				}
-
+				public := getPublic[api.CaptureJob](t, f.public.URL, "/v1/capture/jobs/"+j.ID.String())
 				if public.Error == nil || public.Error.Error.Message != tc.message {
-					t.Fatalf("public error: %s", body)
+					t.Fatalf("public error: %+v", public.Error)
 				}
 
 				cached := create(t, f, "example.com")
-				if cached.ID != j.ID || cached.Error == nil || cached.Error.Error.Message != tc.message {
+				if cached.Uuid != j.ID || cached.Error == nil || cached.Error.Error.Message != tc.message {
 					t.Fatalf("reused job: %+v", cached)
 				}
 
@@ -716,16 +729,16 @@ func TestPolicyUnicode(t *testing.T) {
 	f := newFixture(t, nil)
 	for _, invalid := range []string{"\xff", `\ud800`} {
 		body := `{"link":"example.com/` + invalid + `"}`
-		request(t, f.admin.URL, "POST", "/v1/denylist/check", strings.NewReader(body), 400)
-		request(t, f.public.URL, "POST", "/v1/capture", strings.NewReader(body), 400)
+		request(t, adminAPI, f.admin.URL, "POST", "/v1/denylist/check", strings.NewReader(body), 400)
+		request(t, publicAPI, f.public.URL, "POST", "/v1/capture", strings.NewReader(body), 400)
 	}
 
-	request(t, f.admin.URL, "POST", "/v1/denylist/deny-and-purge",
+	request(t, adminAPI, f.admin.URL, "POST", "/v1/denylist/deny-and-purge",
 		strings.NewReader(`{"link":"example.com/cafe\u0301"}`), 202)
 	for _, path := range []string{"café", "cafe\u0301"} {
-		body := map[string]string{"link": "example.com/" + path}
-		request(t, f.admin.URL, "POST", "/v1/denylist/check", body, 403)
-		request(t, f.public.URL, "POST", "/v1/capture", body, 403)
+		body := common.LinkRequest{Link: "example.com/" + path}
+		request(t, adminAPI, f.admin.URL, "POST", "/v1/denylist/check", body, 403)
+		request(t, publicAPI, f.public.URL, "POST", "/v1/capture", body, 403)
 	}
 }
 
@@ -741,7 +754,7 @@ func TestPolicyAndPurge(t *testing.T) {
 		{"check", "example.com/img/logo.svg", 204},
 		{"check", "example.com./img/logo.svg", 400},
 	} {
-		request(t, f.admin.URL, "POST", "/v1/allowlist/"+tc.action, map[string]string{"link": tc.raw}, tc.status)
+		request(t, adminAPI, f.admin.URL, "POST", "/v1/allowlist/"+tc.action, common.LinkRequest{Link: tc.raw}, tc.status)
 	}
 	j := terminal(
 		t,
@@ -750,7 +763,7 @@ func TestPolicyAndPurge(t *testing.T) {
 			t,
 			f,
 			"example.com/path",
-		).ID,
+		).Uuid,
 	)
 	if j.Result == nil {
 		t.Fatal(j)
@@ -758,42 +771,42 @@ func TestPolicyAndPurge(t *testing.T) {
 
 	request(
 		t,
-		f.admin.URL,
+		adminAPI, f.admin.URL,
 		"POST",
 		"/v1/denylist/deny-and-purge",
-		map[string]string{"link": "example.com/path"},
+		api.DenyAndPurgePrefixJSONRequestBody{Link: "example.com/path"},
 		202,
 	)
 	request(
 		t,
-		f.public.URL,
+		publicAPI, f.public.URL,
 		"POST",
 		"/v1/capture",
-		map[string]string{"link": "example.com/path/child"},
+		api.CreateCaptureJSONRequestBody{Link: "example.com/path/child"},
 		403,
 	)
 	request(
 		t,
-		f.admin.URL,
+		adminAPI, f.admin.URL,
 		"POST",
 		"/v1/denylist/check",
-		map[string]string{"link": "example.com/pathology"},
+		api.CheckDenylistJSONRequestBody{Link: "example.com/pathology"},
 		204,
 	)
 	request(
 		t,
-		f.admin.URL,
+		adminAPI, f.admin.URL,
 		"POST",
 		"/v1/allowlist/add",
-		map[string]string{"link": "example.com/path/allowed"},
+		api.AddAllowlistPrefixJSONRequestBody{Link: "example.com/path/allowed"},
 		204,
 	)
 	request(
 		t,
-		f.admin.URL,
+		adminAPI, f.admin.URL,
 		"POST",
 		"/v1/allowlist/check",
-		map[string]string{"link": "example.com/path/allowed"},
+		api.CheckAllowlistJSONRequestBody{Link: "example.com/path/allowed"},
 		204,
 	)
 
@@ -804,7 +817,7 @@ func TestPolicyAndPurge(t *testing.T) {
 			t,
 			f,
 			"example.com/path/allowed",
-		).ID,
+		).Uuid,
 	); j.Status != "succeeded" {
 		t.Fatal(j)
 	}
@@ -837,7 +850,7 @@ func TestDeduplication(t *testing.T) {
 			t,
 			f,
 			"example.com/news//",
-		).ID,
+		).Uuid,
 	)
 
 	if _, e := f.db.Shared.Exec(
@@ -854,7 +867,7 @@ func TestDeduplication(t *testing.T) {
 			t,
 			f,
 			"example.com/news/",
-		).ID,
+		).Uuid,
 	)
 	if first.Result == nil || second.Result == nil ||
 		first.Result.ID != second.Result.ID {
@@ -917,13 +930,13 @@ func TestJobDeadlineDuringCaptureInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	done := terminal(t, f, job.ID)
+	done := terminal(t, f, job.Uuid)
 	f.svc.Stop() // Wait for cleanup after the publication check.
 	if !done.Deadline.Equal(deadline) || done.Status != "failed" ||
 		done.Error == nil || done.Error.Error.Message != "capture timed out" {
 		t.Fatalf("capture insert past deadline: %+v", done)
 	}
-	stored, err := db.ByID(ctx, job.ID)
+	stored, err := db.ByID(ctx, job.Uuid)
 	if err != nil || stored != nil || f.objects.count() != 0 {
 		t.Fatalf("timed out capture: stored=%v objects=%d err=%v", stored, f.objects.count(), err)
 	}
@@ -956,7 +969,7 @@ func testCaptureInsertLostReply(t *testing.T, unavailable bool) {
 	var stored *store.Capture
 	for until := time.Now().Add(10 * time.Second); time.Now().Before(until); {
 		var err error
-		stored, err = db.ByID(t.Context(), job.ID)
+		stored, err = db.ByID(t.Context(), job.Uuid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -972,7 +985,7 @@ func testCaptureInsertLostReply(t *testing.T, unavailable bool) {
 	gate.Disconnect()
 	gate.Delay(0, 0)
 
-	first := terminal(t, f, job.ID)
+	first := terminal(t, f, job.Uuid)
 	if unavailable {
 		if first.Status != "failed" || first.Result != nil {
 			t.Fatalf("unverified capture reported as published: %+v", first)
@@ -987,7 +1000,7 @@ func testCaptureInsertLostReply(t *testing.T, unavailable bool) {
 		t.Fatal("committed archive deleted after lost reply")
 	}
 
-	second := terminal(t, f, create(t, f, key).ID)
+	second := terminal(t, f, create(t, f, key).Uuid)
 	if second.ID == first.ID || second.Result == nil || second.Result.ID != stored.ID || f.objects.count() != 1 {
 		t.Fatalf("deduplication after lost reply: job=%+v, objects=%d", second, f.objects.count())
 	}
@@ -1020,106 +1033,66 @@ func TestPaginationRoundTrip(t *testing.T) {
 		}
 	}
 
-	for _, prefix := range []bool{
-		false,
-		true,
+	for _, tc := range []struct {
+		name, endpoint string
+		want           int
+	}{
+		{"link", "/v1/capture?link=example.com/a", 5},
+		{"prefix", "/v1/capture/prefix?prefix=example.com", 15},
 	} {
-		t.Run(
-			fmt.Sprint(prefix),
-			func(t *testing.T) {
-				endpoint := "/v1/capture?link=example.com/a"
-
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := tc.name == "prefix"
+			page := func(token string) ([]uuid.UUID, *string, *string) {
+				t.Helper()
+				path := tc.endpoint + "&page_token=" + url.QueryEscape(token)
+				var ids []uuid.UUID
 				if prefix {
-					endpoint = "/v1/capture/prefix?prefix=example.com"
-				}
-
-				var previous []uuid.UUID
-				token := ""
-				seen := map[uuid.UUID]bool{}
-
-				for range 12 {
-					var p store.Page
-					b := request(
-						t,
-						f.public.URL,
-						"GET",
-						endpoint+"&page_token="+url.QueryEscape(token),
-						nil,
-						200,
-					)
-
-					if e := json.Unmarshal(b, &p); e != nil {
-						t.Fatal(e)
-					}
-
-					ids := []uuid.UUID{}
-
+					p := getPublic[api.PagedFindCapturesByPrefixResponse](t, f.public.URL, path)
 					for _, item := range p.Items {
-						if seen[item.ID] {
-							t.Fatal("duplicate across pages")
-						}
-
-						seen[item.ID] = true
-						ids = append(ids, item.ID)
+						ids = append(ids, item.Uuid)
 					}
+					return ids, p.PreviousPageToken, p.NextPageToken
+				}
+				p := getPublic[api.PagedFindCapturesByLinkResponse](t, f.public.URL, path)
+				for _, item := range p.Items {
+					ids = append(ids, item.Uuid)
+				}
+				return ids, p.PreviousPageToken, p.NextPageToken
+			}
 
-					// Prefix cursors summarize earlier links from their newest captures;
-					// they do not remember a short final page from the preceding link.
-					if previous != nil && p.Previous != "" && (!prefix || len(previous) == 2) {
-						var back store.Page
-						b = request(
-							t,
-							f.public.URL,
-							"GET",
-							endpoint+"&page_token="+url.QueryEscape(p.Previous),
-							nil,
-							200,
-						)
-
-						if e := json.Unmarshal(b, &back); e != nil {
-							t.Fatal(e)
-						}
-
-						if len(back.Items) != len(previous) {
-							t.Fatalf(
-								"reverse page length %d want %d",
-								len(back.Items),
-								len(previous),
-							)
-						}
-
-						for i, x := range back.Items {
-							if x.ID != previous[i] {
-								t.Fatal("reverse page differs")
-							}
-						}
+			var previous []uuid.UUID
+			token := ""
+			seen := map[uuid.UUID]bool{}
+			for range 12 {
+				ids, prev, next := page(token)
+				for _, id := range ids {
+					if seen[id] {
+						t.Fatal("duplicate across pages")
 					}
-
-					if p.Next == "" {
-						want := 5
-
-						if prefix {
-							want = 15
-						}
-
-						if len(seen) != want {
-							t.Fatalf(
-								"saw %d captures, want %d",
-								len(seen),
-								want,
-							)
-						}
-
-						return
-					}
-
-					previous = ids
-					token = p.Next
+					seen[id] = true
 				}
 
-				t.Fatal("pagination loop")
-			},
-		)
+				// Prefix cursors summarize earlier links from their newest captures.
+				// They do not remember a short final page from the preceding link.
+				if previous != nil && (!prefix || len(previous) == 2) {
+					if prev == nil {
+						t.Fatal("missing previous page token")
+					}
+					back, _, _ := page(*prev)
+					if !slices.Equal(back, previous) {
+						t.Fatalf("reverse page %v, want %v", back, previous)
+					}
+				}
+				if next == nil {
+					if len(seen) != tc.want {
+						t.Fatalf("saw %d captures, want %d", len(seen), tc.want)
+					}
+					return
+				}
+				previous, token = ids, *next
+			}
+			t.Fatal("pagination loop")
+		})
 	}
 }
 

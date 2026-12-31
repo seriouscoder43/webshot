@@ -472,9 +472,9 @@ func testPurgeDuringPublication(t *testing.T, target, prefix string, atCommit bo
 		waitForPurge(t, db)
 	}
 
-	done := terminal(t, f, job.ID)
+	done := terminal(t, f, job.Uuid)
 	f.svc.Stop()
-	stored, err := db.ByID(ctx, job.ID)
+	stored, err := db.ByID(ctx, job.Uuid)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/seriouscoder43/webshot/internal/api"
 )
 
 func TestBrowserEndToEndReplay(t *testing.T) {
@@ -16,28 +18,11 @@ func TestBrowserEndToEndReplay(t *testing.T) {
 		t.Fatalf("capture: %+v", j.Error)
 	}
 
-	var c struct {
-		StorageURL string `json:"storage_url"`
-	}
-
-	if err := json.Unmarshal(
-		request(
-			t,
-			*browserURL,
-			"GET",
-			"/v1/capture/"+j.Result.ID.String(),
-			nil,
-			200,
-		),
-		&c,
-	); err != nil {
-		t.Fatal(err)
-	}
-
+	c := getPublic[api.CaptureDetails](t, *browserURL, "/v1/capture/"+j.Result.Uuid.String())
 	r, err := http.NewRequestWithContext(
 		t.Context(),
 		"GET",
-		c.StorageURL,
+		c.StorageUrl,
 		nil,
 	)
 	if err != nil {
@@ -61,7 +46,7 @@ func TestBrowserEndToEndReplay(t *testing.T) {
 		)
 	}
 
-	out := probeReplay(t, j.Result.ID.String())
+	out := probeReplay(t, j.Result.Uuid.String())
 	var replay struct {
 		Text        string `json:"text"`
 		ImageWidths []int  `json:"imageWidths"`

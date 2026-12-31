@@ -6,15 +6,17 @@ check that the documented inputs and outputs agree with the code.
 ## HTTP contracts
 
 OpenAPI defines the public and admin APIs, the capture protocol and
-shared types. After editing a schema, regenerate the Go types. The
-generator covers the public API, capture protocol and shared types.
+shared types. Use the generated Go types for JSON responses in handlers
+and tests. After editing a schema, regenerate the types.
 
 ```sh
 devenv tasks run proj:generate
 ```
 
-Check the affected handlers and update unit and integration tests as
-part of the [development workflow](workflows.md).
+Integration tests check response status codes, content types and bodies
+against the contract for each listener. Include errors from middleware
+when updating the contracts and tests. Follow the
+[development workflow](workflows.md) to verify the changes.
 
 ## SQL contracts
 

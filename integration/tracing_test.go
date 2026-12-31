@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/seriouscoder43/webshot/internal/api"
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/service"
@@ -122,12 +123,14 @@ func TestAsyncJobTracing(t *testing.T) {
 					"traceparent",
 					"00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
 				)
-				response, err := server.Client().Do(req)
+				client := server.Client()
+				client.Transport = validatingTransport{client.Transport, publicAPI}
+				response, err := client.Do(req)
 				if err != nil {
 					t.Fatal(err)
 				}
 
-				var job store.Job
+				var job api.CaptureJob
 				err = json.UnmarshalRead(response.Body, &job)
 				response.Body.Close()
 				cancelRequest()
@@ -145,11 +148,11 @@ func TestAsyncJobTracing(t *testing.T) {
 					svc.Stop()
 				} else {
 					close(release)
-					terminal(t, &fixture{db: db}, job.ID)
+					terminal(t, &fixture{db: db}, job.Uuid)
 					svc.Stop()
 				}
 
-				stored, err := db.Job(t.Context(), job.ID)
+				stored, err := db.Job(t.Context(), job.Uuid)
 				if err != nil || (stored.Status == "succeeded") != (outcome == "success") {
 					t.Fatalf("job outcome: %+v %v", stored, err)
 				}

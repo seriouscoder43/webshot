@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/seriouscoder43/webshot/internal/api/common"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/service"
@@ -105,14 +106,11 @@ func (p pausedEOF) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-func serveRequest(h http.Handler, method, path, token string, body io.Reader) *httptest.ResponseRecorder {
+func serveCapture(t *testing.T, h http.Handler, method, path, token string, body io.Reader) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(method, path, body)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	return w
+	req.Header.Set("Authorization", "Bearer "+token)
+	return captureAPI.serve(t, h, req)
 }
 
 func holdUploads(t *testing.T, h http.Handler, attempts []store.Attempt, data []byte) func() {
@@ -128,7 +126,7 @@ func holdUploads(t *testing.T, h http.Handler, attempts []store.Attempt, data []
 	for _, a := range attempts {
 		wg.Go(func() {
 			body := io.MultiReader(bytes.NewReader(data), pausedEOF{ready, resume})
-			w := serveRequest(h, "PUT", "/v1/result", a.Token, body)
+			w := serveCapture(t, h, "PUT", "/v1/result", a.Token, body)
 			if w.Code != http.StatusNoContent {
 				t.Errorf("concurrent upload: %d %s", w.Code, w.Body)
 			}
@@ -182,7 +180,7 @@ func TestCaptureRequestBurst(t *testing.T) {
 	defer release()
 	for _, a := range attempts[2:11] {
 		wg.Go(func() {
-			w := serveRequest(h, "PUT", "/v1/result", a.Token, bytes.NewReader(b))
+			w := serveCapture(t, h, "PUT", "/v1/result", a.Token, bytes.NewReader(b))
 			if w.Code != http.StatusNoContent {
 				t.Errorf("queued upload: %d %s", w.Code, w.Body)
 			}
@@ -201,13 +199,15 @@ func TestCaptureRequestBurst(t *testing.T) {
 	}{
 		{"GET", "/v1/assignment", token, "", 200},
 		{"POST", "/v1/policy", token, `{"link":"test-target"}`, 200},
+		{"POST", "/v1/policy", token, "{", 400},
+		{"POST", "/v1/policy", token, `{"link":"127.0.0.1"}`, 400},
 		{"GET", "/v1/assignment", attempts[0].Token, "", 429},
 		{"POST", "/v1/policy", attempts[2].Token, `{"link":"test-target"}`, 429},
 		{"PUT", "/v1/result", attempts[0].Token, "", 409},
 		{"PUT", "/v1/result", attempts[2].Token, "", 409},
 		{"PUT", "/v1/result", strings.Repeat("x", 64), "", 401},
 	} {
-		w := serveRequest(h, tc.method, tc.path, tc.token, strings.NewReader(tc.body))
+		w := serveCapture(t, h, tc.method, tc.path, tc.token, strings.NewReader(tc.body))
 		if w.Code != tc.want {
 			t.Fatalf("%s during burst: %d %s, want %d", tc.path, w.Code, w.Body, tc.want)
 		}
@@ -219,10 +219,10 @@ func TestCaptureRequestBurst(t *testing.T) {
 	release()
 	wg.Wait()
 
-	if w := serveRequest(h, "PUT", "/v1/result", token, strings.NewReader("{")); w.Code != http.StatusBadRequest {
+	if w := serveCapture(t, h, "PUT", "/v1/result", token, strings.NewReader("{")); w.Code != http.StatusBadRequest {
 		t.Fatalf("truncated upload: %d %s", w.Code, w.Body)
 	}
-	if w := serveRequest(h, "PUT", "/v1/result", token, bytes.NewReader(b)); w.Code != http.StatusNoContent {
+	if w := serveCapture(t, h, "PUT", "/v1/result", token, bytes.NewReader(b)); w.Code != http.StatusNoContent {
 		t.Fatalf("result after burst: %d %s", w.Code, w.Body)
 	}
 	checkMetrics(t, reg, "capture_requests_in_flight 0", "capture_result_uploads_in_flight 0",
@@ -275,7 +275,7 @@ func TestDispatchDuringQueuedUpload(t *testing.T) {
 	defer wg.Wait()
 	defer release()
 	wg.Go(func() {
-		w := serveRequest(h, "PUT", "/v1/result", attempts[2].Token, bytes.NewReader(body))
+		w := serveCapture(t, h, "PUT", "/v1/result", attempts[2].Token, bytes.NewReader(body))
 		if w.Code != http.StatusNoContent {
 			t.Errorf("queued upload: %d %s", w.Code, w.Body)
 		}
@@ -377,11 +377,9 @@ func TestQueuedUploadCancellation(t *testing.T) {
 			body := bytes.NewReader(b)
 			req := httptest.NewRequestWithContext(ctx, "PUT", "/v1/result", body)
 			req.Header.Set("Authorization", "Bearer "+a.Token)
-			w := httptest.NewRecorder()
-			done := make(chan struct{})
+			done := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				defer close(done)
-				h.ServeHTTP(w, req)
+				done <- captureAPI.serve(t, h, req)
 			}()
 			waitForQueuedUploads(t, reg, 1)
 			switch reason {
@@ -393,8 +391,9 @@ func TestQueuedUploadCancellation(t *testing.T) {
 				}
 				release()
 			}
+			var w *httptest.ResponseRecorder
 			select {
-			case <-done:
+			case w = <-done:
 			case <-time.After(5 * time.Second):
 				t.Fatal("queued request did not end")
 			}
@@ -406,7 +405,7 @@ func TestQueuedUploadCancellation(t *testing.T) {
 				t.Fatalf("queued upload stored %d bytes: %v", len(saved.Result), err)
 			}
 			if reason == "canceled" {
-				w := serveRequest(h, "POST", "/v1/policy", a.Token, strings.NewReader(`{"link":"test-target"}`))
+				w := serveCapture(t, h, "POST", "/v1/policy", a.Token, strings.NewReader(`{"link":"test-target"}`))
 				if w.Code != http.StatusOK {
 					t.Fatalf("canceled request retained slot: %d", w.Code)
 				}
@@ -439,11 +438,15 @@ func TestStalledUploadReleasesSlotAtAttemptDeadline(t *testing.T) {
 	if _, err := fmt.Fprintf(conn, "PUT /v1/result HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer %s\r\nContent-Length: 100\r\n\r\n{", a.Token); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	req := httptest.NewRequest("PUT", "/v1/result", nil)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	if err := captureAPI.validate(req, resp); err != nil {
+		t.Fatalf("stalled upload: %v", err)
+	}
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("stalled upload: %s", resp.Status)
 	}
@@ -458,26 +461,52 @@ func TestAPIRejectionReasons(t *testing.T) {
 	s := service.New(t.Context(), c, db, &objects{}, resultCrawler{r}, noop.NewTracerProvider().Tracer("test"))
 	defer s.Stop()
 	public, admin := s.Handlers()
-	for path, h := range map[string]http.Handler{"/v1/capture": public, "/v1/denylist/check": admin} {
+	checkRejection := func(api contract, h http.Handler, req *http.Request, message string) {
+		t.Helper()
+		w := api.serve(t, h, req)
+		if w.Code != http.StatusTooManyRequests || decode[common.ErrorEnvelope](t, w.Body.Bytes()).Error.Message != message {
+			t.Errorf("%s %s: got %d %s, want 429 %q", req.Method, req.URL.Path, w.Code, w.Body, message)
+		}
+	}
+
+	type operation struct{ method, path string }
+	checkLimit := func(api contract, h http.Handler, operations []operation) {
+		t.Helper()
+		// Hold the listener's only slot with a POST blocked on its body.
 		ready, resume := make(chan struct{}, 1), make(chan struct{})
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			serveRequest(h, "POST", path, "", pausedEOF{ready, resume})
+			req := httptest.NewRequest("POST", operations[0].path, pausedEOF{ready, resume})
+			api.serve(t, h, req)
+		}()
+		defer func() {
+			close(resume)
+			<-done
 		}()
 		select {
 		case <-ready:
 		case <-time.After(5 * time.Second):
-			close(resume)
 			t.Fatal("API did not start reading the request")
 		}
-		w := serveRequest(h, "POST", path, "", nil)
-		close(resume)
-		<-done
-		if w.Code != http.StatusTooManyRequests {
-			t.Fatalf("%s under load: %d %s", path, w.Code, w.Body)
+		for _, op := range operations {
+			checkRejection(api, h, httptest.NewRequest(op.method, op.path, nil), "too many requests")
 		}
 	}
+	checkLimit(publicAPI, public, []operation{
+		{"POST", "/v1/capture"},
+		{"GET", "/v1/capture?link=example.com"},
+		{"GET", "/v1/capture/prefix?prefix=example.com"},
+		{"GET", "/v1/capture/jobs/" + uuid.New().String()},
+		{"GET", "/v1/capture/" + uuid.New().String()},
+	})
+	checkLimit(adminAPI, admin, []operation{
+		{"POST", "/v1/denylist/check"},
+		{"POST", "/v1/denylist/deny-and-purge"},
+		{"POST", "/v1/allowlist/check"},
+		{"POST", "/v1/allowlist/add"},
+		{"POST", "/v1/allowlist/remove"},
+	})
 	_, err := db.Shared.Exec(t.Context(), `
 		insert into crawl_job (id, link, status, deadline)
 		select gen_random_uuid(), 'test-target', 'pending', now() + interval '1 minute'
@@ -485,10 +514,8 @@ func TestAPIRejectionReasons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := serveRequest(public, "POST", "/v1/capture", "", strings.NewReader(`{"link":"example.com"}`))
-	if w.Code != http.StatusTooManyRequests {
-		t.Fatalf("full queue: %d %s", w.Code, w.Body)
-	}
-	checkMetrics(t, s.Registry, `api_requests_rejected_total{limit="admin"} 1`,
-		`api_requests_rejected_total{limit="public"} 1`, `api_requests_rejected_total{limit="capture_queue"} 1`)
+	req := httptest.NewRequest("POST", "/v1/capture", strings.NewReader(`{"link":"example.com"}`))
+	checkRejection(publicAPI, public, req, "capture queue is full")
+	checkMetrics(t, s.Registry, `api_requests_rejected_total{limit="admin"} 5`,
+		`api_requests_rejected_total{limit="public"} 5`, `api_requests_rejected_total{limit="capture_queue"} 1`)
 }

@@ -19,6 +19,7 @@ import (
 	"uuid"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/seriouscoder43/webshot/internal/api"
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/kube"
@@ -52,6 +53,7 @@ func TestBrowserLinkPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	client.HTTP.Transport = validatingTransport{client.HTTP.Transport, captureAPI}
 	if err := db.AddPrefix(t.Context(), mustLink(t, "test-target/café/icons"), false); err != nil {
 		t.Fatal(err)
 	}
@@ -369,10 +371,10 @@ func TestPendingFailureTiming(t *testing.T) {
 		t.Fatalf("pending job recorded %d ms of execution", *duration)
 	}
 
-	api := newFixtureWithStore(t, f.runner.DB, f.runner.Config, nil)
-	body := request(t, api.public.URL, "GET", "/v1/capture/jobs/"+f.job.ID.String(), nil, http.StatusOK)
-	if bytes.Contains(body, []byte(`"started_at"`)) || !bytes.Contains(body, []byte(`"finished_at"`)) {
-		t.Fatalf("unexpected timestamps for a job that never ran: %s", body)
+	svc := newFixtureWithStore(t, f.runner.DB, f.runner.Config, nil)
+	job := getPublic[api.CaptureJob](t, svc.public.URL, "/v1/capture/jobs/"+f.job.ID.String())
+	if job.StartedAt != nil || job.FinishedAt == nil {
+		t.Fatalf("unexpected timestamps for a job that never ran: %+v", job)
 	}
 }
 
@@ -414,7 +416,7 @@ func TestCompletionsBeforeStart(t *testing.T) {
 	_, admin := s.Handlers()
 	server := httptest.NewServer(admin)
 	defer server.Close()
-	metrics := request(t, server.URL, "GET", "/service/monitor", nil, http.StatusOK)
+	metrics := request(t, nil, server.URL, "GET", "/service/monitor", nil, http.StatusOK)
 	if !bytes.Contains(metrics, []byte(`capture_jobs_finished_total{result="failed"} 3`+"\n")) {
 		t.Error("expected three failed jobs")
 	}
@@ -525,7 +527,7 @@ func TestBrowserStartupMetrics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := serveRequest(h, "PUT", "/v1/result", a.Token, bytes.NewReader(data))
+		w := serveCapture(t, h, "PUT", "/v1/result", a.Token, bytes.NewReader(data))
 		if w.Code != want {
 			t.Fatalf("upload status %d, want %d: %s", w.Code, want, w.Body)
 		}
@@ -559,10 +561,7 @@ func submitCaptureResult(t *testing.T, r *remote.Runner) (store.Attempt, link.Li
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodPut, "/v1/result", bytes.NewReader(b))
-	req.Header.Set("Authorization", "Bearer "+a.Token)
-	w := httptest.NewRecorder()
-	r.Handler(prometheus.NewRegistry()).ServeHTTP(w, req)
+	w := serveCapture(t, r.Handler(prometheus.NewRegistry()), "PUT", "/v1/result", a.Token, bytes.NewReader(b))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("submit result: %d %s", w.Code, w.Body)
 	}

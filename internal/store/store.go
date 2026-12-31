@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/seriouscoder43/webshot/internal/api/common"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
@@ -20,36 +21,23 @@ import (
 )
 
 type Capture struct {
-	ID        uuid.UUID `json:"uuid"`
-	CreatedAt time.Time `json:"created_at"`
-	Link      string    `json:"link,omitempty"`
-	ReplayURL string    `json:"-"`
-}
-
-type ErrorEnvelope struct {
-	Error struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-func Error(message string) *ErrorEnvelope {
-	e := new(ErrorEnvelope)
-	e.Error.Message = message
-
-	return e
+	ID        uuid.UUID
+	CreatedAt time.Time
+	Link      string
+	ReplayURL string
 }
 
 type Job struct {
-	ID              uuid.UUID      `json:"uuid"`
-	Link            string         `json:"link"`
-	Status          string         `json:"status"`
-	CreatedAt       time.Time      `json:"created_at"`
-	Deadline        time.Time      `json:"-"`
-	StartedAt       *time.Time     `json:"started_at,omitempty"`
-	FinishedAt      *time.Time     `json:"finished_at,omitempty"`
-	ResultCreatedAt *time.Time     `json:"result_created_at,omitempty"`
-	Result          *Capture       `json:"result,omitempty"`
-	Error           *ErrorEnvelope `json:"error,omitempty"`
+	ID              uuid.UUID
+	Link            string
+	Status          string
+	CreatedAt       time.Time
+	Deadline        time.Time
+	StartedAt       *time.Time
+	FinishedAt      *time.Time
+	ResultCreatedAt *time.Time
+	Result          *Capture
+	Error           *common.ErrorEnvelope
 }
 
 // Store uses Capture for capture metadata and pending archive deletions.
@@ -288,7 +276,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 			msg = capture.ErrSizeLimit.Error()
 		}
 
-		j.Error = Error(msg)
+		j.Error = common.NewError(msg)
 	}
 
 	return &j, nil

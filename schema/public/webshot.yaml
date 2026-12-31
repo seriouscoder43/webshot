@@ -60,7 +60,7 @@ paths:
                   value:
                     error:
                       message: "invalid page token"
-        '429':
+        '429': &requestLimit
           description: Too many concurrent requests to the public API.
           content: &requestLimitBody
             application/json:
@@ -205,6 +205,7 @@ paths:
                   value:
                     error:
                       message: "invalid page token"
+        '429': *requestLimit
         '500':
           description: Internal server error.
           content:
@@ -252,6 +253,7 @@ paths:
                   value:
                     error:
                       message: job not found
+        '429': *requestLimit
         '500':
           description: Internal server error.
           content:
@@ -300,6 +302,7 @@ paths:
                   value:
                     error:
                       message: capture not found
+        '429': *requestLimit
         '500':
           description: Internal server error.
           content:

@@ -30,9 +30,9 @@ type cursor struct {
 }
 
 type Page struct {
-	Items    []Capture `json:"items"`
-	Next     string    `json:"next_page_token,omitempty"`
-	Previous string    `json:"previous_page_token,omitempty"`
+	Items    []Capture
+	Next     string
+	Previous string
 }
 
 func decodeCursor(token string, prefix *string) (*cursor, error) {

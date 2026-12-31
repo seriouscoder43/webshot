@@ -21,12 +21,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Assignment'
-        '401':
+        '401': &unauthorized
           description: Missing, invalid, expired or revoked attempt token.
-        '429':
+          content: &errorBody
+            text/plain:
+              schema:
+                type: string
+                minLength: 1
+        '429': &attemptBusy
           description: This replica is already serving a request for this attempt.
+          content: *errorBody
         '503':
           description: Authorization or proxy lookup is unavailable.
+          content: *errorBody
   /v1/policy:
     post:
       operationId: postPolicy
@@ -38,12 +45,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PolicyResponse'
-        '401':
-          description: Missing, invalid, expired or revoked attempt token.
-        '429':
-          description: This replica is already serving a request for this attempt.
+        '400':
+          description: Invalid or oversized policy request, or invalid link.
+          content: *errorBody
+        '401': *unauthorized
+        '429': *attemptBusy
         '503':
           description: Authorization or policy lookup is unavailable.
+          content: *errorBody
       requestBody:
         required: true
         content:
@@ -60,14 +69,19 @@ paths:
       responses:
         '204':
           description: Attempt result stored and token revoked. The job can still fail during processing.
-        '401':
-          description: Missing, invalid, expired or revoked attempt token.
+        '400':
+          description: Invalid or oversized result, including invalid capture data or browser timings.
+          content: *errorBody
+        '401': *unauthorized
         '409':
           description: Another submission is queued or in progress, or the attempt expired or was revoked during submission.
+          content: *errorBody
         '429':
           description: This replica is serving an assignment or policy request for this attempt.
+          content: *errorBody
         '503':
           description: Authorization or result storage is unavailable.
+          content: *errorBody
       requestBody:
         required: true
         content:

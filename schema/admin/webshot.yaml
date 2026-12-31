@@ -47,6 +47,12 @@ paths:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
         '403':
           description: No allowlist rule matched.
+        '429': &requestLimit
+          description: Too many concurrent requests to the admin API.
+          content:
+            application/json:
+              schema:
+                $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
         '500':
           description: Internal server error.
           content:
@@ -80,6 +86,7 @@ paths:
             application/json:
               schema:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
+        '429': *requestLimit
         '500':
           description: Internal server error.
           content:
@@ -113,6 +120,7 @@ paths:
             application/json:
               schema:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
+        '429': *requestLimit
         '500':
           description: Internal server error.
           content:
@@ -148,6 +156,7 @@ paths:
                 $ref: '../common/common.yaml#/components/schemas/ErrorEnvelope'
         '403':
           description: A denylist rule matched.
+        '429': *requestLimit
         '500':
           description: Internal server error.
           content:
@@ -194,6 +203,7 @@ paths:
                   value:
                     error:
                       message: invalid parameter
+        '429': *requestLimit
         '500':
           description: Internal server error.
           content:

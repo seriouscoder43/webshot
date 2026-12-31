@@ -4,7 +4,6 @@ package integration
 
 import (
 	"crypto/sha256"
-	"encoding/json/v2"
 	"math/rand/v2"
 	"net/url"
 	"strings"
@@ -12,7 +11,8 @@ import (
 	"testing"
 	"uuid"
 
-	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/api"
+	"github.com/seriouscoder43/webshot/internal/api/common"
 )
 
 // Repeated characters can compress enough to fit even in the old link index.
@@ -43,11 +43,11 @@ func TestLongCaptureLinks(t *testing.T) {
 	} {
 		l := mustLink(t, raw)
 		j := create(t, f, raw)
-		done := terminal(t, f, j.ID)
+		done := terminal(t, f, j.Uuid)
 		if done.Status != "succeeded" || done.Result == nil || done.Link != l.Key {
 			t.Fatalf("%d-byte job: %s, %+v", len(raw), done.Status, done.Error)
 		}
-		if again := create(t, f, raw); again.ID != j.ID {
+		if again := create(t, f, raw); again.Uuid != j.Uuid {
 			t.Fatalf("%d-byte link was queued twice", len(raw))
 		}
 		sum := sha256.Sum256([]byte(l.Key))
@@ -59,21 +59,20 @@ func TestLongCaptureLinks(t *testing.T) {
 		if err != nil || stored == nil || stored.Link != l.Key || stored.ReplayURL != raw {
 			t.Fatalf("%d-byte capture did not round trip: %v", len(raw), err)
 		}
-		var page store.Page
-		b := request(t, f.public.URL, "GET", "/v1/capture?link="+url.QueryEscape(raw), nil, 200)
-		if err := json.Unmarshal(b, &page); err != nil || len(page.Items) != 1 || page.Items[0].ID != c.ID {
-			t.Fatalf("%d-byte exact search: %v", len(raw), err)
+		page := getPublic[api.PagedFindCapturesByLinkResponse](t, f.public.URL, "/v1/capture?link="+url.QueryEscape(raw))
+		if len(page.Items) != 1 || page.Items[0].Uuid != c.ID {
+			t.Fatalf("%d-byte exact search: %+v", len(raw), page)
 		}
 	}
 
-	request(t, f.public.URL, "POST", "/v1/capture", map[string]string{"link": longest + "a"}, 400)
+	request(t, publicAPI, f.public.URL, "POST", "/v1/capture", api.CreateCaptureJSONRequestBody{Link: longest + "a"}, 400)
 	for _, raw := range []string{longest, deep} {
-		body := map[string]string{"link": raw}
-		request(t, f.admin.URL, "POST", "/v1/allowlist/add", body, 204)
-		request(t, f.admin.URL, "POST", "/v1/allowlist/check", body, 204)
-		request(t, f.admin.URL, "POST", "/v1/allowlist/remove", body, 204)
-		request(t, f.admin.URL, "POST", "/v1/denylist/deny-and-purge", body, 202)
-		request(t, f.public.URL, "POST", "/v1/capture", body, 403)
+		body := common.LinkRequest{Link: raw}
+		request(t, adminAPI, f.admin.URL, "POST", "/v1/allowlist/add", body, 204)
+		request(t, adminAPI, f.admin.URL, "POST", "/v1/allowlist/check", body, 204)
+		request(t, adminAPI, f.admin.URL, "POST", "/v1/allowlist/remove", body, 204)
+		request(t, adminAPI, f.admin.URL, "POST", "/v1/denylist/deny-and-purge", body, 202)
+		request(t, publicAPI, f.public.URL, "POST", "/v1/capture", body, 403)
 	}
 	waitForPurge(t, f.db)
 	if got := f.objects.count(); got != 3 {

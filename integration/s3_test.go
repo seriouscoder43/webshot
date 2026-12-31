@@ -10,6 +10,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/seriouscoder43/webshot/internal/api"
 	"github.com/seriouscoder43/webshot/internal/archive"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
@@ -102,7 +103,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 			t,
 			f,
 			"example.com/outage",
-		).ID,
+		).Uuid,
 	)
 	if failed.Status != "failed" ||
 		failed.Error.Error.Message != "internal server error" {
@@ -123,7 +124,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 		f,
 		"example.com/outage",
 	)
-	if reused.ID != failed.ID || reused.Status != "failed" {
+	if reused.Uuid != failed.ID || reused.Status != api.Failed {
 		t.Fatal("failed job was not reused within the rate limit")
 	}
 
@@ -134,7 +135,7 @@ func TestBrowserS3FaultRecovery(t *testing.T) {
 			t,
 			f,
 			"example.com/recovery",
-		).ID,
+		).Uuid,
 	)
 	if recovered.Status != "succeeded" {
 		t.Fatalf("%+v", recovered)

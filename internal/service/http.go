@@ -57,7 +57,7 @@ func fail(
 	jsonResponse(
 		w,
 		status,
-		store.Error(message),
+		common.NewError(message),
 	)
 }
 
@@ -89,10 +89,7 @@ func jobDTO(j *store.Job) api.CaptureJob {
 		StartedAt:       j.StartedAt,
 		FinishedAt:      j.FinishedAt,
 		ResultCreatedAt: j.ResultCreatedAt,
-	}
-
-	if j.Error != nil {
-		v.Error = &common.ErrorEnvelope{Error: j.Error.Error}
+		Error:           j.Error,
 	}
 
 	if j.Result != nil {

@@ -6,7 +6,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"encoding/json/v2"
 	"flag"
 	"io"
 	"io/fs"
@@ -16,7 +15,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/api"
 )
 
 var browserConfig = flag.String(
@@ -37,40 +36,15 @@ var browserAdmin = flag.String(
 	"forwarded dev admin API",
 )
 
-func clusterCapture(t *testing.T, path string) store.Job {
+func clusterCapture(t *testing.T, path string) api.CaptureJob {
 	t.Helper()
-	var j store.Job
-	b := request(
-		t,
-		*browserURL,
-		"POST",
-		"/v1/capture",
-		map[string]string{"link": path},
-		202,
-	)
-
-	if err := json.Unmarshal(b, &j); err != nil {
-		t.Fatal(err)
-	}
-
+	job := submitCapture(t, *browserURL, path)
 	until := time.Now().Add(90 * time.Second)
 
 	for time.Now().Before(until) {
-		b = request(
-			t,
-			*browserURL,
-			"GET",
-			"/v1/capture/jobs/"+j.ID.String(),
-			nil,
-			200,
-		)
-
-		if err := json.Unmarshal(b, &j); err != nil {
-			t.Fatal(err)
-		}
-
-		if j.Status == "succeeded" || j.Status == "failed" {
-			return j
+		job = getPublic[api.CaptureJob](t, *browserURL, "/v1/capture/jobs/"+job.Uuid.String())
+		if job.Status == api.Succeeded || job.Status == api.Failed {
+			return job
 		}
 
 		time.Sleep(200 * time.Millisecond)
@@ -78,30 +52,13 @@ func clusterCapture(t *testing.T, path string) store.Job {
 
 	t.Fatal("capture job did not finish within the 90-second polling timeout")
 
-	return j
+	return job
 }
 
 func clusterArchive(t *testing.T, id uuid.UUID) []byte {
 	t.Helper()
-	var c struct {
-		StorageURL string `json:"storage_url"`
-	}
-
-	if err := json.Unmarshal(
-		request(
-			t,
-			*browserURL,
-			"GET",
-			"/v1/capture/"+id.String(),
-			nil,
-			200,
-		),
-		&c,
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	resp, err := http.Get(c.StorageURL)
+	c := getPublic[api.CaptureDetails](t, *browserURL, "/v1/capture/"+id.String())
+	resp, err := http.Get(c.StorageUrl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,10 +222,10 @@ func TestBrowserCaptures(t *testing.T) {
 				if tc.name == "denylist-assets" {
 					request(
 						t,
-						*browserAdmin,
+						adminAPI, *browserAdmin,
 						"POST",
 						"/v1/denylist/deny-and-purge",
-						map[string]string{"link": "test-target/denylist/style.css"},
+						api.DenyAndPurgePrefixJSONRequestBody{Link: "test-target/denylist/style.css"},
 						202,
 					)
 				}
@@ -283,7 +240,7 @@ func TestBrowserCaptures(t *testing.T) {
 				j := clusterCapture(t, tc.path)
 
 				if tc.fail {
-					if j.Status != "failed" {
+					if j.Status != api.Failed {
 						t.Fatalf("capture unexpectedly succeeded: %+v", j)
 					}
 
@@ -294,7 +251,7 @@ func TestBrowserCaptures(t *testing.T) {
 					t.Fatalf("capture failed: %+v", j.Error)
 				}
 
-				wacz := clusterArchive(t, j.Result.ID)
+				wacz := clusterArchive(t, j.Result.Uuid)
 				z, err := zip.NewReader(bytes.NewReader(wacz), int64(len(wacz)))
 				if err != nil {
 					t.Fatal(err)

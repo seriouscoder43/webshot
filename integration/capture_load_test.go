@@ -161,6 +161,7 @@ func submitResult(ctx context.Context, url string, a store.Attempt, body io.Read
 	if err != nil {
 		return err
 	}
+	client.HTTP.Transport = validatingTransport{client.HTTP.Transport, captureAPI}
 	defer client.HTTP.CloseIdleConnections()
 	ctx, cancel := context.WithDeadline(ctx, a.Deadline)
 	defer cancel()
