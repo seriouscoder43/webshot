@@ -27,7 +27,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/store"
-	"github.com/seriouscoder43/webshot/sql"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -317,7 +317,11 @@ func TestDispatchDuringQueuedUpload(t *testing.T) {
 		t.Fatalf("expected only the three running captures during the pause: %+v", live)
 	}
 	// Another replica requests the Pod. Reconcile it even during the pause.
-	if _, err := db.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), staged.AttemptID, true); err != nil {
+	_, err = sharedstate.New(db.Shared).SetCaptureCreationIntent(ctx, sharedstate.SetCaptureCreationIntentParams{
+		AttemptID:         staged.AttemptID,
+		CreationRequested: true,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if live := next(); len(live) != 4 || live[3].JobID != reserved.ID || !live[3].CreationRequested {

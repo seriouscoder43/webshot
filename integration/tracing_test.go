@@ -21,10 +21,45 @@ import (
 	"github.com/seriouscoder43/webshot/internal/storage"
 	"github.com/seriouscoder43/webshot/internal/store"
 	"github.com/seriouscoder43/webshot/internal/testsupport"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
+
+// Scheduling runs outside the submission trace. Check the statement names
+// across all traces from the worker and both database pools.
+func checkQuerySpans(t *testing.T, spans []sdktrace.ReadOnlySpan) {
+	t.Helper()
+	want := map[string]string{
+		"check_allowlist_prefix":          "shared_state_db",
+		"check_denylist_prefix":           "shared_state_db",
+		"select_latest_crawl_job_by_link": "shared_state_db",
+		"select_crawl_job":                "shared_state_db",
+		"select_attempt":                  "shared_state_db",
+		"select_reserved_attempts":        "shared_state_db",
+		"insert_attempt":                  "shared_state_db",
+		"lock_capture_attempt":            "shared_state_db",
+		"select_capture_by_link_hash":     "capture_meta_db",
+		"insert_capture":                  "capture_meta_db",
+	}
+	for _, span := range spans {
+		name, ok := strings.CutPrefix(span.Name(), "postgresql.")
+		if !ok || want[name] == "" {
+			continue
+		}
+		attrs := attribute.NewSet(span.Attributes()...)
+		summary, _ := attrs.Value("db.query.summary")
+		database, _ := attrs.Value("db.namespace")
+		if summary.AsString() != name || database.AsString() != want[name] {
+			t.Errorf("%s has summary %q and database %q", span.Name(), summary.AsString(), database.AsString())
+		}
+		delete(want, name)
+	}
+	if len(want) > 0 {
+		t.Errorf("missing query spans: %v", want)
+	}
+}
 
 func TestAsyncJobTracing(t *testing.T) {
 	t.Parallel()
@@ -199,6 +234,7 @@ func TestAsyncJobTracing(t *testing.T) {
 				finalization := "postgresql.update_crawl_job_failed"
 
 				if outcome == "success" {
+					checkQuerySpans(t, recorder.Ended())
 					finalization = "postgresql.update_crawl_job_succeeded"
 
 					if byName["s3.PutObject"] == nil || byName["s3.PutObject"].Parent().SpanID() != jobSpan.SpanContext().SpanID() {

@@ -1,0 +1,59 @@
+# Use proj:generate and proj:sqlcDiff so the Go generator expands parameter comments.
+version: "2"
+overrides:
+  go:
+    overrides:
+      - db_type: uuid
+        go_type: uuid.UUID
+      - db_type: uuid
+        nullable: true
+        go_type:
+          import: uuid
+          type: UUID
+          pointer: true
+      # Select nullable timestamps directly. A cast tells sqlc the value is present.
+      - db_type: timestamptz
+        go_type: time.Time
+      - db_type: timestamptz
+        nullable: true
+        go_type:
+          import: time
+          type: Time
+          pointer: true
+sql:
+  - engine: postgresql
+    schema: sql/schema/shared_state_db/migrations
+    queries: sql/query/shared_state_db
+    gen:
+      go:
+        package: sharedstate
+        out: internal/store/sharedstate
+        sql_package: pgx/v5
+        initialisms: [id, uid]
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+        output_db_file_name: db.gen.go
+        output_models_file_name: models.gen.go
+        output_files_suffix: .gen
+  - engine: postgresql
+    schema: sql/schema/capture_meta_db/migrations
+    queries: sql/query/capture_meta_db
+    gen:
+      go:
+        package: capturemeta
+        out: internal/store/capturemeta
+        sql_package: pgx/v5
+        initialisms: [id, uri, url, sha256]
+        rename:
+          capture_ids: CaptureIDs
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        overrides:
+          # The virtual link concatenates three NOT NULL columns.
+          - column: capture.link
+            go_type: string
+        omit_unused_structs: true
+        output_db_file_name: db.gen.go
+        output_models_file_name: models.gen.go
+        output_files_suffix: .gen

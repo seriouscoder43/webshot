@@ -91,7 +91,7 @@
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"]
         || builtins.elem rel ["deploy" "deploy/values" "deploy/values/yandex.example.yaml"];
     };
-    vendorHash = "sha256-zhm4I/VjDv23wCYEVu0m7yj1OZrC+b32qv3/qa2A0Ls=";
+    vendorHash = "sha256-3GbC1wSP0PE9a5ra6QB/46f4Qm8XJdMMClNXJhwkLHE=";
     subPackages = [
       "cmd/webshotd"
       "cmd/captured"
@@ -335,6 +335,7 @@
     inherit exec;
   };
   proj = "go run ./cmd/proj";
+  sqlc = "go run ./internal/store/generator ${lib.getExe pkgs.sqlc}";
   # The same plugin runs in the NixOS guest and kind's node image.
   cniTuning = linuxPkgs.cni-plugins.overrideAttrs (prev: {
     env = prev.env // {inherit (goSettings) CGO_ENABLED;};
@@ -486,7 +487,7 @@ in {
           mkdir -p "$GOPATH" "$GOBIN" "$GOMODCACHE" "$GOCACHE" "$GOTMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
         '')
         // {
-          before = ["devenv:enterShell" "proj:ciBuild" "proj:ciDocker" "proj:vet"];
+          before = ["devenv:enterShell" "proj:ciBuild" "proj:ciDocker" "proj:generate" "proj:vet"];
           wantedBy = [];
         };
       "proj:ciDocker" = (task "${proj} ci-docker") // {wantedBy = [];};
@@ -529,7 +530,14 @@ in {
       "proj:vet" = (task "go vet ./...") // {wantedBy = [];};
       "proj:vulncheck" = vulncheckTask "dev";
       "proj:ciVulncheck" = vulncheckTask "ci";
-      "proj:generate" = task "go generate ./internal/api";
+      "proj:generate" = task "go generate ./internal/api && ${sqlc} generate";
+      "proj:sqlcDiff" =
+        (task "${sqlc} diff")
+        // {
+          after = ["proj:goDirs"];
+          before = ["proj:check" "proj:ci"];
+          wantedBy = [];
+        };
       "proj:devTest" = (task "${proj} test") // {wantedBy = [];};
       "proj:devBenchmark" =
         (task ''${proj} benchmark --input "$DEVENV_TASK_INPUT"'')

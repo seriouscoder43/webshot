@@ -12,7 +12,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/kube"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
-	sql "github.com/seriouscoder43/webshot/sql"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 )
 
 // Reconcile schedules pending jobs and checks Pods still awaiting results.
@@ -168,14 +168,17 @@ func (r *Runner) createPod(ctx context.Context, a store.Attempt, lock *store.Att
 
 	// An API timeout may conceal a successful create. Only a definitive
 	// rejection lets us clear creation_requested and release the reservation.
-	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.AttemptID, true)
-	if err != nil || tag.RowsAffected() == 0 {
+	q := sharedstate.New(r.DB.Shared)
+	intent := sharedstate.SetCaptureCreationIntentParams{AttemptID: a.AttemptID, CreationRequested: true}
+	n, err := q.SetCaptureCreationIntent(ctx, intent)
+	if err != nil || n == 0 {
 		return err
 	}
 	p, err := r.Kube.Create(ctx, a, r.Config.Crawler.JobTimeout())
 	if err != nil {
 		if kube.CreationRejected(err) {
-			if _, resetErr := r.DB.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), a.AttemptID, false); resetErr != nil {
+			intent.CreationRequested = false
+			if _, resetErr := q.SetCaptureCreationIntent(ctx, intent); resetErr != nil {
 				return errors.Join(err, resetErr)
 			}
 		}
@@ -191,8 +194,11 @@ func (r *Runner) recordPod(ctx context.Context, a store.Attempt, p kube.Pod) err
 	if p.Metadata.UID == "" {
 		return fmt.Errorf("capture Pod has no UID")
 	}
-	tag, err := r.DB.Shared.Exec(ctx, sql.Query("set_capture_pod_uid"), a.AttemptID, p.Metadata.UID)
-	if err == nil && tag.RowsAffected() != 1 {
+	n, err := sharedstate.New(r.DB.Shared).SetCapturePodUID(ctx, sharedstate.SetCapturePodUIDParams{
+		AttemptID: a.AttemptID,
+		PodUID:    p.Metadata.UID,
+	})
+	if err == nil && n != 1 {
 		return fmt.Errorf("capture Pod UID differs from the recorded UID")
 	}
 	return err

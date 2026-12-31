@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,7 +14,7 @@ import (
 	"uuid"
 
 	"github.com/seriouscoder43/webshot/internal/store"
-	"github.com/seriouscoder43/webshot/sql"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 )
 
 // Set up an attempt independently of queue order for tests that exercise
@@ -24,7 +25,12 @@ func reserveTestAttempt(t *testing.T, db *store.Store, id uuid.UUID) {
 	if _, err := rand.Read(token); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Shared.Exec(t.Context(), sql.Query("insert_attempt"), id, uuid.New(), hex.EncodeToString(token)); err != nil {
+	_, err := sharedstate.New(db.Shared).InsertAttempt(t.Context(), sharedstate.InsertAttemptParams{
+		JobID:     id,
+		AttemptID: uuid.New(),
+		Token:     hex.EncodeToString(token),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -35,7 +41,11 @@ func startTestAttempt(ctx context.Context, db *store.Store, id uuid.UUID, deadli
 		return err
 	}
 	attempt.PodUID = "test-pod"
-	if _, err := db.Shared.Exec(ctx, sql.Query("set_capture_pod_uid"), attempt.AttemptID, attempt.PodUID); err != nil {
+	_, err = sharedstate.New(db.Shared).SetCapturePodUID(ctx, sharedstate.SetCapturePodUIDParams{
+		AttemptID: attempt.AttemptID,
+		PodUID:    attempt.PodUID,
+	})
+	if err != nil {
 		return err
 	}
 	issued, err := db.StartAttempt(ctx, attempt, deadline)
@@ -46,6 +56,71 @@ func startTestAttempt(ctx context.Context, db *store.Store, id uuid.UUID, deadli
 		return fmt.Errorf("test attempt %s did not start", id)
 	}
 	return nil
+}
+
+func TestAttemptAndReservationFields(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, _ := database(t)
+	job, _, err := db.CreateJob(ctx, mustLink(t, "example.com/attempt"), 0, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := db.Stage(ctx)
+	if err != nil || staged == nil || staged.JobID != job.ID {
+		t.Fatalf("stage: %+v %v", staged, err)
+	}
+	pending, err := db.Attempt(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending.AttemptID != staged.AttemptID || pending.PodUID != "" || !pending.Reserved || pending.Revoked {
+		t.Fatalf("unexpected pending attempt %s for reservation %+v", pending.AttemptID, staged)
+	}
+	if !pending.JobDeadline.Equal(job.Deadline) || !pending.Deadline.IsZero() {
+		t.Fatalf("pending deadlines: job %v, attempt %v", pending.JobDeadline, pending.Deadline)
+	}
+
+	// Choose a Pod deadline distinct from the job deadline and save a binary result.
+	deadline := job.Deadline.Add(-time.Minute)
+	if err := startTestAttempt(ctx, db, job.ID, deadline); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte{0, 1, 255}
+	n, err := sharedstate.New(db.Shared).SubmitCaptureResult(ctx, sharedstate.SubmitCaptureResultParams{
+		AttemptID: staged.AttemptID,
+		Result:    payload,
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("saved %d results: %v", n, err)
+	}
+
+	saved, err := db.AttemptWithResult(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.JobID != job.ID || saved.AttemptID != staged.AttemptID || saved.Token != pending.Token ||
+		saved.Status != "running" || saved.Link != job.Link || saved.PodUID != "test-pod" {
+		t.Errorf("unexpected attempt %s for job %s and Pod %q", saved.AttemptID, saved.JobID, saved.PodUID)
+	}
+	if !saved.JobDeadline.Equal(job.Deadline) || !saved.Deadline.Equal(deadline) {
+		t.Errorf("running deadlines: job %v, attempt %v", saved.JobDeadline, saved.Deadline)
+	}
+	if !bytes.Equal(saved.Result, payload) || !saved.Revoked || !saved.Reserved ||
+		saved.Terminated || saved.CreationRequested || saved.Replacing {
+		t.Errorf("result %x, revoked=%t reserved=%t terminated=%t requested=%t replacing=%t",
+			saved.Result, saved.Revoked, saved.Reserved, saved.Terminated, saved.CreationRequested, saved.Replacing)
+	}
+	active, err := db.Active(ctx)
+	if err != nil || len(active) != 1 {
+		t.Fatalf("active reservations: %+v %v", active, err)
+	}
+	r := active[0]
+	if r.JobID != job.ID || r.AttemptID != staged.AttemptID || r.PodUID != saved.PodUID ||
+		r.Deadline == nil || !r.Deadline.Equal(deadline) || r.Status != "running" ||
+		!r.HasResult || r.CreationRequested || r.Replacing {
+		t.Errorf("saved reservation: %+v", r)
+	}
 }
 
 func TestOnePendingCaptureAcrossReplicas(t *testing.T) {
@@ -114,7 +189,11 @@ func TestRevokedAttemptCannotStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := store.Attempt{JobID: job.ID, AttemptID: staged.AttemptID, PodUID: "test-pod"}
-	if _, err := db.Shared.Exec(t.Context(), sql.Query("set_capture_pod_uid"), a.AttemptID, a.PodUID); err != nil {
+	_, err = sharedstate.New(db.Shared).SetCapturePodUID(t.Context(), sharedstate.SetCapturePodUIDParams{
+		AttemptID: a.AttemptID,
+		PodUID:    a.PodUID,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	issued, err := db.StartAttempt(t.Context(), a, time.Now().Add(time.Minute))
@@ -168,8 +247,11 @@ func TestPendingDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tag, err := db.Shared.Exec(ctx, sql.Query("set_capture_creation_intent"), unrequested.AttemptID, true)
-	if err != nil || tag.RowsAffected() != 0 {
+	n, err := sharedstate.New(db.Shared).SetCaptureCreationIntent(ctx, sharedstate.SetCaptureCreationIntentParams{
+		AttemptID:         unrequested.AttemptID,
+		CreationRequested: true,
+	})
+	if err != nil || n != 0 {
 		t.Fatalf("requested a Pod after its deadline: %v", err)
 	}
 	if err := db.ExpirePending(ctx); err != nil {

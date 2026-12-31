@@ -6,7 +6,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/seriouscoder43/webshot/internal/store"
-	sql "github.com/seriouscoder43/webshot/sql"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 )
 
 // captureMetrics reports local job completions and shared capture state.
@@ -86,24 +86,19 @@ func (c *captureMetrics) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	var pendingJobs, reserved, unconfirmed, unfinished int64
-	var oldest float64
-	err := c.db.Shared.QueryRow(
-		ctx,
-		sql.Query("select_capture_lifecycle_counts"),
-	).Scan(
-		&pendingJobs,
-		&reserved,
-		&unconfirmed,
-		&unfinished,
-		&oldest,
-	)
+	counts, err := sharedstate.New(c.db.Shared).SelectCaptureLifecycleCounts(ctx)
 	if err != nil {
 		ch <- prometheus.NewInvalidMetric(c.gauges[0], err)
 		return
 	}
 
-	values := [...]float64{float64(pendingJobs), float64(reserved), float64(unconfirmed), float64(unfinished), oldest}
+	values := [...]float64{
+		float64(counts.Pending),
+		float64(counts.Reserved),
+		float64(counts.Unconfirmed),
+		float64(counts.Unfinished),
+		counts.OldestSeconds,
+	}
 	for i, d := range c.gauges {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, values[i])
 	}

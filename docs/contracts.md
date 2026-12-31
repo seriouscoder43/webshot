@@ -20,7 +20,11 @@ when updating the contracts and tests. Follow the
 
 ## SQL contracts
 
-Check query parameters and returned columns against the Go callers.
+Use sqlc to generate typed pgx methods for each database. After editing a
+migration or a query, run `devenv tasks run proj:generate`
+and check the generated parameters and results against the Go callers.
+Keep transactions and recovery decisions in Go.
+
 The capture metadata and shared state databases have independent schema
 versions. For an incompatible change, increase the affected version in
 a migration and update the matching Go constant in the same change.

@@ -23,7 +23,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/kube"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
-	sql "github.com/seriouscoder43/webshot/sql"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 )
 
 type Runner struct {
@@ -174,11 +174,7 @@ func (r *Runner) cleanup(ctx context.Context, a store.Attempt) (bool, error) {
 	if neverStarted || p.Terminated() {
 		// Record termination before removing the finalizer so another replica
 		// can release the reservation even after Kubernetes removes the Pod.
-		if _, err = r.DB.Shared.Exec(
-			ctx,
-			sql.Query("confirm_capture_termination"),
-			a.AttemptID,
-		); err != nil {
+		if _, err = sharedstate.New(r.DB.Shared).ConfirmCaptureTermination(ctx, a.AttemptID); err != nil {
 			return false, err
 		}
 
@@ -226,11 +222,14 @@ func (r *Runner) Handler(reg prometheus.Registerer) http.Handler {
 // Read only the fields needed by the listener. Fetching the saved result
 // here could bring a large payload into memory outside the upload limit.
 func (h *captureHandler) authorize(ctx context.Context, token string) (store.Attempt, error) {
-	a := store.Attempt{Token: token}
-	err := h.DB.Shared.QueryRow(ctx, sql.Query("authorize_capture_attempt"), token).Scan(
-		&a.AttemptID, &a.JobID, &a.Link, &a.Deadline,
-	)
-	return a, err
+	row, err := sharedstate.New(h.DB.Shared).AuthorizeCaptureAttempt(ctx, token)
+	return store.Attempt{
+		Token:     token,
+		AttemptID: row.AttemptID,
+		JobID:     row.JobID,
+		Link:      row.Link,
+		Deadline:  row.Deadline,
+	}, err
 }
 
 func (h *captureHandler) authorized(
@@ -424,18 +423,16 @@ func (h *captureHandler) result(w http.ResponseWriter, req *http.Request, a stor
 
 	// Only one replica can store the attempt result. The same update revokes
 	// the attempt token.
-	tag, err := h.DB.Shared.Exec(
-		req.Context(),
-		sql.Query("submit_capture_result"),
-		a.AttemptID,
-		b,
-	)
+	n, err := sharedstate.New(h.DB.Shared).SubmitCaptureResult(req.Context(), sharedstate.SubmitCaptureResultParams{
+		AttemptID: a.AttemptID,
+		Result:    b,
+	})
 	if err != nil {
 		http.Error(w, "result unavailable", 503)
 		return
 	}
 
-	if tag.RowsAffected() != 1 {
+	if n != 1 {
 		http.Error(w, "expired or duplicate result", 409)
 		return
 	}

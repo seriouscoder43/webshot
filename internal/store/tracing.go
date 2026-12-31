@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"path"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -29,14 +30,16 @@ func newQueryTracer(tracer trace.Tracer, database string) *queryTracer {
 		"rollback":                   "rollback",
 		"show transaction_read_only": "check_writable",
 	}
-	files, err := fs.Glob(sql.Files, "query/*.sql")
+	files, err := fs.Glob(sql.Files, "query/"+database+"/*.sql")
 	if err != nil {
 		panic(err)
 	}
-
 	for _, file := range files {
-		name := strings.TrimSuffix(strings.TrimPrefix(file, "query/"), ".sql")
-		names[sql.Query(name)] = name
+		b, err := sql.Files.ReadFile(file)
+		if err != nil {
+			panic(err)
+		}
+		names[queryKey(string(b))] = strings.TrimSuffix(path.Base(file), ".sql")
 	}
 
 	return &queryTracer{
@@ -46,12 +49,22 @@ func newQueryTracer(tracer trace.Tracer, database string) *queryTracer {
 	}
 }
 
+// sqlc rewrites named parameters but keeps the first-line annotation.
+// Only known files supply span names, even if a query includes a comment.
+func queryKey(statement string) string {
+	if strings.HasPrefix(statement, "-- name: ") {
+		header, _, _ := strings.Cut(statement, "\n")
+		return header
+	}
+	return statement
+}
+
 func (t *queryTracer) TraceQueryStart(
 	ctx context.Context,
 	_ *pgx.Conn,
 	data pgx.TraceQueryStartData,
 ) context.Context {
-	name := t.names[data.SQL]
+	name := t.names[queryKey(data.SQL)]
 	if name == "" {
 		name = "query"
 	}

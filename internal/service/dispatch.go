@@ -7,8 +7,8 @@ import (
 
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 	"github.com/seriouscoder43/webshot/internal/telemetry"
-	sql "github.com/seriouscoder43/webshot/sql"
 )
 
 // reap revokes the attempt token before requesting Pod termination.
@@ -193,19 +193,19 @@ func (s *Service) complete(id uuid.UUID, lock *store.AttemptLock) {
 
 	// Submission can happen on a different replica. Use the database clock
 	// for both ends of the wait, including recovery after a restart.
-	var parent string
-	var wait *float64
-	if err := s.DB.Shared.QueryRow(ctx, sql.Query("select_capture_processing"), id).Scan(&parent, &wait); err != nil {
+	processing, err := sharedstate.New(s.DB.Shared).SelectCaptureProcessing(ctx, id)
+	if err != nil {
 		s.Error(ctx, "capture", "processing", err)
 		return
 	}
-	if wait != nil {
-		s.resultWait.Observe(max(0, *wait))
+	if processing.ResultSubmittedAt != nil {
+		wait := processing.ProcessingAt.Sub(*processing.ResultSubmittedAt)
+		s.resultWait.Observe(max(0, wait.Seconds()))
 		s.processing.Inc()
 		defer s.processing.Dec()
 	}
 
-	jobCtx := telemetry.WithTraceparent(ctx, parent)
+	jobCtx := telemetry.WithTraceparent(ctx, processing.Traceparent)
 	l, err := link.Parse(j.Link)
 	if err != nil {
 		if _, err := lock.Finish(jobCtx, nil, "crawler_failed", "invalid queued link"); err != nil {

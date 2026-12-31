@@ -11,9 +11,8 @@ import (
 	"unicode/utf8"
 	"uuid"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/seriouscoder43/webshot/internal/link"
-	sql "github.com/seriouscoder43/webshot/sql"
+	"github.com/seriouscoder43/webshot/internal/store/capturemeta"
 )
 
 var ErrCursor = errors.New("invalid page_token")
@@ -113,45 +112,42 @@ func (s *Store) rowsForLink(
 	limit int,
 	c *cursor,
 ) ([]Capture, error) {
-	name := "select_capture_by_link_first"
-	args := []any{
-		host,
-		key[len(host):],
-		limit,
+	q := capturemeta.New(s.Capture)
+	uri := key[len(host):]
+	if c == nil || c.T == nil {
+		return pageCaptures(q.SelectCaptureByLinkFirst(ctx, capturemeta.SelectCaptureByLinkFirstParams{
+			Host:     host,
+			URI:      uri,
+			PageSize: int64(limit),
+		}))
 	}
 
-	if c != nil && c.T != nil {
-		name = "select_capture_by_link_next"
-
-		if c.Direction == "previous" {
-			name = "select_capture_by_link_prev"
-		}
-
-		args = append(
-			args,
-			time.UnixMicro(*c.T),
-			*c.ID,
-		)
+	params := capturemeta.SelectCaptureByLinkNextParams{
+		Host:       host,
+		URI:        uri,
+		CursorTime: time.UnixMicro(*c.T),
+		CursorID:   *c.ID,
+		PageSize:   int64(limit),
 	}
+	if c.Direction == "previous" {
+		return pageCaptures(q.SelectCaptureByLinkPrev(ctx, capturemeta.SelectCaptureByLinkPrevParams(params)))
+	}
+	return pageCaptures(q.SelectCaptureByLinkNext(ctx, params))
+}
 
-	rows, err := s.Capture.Query(
-		ctx,
-		sql.Query(name),
-		args...,
-	)
+// sqlc names each projection after its query. All three pages select the same fields.
+func pageCaptures[T capturemeta.SelectCaptureByLinkFirstRow |
+	capturemeta.SelectCaptureByLinkNextRow |
+	capturemeta.SelectCaptureByLinkPrevRow](rows []T, err error) ([]Capture, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	return pgx.CollectRows(
-		rows,
-		func(r pgx.CollectableRow) (Capture, error) {
-			var c Capture
-			err := r.Scan(&c.ID, &c.CreatedAt)
-
-			return c, err
-		},
-	)
+	captures := make([]Capture, len(rows))
+	for i, row := range rows {
+		r := capturemeta.SelectCaptureByLinkFirstRow(row)
+		captures[i] = Capture{ID: r.ID, CreatedAt: r.CreatedAt}
+	}
+	return captures, nil
 }
 
 // LinkPage returns a link's captures newest first, using ascending UUIDs
@@ -198,7 +194,7 @@ func (s *Store) LinkPage(
 		slices.Reverse(rows)
 	}
 
-	p.Items = append(p.Items, rows...)
+	p.Items = rows
 
 	if len(rows) > 0 {
 		if prev {
@@ -229,34 +225,29 @@ func (s *Store) prefixLinks(
 	limit int,
 	from, direction string,
 ) ([]string, error) {
-	name := "select_distinct_links_by_prefix_first"
-	args := []any{
-		l.Host,
-		l.RequestURI(),
-		link.PrefixUpper(l.RequestURI()),
+	q := capturemeta.New(s.Capture)
+	uri := l.RequestURI()
+	upper := link.PrefixUpper(uri)
+	if direction == "" {
+		return q.SelectDistinctLinksByPrefixFirst(ctx, capturemeta.SelectDistinctLinksByPrefixFirstParams{
+			Host:       l.Host,
+			URI:        uri,
+			UpperBound: upper,
+			PageSize:   int64(limit),
+		})
 	}
 
-	if direction != "" {
-		name = "select_distinct_links_by_prefix_next"
-
-		if direction == "previous" {
-			name = "select_distinct_links_by_prefix_prev"
-		}
-
-		args = append(args, from)
+	params := capturemeta.SelectDistinctLinksByPrefixNextParams{
+		Host:       l.Host,
+		URI:        uri,
+		UpperBound: upper,
+		FromLink:   from,
+		PageSize:   int64(limit),
 	}
-
-	args = append(args, limit)
-	rows, err := s.Capture.Query(
-		ctx,
-		sql.Query(name),
-		args...,
-	)
-	if err != nil {
-		return nil, err
+	if direction == "previous" {
+		return q.SelectDistinctLinksByPrefixPrev(ctx, capturemeta.SelectDistinctLinksByPrefixPrevParams(params))
 	}
-
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return q.SelectDistinctLinksByPrefixNext(ctx, params)
 }
 
 // PrefixPage pages over normalized links in C collation order and returns up

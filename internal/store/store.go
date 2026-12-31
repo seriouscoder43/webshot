@@ -15,8 +15,9 @@ import (
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
+	"github.com/seriouscoder43/webshot/internal/store/capturemeta"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 	"github.com/seriouscoder43/webshot/internal/telemetry"
-	sql "github.com/seriouscoder43/webshot/sql"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -148,17 +149,13 @@ func (s *Store) Listed(
 	l link.Link,
 	allow bool,
 ) (bool, error) {
-	name := "check_denylist_prefix"
-
-	if allow {
-		name = "check_allowlist_prefix"
-	}
-
+	q := sharedstate.New(s.Shared)
 	prefix := l.Prefix()
-	var yes bool
-	err := s.Shared.QueryRow(ctx, sql.Query(name), prefix, link.PolicyKeys(prefix)).Scan(&yes)
-
-	return yes, err
+	keys := link.PolicyKeys(prefix)
+	if allow {
+		return q.CheckAllowlistPrefix(ctx, sharedstate.CheckAllowlistPrefixParams{Prefix: prefix, Keys: keys})
+	}
+	return q.CheckDenylistPrefix(ctx, sharedstate.CheckDenylistPrefixParams{Prefix: prefix, Keys: keys})
 }
 
 // Policy returns an empty reason for an allowed prefix. In ordinary mode an
@@ -207,55 +204,38 @@ func (s *Store) AddPrefix(
 	l link.Link,
 	allow bool,
 ) error {
-	name, reason := "insert_denylist_prefix", "deny_and_purge"
-
+	q := sharedstate.New(s.Shared)
 	if allow {
-		name, reason = "insert_allowlist_prefix", "allowlist_add"
+		return q.InsertAllowlistPrefix(ctx, l.Prefix())
 	}
-
-	_, err := s.Shared.Exec(ctx, sql.Query(name), l.Prefix(), reason)
-
-	return err
+	return q.InsertDenylistPrefix(ctx, l.Prefix())
 }
 
 func (s *Store) RemoveAllow(ctx context.Context, l link.Link) error {
-	_, err := s.Shared.Exec(
-		ctx,
-		sql.Query("delete_allowlist_prefix"),
-		l.Prefix(),
-	)
-
-	return err
+	return sharedstate.New(s.Shared).DeleteAllowlistPrefix(ctx, l.Prefix())
 }
 
-func scanJob(row pgx.Row) (*Job, error) {
-	var j Job
-	var category, message *string
-	var resultID *uuid.UUID
-	err := row.Scan(
-		&j.ID,
-		&j.Link,
-		&j.Status,
-		&category,
-		&message,
-		&j.CreatedAt,
-		&j.Deadline,
-		&j.StartedAt,
-		&j.FinishedAt,
-		&j.ResultCreatedAt,
-		&resultID,
-	)
+func jobFromRow(row sharedstate.SelectCrawlJobRow, err error) (*Job, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-
 	if err != nil {
 		return nil, err
 	}
 
-	if j.Status == "succeeded" && resultID != nil && j.ResultCreatedAt != nil {
+	j := Job{
+		ID:              row.ID,
+		Link:            row.Link,
+		Status:          row.Status,
+		CreatedAt:       row.CreatedAt,
+		Deadline:        row.Deadline,
+		StartedAt:       row.StartedAt,
+		FinishedAt:      row.FinishedAt,
+		ResultCreatedAt: row.ResultCreatedAt,
+	}
+	if j.Status == "succeeded" && row.ResultCaptureID != nil && j.ResultCreatedAt != nil {
 		j.Result = &Capture{
-			ID:        *resultID,
+			ID:        *row.ResultCaptureID,
 			CreatedAt: *j.ResultCreatedAt,
 			Link:      j.Link,
 		}
@@ -263,6 +243,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 
 	if j.Status == "failed" {
 		// Only return stored messages that capture.SafeFailureMessage recognizes.
+		category, message := row.ErrorCategory, row.ErrorMessage
 		msg := "internal server error"
 
 		if category != nil && *category == "crawler_failed" {
@@ -283,13 +264,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 }
 
 func (s *Store) Job(ctx context.Context, id uuid.UUID) (*Job, error) {
-	return scanJob(
-		s.Shared.QueryRow(
-			ctx,
-			sql.Query("select_crawl_job"),
-			id,
-		),
-	)
+	return jobFromRow(sharedstate.New(s.Shared).SelectCrawlJob(ctx, id))
 }
 
 // CreateJob returns the most recent job for the link with created=false when
@@ -308,23 +283,15 @@ func (s *Store) CreateJob(
 
 	defer tx.Rollback(ctx)
 
+	q := sharedstate.New(tx)
 	if ratelimit > 0 {
 		// Serialize the lookup and possible insertion for this link across replicas.
-		if _, err = tx.Exec(
-			ctx,
-			sql.Query("lock_crawl_job_link"),
-			"link:"+key,
-		); err != nil {
+		if err := q.LockCrawlJobLink(ctx, "link:"+key); err != nil {
 			return nil, false, err
 		}
 
-		old, err := scanJob(
-			tx.QueryRow(
-				ctx,
-				sql.Query("select_latest_crawl_job_by_link"),
-				key,
-			),
-		)
+		latest, err := q.SelectLatestCrawlJobByLink(ctx, key)
+		old, err := jobFromRow(sharedstate.SelectCrawlJobRow(latest), err)
 		if err != nil {
 			return nil, false, err
 		}
@@ -334,13 +301,12 @@ func (s *Store) CreateJob(
 		}
 	}
 
-	if _, err = tx.Exec(ctx, sql.Query("capture_queue_lock")); err != nil {
+	if err := q.CaptureQueueLock(ctx); err != nil {
 		return nil, false, err
 	}
 
-	var queued int
-
-	if err = tx.QueryRow(ctx, sql.Query("count_pending_capture_jobs")).Scan(&queued); err != nil {
+	queued, err := q.CountPendingCaptureJobs(ctx)
+	if err != nil {
 		return nil, false, err
 	}
 
@@ -354,20 +320,16 @@ func (s *Store) CreateJob(
 		Status: "pending",
 	}
 
-	if err = tx.QueryRow(
-		ctx,
-		sql.Query("insert_crawl_job"),
-		j.ID,
-		key,
-		telemetry.Traceparent(ctx),
-		budget.Seconds(),
-	).
-		Scan(
-			&j.CreatedAt,
-			&j.Deadline,
-		); err != nil {
+	row, err := q.InsertCrawlJob(ctx, sharedstate.InsertCrawlJobParams{
+		ID:            j.ID,
+		Link:          key,
+		Traceparent:   telemetry.Traceparent(ctx),
+		BudgetSeconds: budget.Seconds(),
+	})
+	if err != nil {
 		return nil, false, err
 	}
+	j.CreatedAt, j.Deadline = row.CreatedAt, row.Deadline
 
 	return j, true, tx.Commit(ctx)
 }
@@ -380,81 +342,62 @@ func (l *AttemptLock) Finish(
 	result *Capture,
 	category, message string,
 ) (*int64, error) {
-	name := "update_crawl_job_failed"
-	counter := &l.finished.failed
-	args := []any{
-		l.id,
-		category,
-		message,
-	}
-
 	if result != nil {
-		name = "update_crawl_job_succeeded"
-		counter = &l.finished.succeeded
-		args = []any{
-			l.id,
-			result.CreatedAt,
-			result.ID,
+		row, err := l.queries.UpdateCrawlJobSucceeded(ctx, sharedstate.UpdateCrawlJobSucceededParams{
+			JobID:           l.id,
+			ResultCreatedAt: result.CreatedAt,
+			ResultCaptureID: result.ID,
+		})
+		if err != nil {
+			return nil, err
 		}
+		l.finished.succeeded.Add(1)
+		return jobDurationMS(row.StartedAt, row.FinishedAt), nil
 	}
 
-	var got uuid.UUID
-	var durationMS *int64
-
-	err := l.conn.QueryRow(
-		ctx,
-		sql.Query(name),
-		args...,
-	).Scan(
-		&got,
-		&durationMS,
-	)
-
+	row, err := l.queries.UpdateCrawlJobFailed(ctx, sharedstate.UpdateCrawlJobFailedParams{
+		JobID:         l.id,
+		ErrorCategory: category,
+		ErrorMessage:  message,
+	})
 	if err != nil {
 		return nil, err
 	}
-	counter.Add(1)
-	if result == nil && category == "crawler_failed" {
+	l.finished.failed.Add(1)
+	if category == "crawler_failed" {
 		_, timeout := capture.PublicFailure(context.DeadlineExceeded)
 		if message == timeout {
-			if durationMS == nil {
+			if row.StartedAt == nil {
 				l.finished.timedOutPending.Add(1)
 			} else {
 				l.finished.timedOutRunning.Add(1)
 			}
 		}
 	}
-	return durationMS, nil
+	return jobDurationMS(row.StartedAt, row.FinishedAt), nil
+}
+
+func jobDurationMS(started *time.Time, finished time.Time) *int64 {
+	if started == nil {
+		return nil
+	}
+	ms := finished.Sub(*started).Round(time.Millisecond).Milliseconds()
+	return &ms
 }
 
 // CleanupJobs removes expired terminal jobs and preserves any job whose
 // attempt still holds a reservation.
 func (s *Store) CleanupJobs(ctx context.Context, cutoff time.Time) error {
-	_, err := s.Shared.Exec(
-		ctx,
-		sql.Query("delete_crawl_jobs_expired"),
-		cutoff,
-	)
-
-	return err
+	return sharedstate.New(s.Shared).DeleteCrawlJobsExpired(ctx, cutoff)
 }
 
 func (s *Store) ByID(ctx context.Context, id uuid.UUID) (*Capture, error) {
-	c := &Capture{ID: id}
-	err := s.Capture.QueryRow(
-		ctx,
-		sql.Query("select_capture"),
-		id,
-	).Scan(
-		&c.CreatedAt,
-		&c.Link,
-		&c.ReplayURL,
-	)
+	row, err := capturemeta.New(s.Capture).SelectCapture(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 
-	return c, err
+	return &Capture{ID: id, CreatedAt: row.CreatedAt, Link: row.Link, ReplayURL: row.ReplayURL}, err
 }
 
 // ByHash looks up the newest capture with this link and content hash. It
@@ -464,22 +407,15 @@ func (s *Store) ByHash(
 	l link.Link,
 	hash []byte,
 ) (*Capture, error) {
-	c := &Capture{Link: l.Key}
-	err := s.Capture.QueryRow(
-		ctx,
-		sql.Query("select_capture_by_link_hash"),
-		l.Key,
-		hash,
-	).
-		Scan(
-			&c.ID,
-			&c.CreatedAt,
-		)
+	row, err := capturemeta.New(s.Capture).SelectCaptureByLinkHash(ctx, capturemeta.SelectCaptureByLinkHashParams{
+		Link:          l.Key,
+		ContentSHA256: hash,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 
-	return c, err
+	return &Capture{ID: row.ID, CreatedAt: row.CreatedAt, Link: l.Key}, err
 }
 
 // The writer must hold this lock before it can send COMMIT. If the reply is
@@ -488,18 +424,19 @@ func (s *Store) ByHash(
 func (s *Store) withPublicationLock(
 	ctx context.Context,
 	id uuid.UUID,
-	fn func(pgx.Tx) error,
+	fn func(*capturemeta.Queries) error,
 ) error {
 	return pgx.BeginTxFunc(
 		ctx,
 		s.Capture,
 		pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
 		func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, sql.Query("lock_capture_publication"), id.String()); err != nil {
+			q := capturemeta.New(tx)
+			if err := q.LockCapturePublication(ctx, id); err != nil {
 				return err
 			}
 
-			return fn(tx)
+			return fn(q)
 		},
 	)
 }
@@ -525,28 +462,23 @@ func (s *Store) Insert(
 		ReplayURL: replay,
 	}
 	path := l.PolicyPath()
-	err := s.withPublicationLock(ctx, id, func(tx pgx.Tx) error {
-		err := tx.QueryRow(
-			ctx,
-			sql.Query("insert_capture"),
-			id,
-			l.Host,
-			path,
-			l.RequestURI()[len(path):],
-			hash,
-			replay,
-		).Scan(&c.ID, &c.CreatedAt)
+	err := s.withPublicationLock(ctx, id, func(q *capturemeta.Queries) error {
+		row, err := q.InsertCapture(ctx, capturemeta.InsertCaptureParams{
+			ID:            id,
+			Host:          l.Host,
+			PolicyPath:    path,
+			LinkSuffix:    l.RequestURI()[len(path):],
+			ContentSHA256: hash,
+			ReplayURL:     replay,
+		})
 		if err != nil {
 			return err
 		}
+		c.ID, c.CreatedAt = row.ID, row.CreatedAt
 
 		// The capture row is uncommitted. Hold shared locks on its ancestor prefixes
 		// while reading policy from the other database and committing the row.
-		if _, err := tx.Exec(
-			ctx,
-			sql.Query("lock_capture_purge_shared"),
-			purgeLockKeys(l.Prefix()),
-		); err != nil {
+		if err := q.LockCapturePurgeShared(ctx, purgeLockKeys(l.Prefix())); err != nil {
 			return err
 		}
 
@@ -575,18 +507,17 @@ func (s *Store) CheckPublication(
 	hash []byte,
 	replay string,
 ) (*Capture, error) {
-	c := &Capture{ID: id, Link: l.Key, ReplayURL: replay}
-	var matches bool
+	var row capturemeta.CheckCapturePublicationRow
 	ctx = context.WithValue(ctx, checkPublicationKey{}, true)
-	err := s.withPublicationLock(ctx, id, func(tx pgx.Tx) error {
-		return tx.QueryRow(
-			ctx,
-			sql.Query("check_capture_publication"),
-			id,
-			l.Key,
-			hash,
-			replay,
-		).Scan(&c.CreatedAt, &matches)
+	err := s.withPublicationLock(ctx, id, func(q *capturemeta.Queries) error {
+		var err error
+		row, err = q.CheckCapturePublication(ctx, capturemeta.CheckCapturePublicationParams{
+			ID:            id,
+			Link:          l.Key,
+			ContentSHA256: hash,
+			ReplayURL:     replay,
+		})
+		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -594,11 +525,11 @@ func (s *Store) CheckPublication(
 	if err != nil {
 		return nil, err
 	}
-	if !matches {
+	if !row.Matches {
 		return nil, fmt.Errorf("capture %s has different metadata", id)
 	}
 
-	return c, nil
+	return &Capture{ID: id, Link: l.Key, ReplayURL: replay, CreatedAt: row.CreatedAt}, nil
 }
 
 // WaitForPublications runs after the deny rule commits. Its exclusive lock
@@ -606,12 +537,7 @@ func (s *Store) CheckPublication(
 // scan sees all captures committed by those transactions.
 func (s *Store) WaitForPublications(ctx context.Context, prefix string) error {
 	keys := purgeLockKeys(prefix)
-	_, err := s.Capture.Exec(
-		ctx,
-		sql.Query("lock_capture_purge"),
-		keys[len(keys)-1],
-	)
-	return err
+	return capturemeta.New(s.Capture).LockCapturePurge(ctx, keys[len(keys)-1])
 }
 
 func (s *Store) PurgeIDs(
@@ -620,18 +546,19 @@ func (s *Store) PurgeIDs(
 	limit int,
 ) ([]uuid.UUID, error) {
 	host, path := link.SplitPrefix(prefix)
-	name := "select_ids_by_deny_host_paged"
-	args := []any{host, limit}
-	if path != "" {
-		name = "select_ids_by_deny_prefix_paged"
-		args = []any{host, path, link.PrefixUpper(path), limit}
+	q := capturemeta.New(s.Capture)
+	if path == "" {
+		return q.SelectIDsByDenyHostPaged(ctx, capturemeta.SelectIDsByDenyHostPagedParams{
+			Host:     host,
+			PageSize: int64(limit),
+		})
 	}
-	rows, err := s.Capture.Query(ctx, sql.Query(name), args...)
-	if err != nil {
-		return nil, err
-	}
-
-	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	return q.SelectIDsByDenyPrefixPaged(ctx, capturemeta.SelectIDsByDenyPrefixPagedParams{
+		Host:       host,
+		Path:       path,
+		UpperBound: link.PrefixUpper(path),
+		PageSize:   int64(limit),
+	})
 }
 
 const (

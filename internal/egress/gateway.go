@@ -30,7 +30,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
-	sql "github.com/seriouscoder43/webshot/sql"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 )
 
 // Gateway authorizes each capture against the shared attempt record and
@@ -70,30 +70,20 @@ func (g *Gateway) authorize(
 		return a, errors.New("invalid attempt token for proxy authentication")
 	}
 
-	a.token = token
 	// The first proxy request binds the token to this egressd instance ID.
 	// A restarted egressd has a new ID and rejects tokens bound to the old one.
-	err = g.DB.Shared.QueryRow(
-		ctx,
-		sql.Query("bind_capture_gateway"),
-		token,
-		g.Instance,
-	).Scan(
-		&a.id,
-		&a.deadline,
-	)
-
-	return a, err
+	row, err := sharedstate.New(g.DB.Shared).BindCaptureGateway(ctx, sharedstate.BindCaptureGatewayParams{
+		Token:     token,
+		GatewayID: g.Instance,
+	})
+	return attempt{token: token, id: row.AttemptID, deadline: row.Deadline}, err
 }
 
 func (g *Gateway) alive(ctx context.Context, a attempt) error {
-	var ok bool
-	err := g.DB.Shared.QueryRow(
-		ctx,
-		sql.Query("check_capture_gateway"),
-		a.id,
-		g.Instance,
-	).Scan(&ok)
+	ok, err := sharedstate.New(g.DB.Shared).CheckCaptureGateway(ctx, sharedstate.CheckCaptureGatewayParams{
+		AttemptID: a.id,
+		GatewayID: g.Instance,
+	})
 	if err != nil {
 		return err
 	}
@@ -108,19 +98,18 @@ func (g *Gateway) alive(ctx context.Context, a attempt) error {
 // charge counts traffic before forwarding it. One conditional update checks
 // authorization and the traffic limit across all concurrent connections.
 func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
-	tag, err := g.DB.Shared.Exec(
-		ctx,
-		sql.Query("charge_capture_traffic"),
-		a.id,
-		g.Instance,
-		n,
-		g.Config.Crawler.SizeLimitBytes*g.Config.Crawler.NetworkRatio,
-	)
+	q := sharedstate.New(g.DB.Shared)
+	charged, err := q.ChargeCaptureTraffic(ctx, sharedstate.ChargeCaptureTrafficParams{
+		AttemptID:    a.id,
+		GatewayID:    g.Instance,
+		Bytes:        int64(n),
+		TrafficLimit: g.Config.Crawler.SizeLimitBytes * g.Config.Crawler.NetworkRatio,
+	})
 	if err != nil {
 		return err
 	}
 
-	if tag.RowsAffected() != 1 {
+	if charged != 1 {
 		// The attempt may have expired. Report a traffic limit failure only
 		// if the token is still valid.
 		if err := g.alive(ctx, a); err != nil {
@@ -136,7 +125,10 @@ func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
 
 		// Use the same update as webshotd so the traffic limit failure and
 		// token revocation commit together.
-		_, err = g.DB.Shared.Exec(ctx, sql.Query("submit_capture_result"), a.id, result)
+		_, err = q.SubmitCaptureResult(ctx, sharedstate.SubmitCaptureResultParams{
+			AttemptID: a.id,
+			Result:    result,
+		})
 		return errors.Join(failure, err)
 	}
 

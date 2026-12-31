@@ -878,6 +878,15 @@ func TestDeduplication(t *testing.T) {
 		)
 	}
 
+	// A rate-limited submission reads the latest job by link. Its reused
+	// capture has a different UUID and predates that job.
+	again := create(t, f, "example.com/news/")
+	if again.Uuid != second.ID || again.Result == nil || again.Result.Uuid != first.Result.ID ||
+		again.ResultCreatedAt == nil || !again.ResultCreatedAt.Equal(first.Result.CreatedAt) ||
+		!again.Result.CreatedAt.Equal(first.Result.CreatedAt) {
+		t.Fatalf("latest job lost its capture: %+v", again)
+	}
+
 	if f.objects.count() != 1 {
 		t.Fatal("dedup uploaded another archive")
 	}
@@ -1033,6 +1042,12 @@ func TestPaginationRoundTrip(t *testing.T) {
 		}
 	}
 
+	// The first link spans several pages at one timestamp. Only the UUID
+	// can distinguish its captures when moving in either direction.
+	if _, err := f.db.Capture.Exec(t.Context(), "update capture set created_at = now() where link = 'example.com/a'"); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		name, endpoint string
 		want           int
@@ -1065,6 +1080,9 @@ func TestPaginationRoundTrip(t *testing.T) {
 			seen := map[uuid.UUID]bool{}
 			for range 12 {
 				ids, prev, next := page(token)
+				if !prefix && !slices.IsSortedFunc(slices.Concat(previous, ids), uuid.UUID.Compare) {
+					t.Fatalf("out-of-order UUIDs at equal timestamps: %v then %v", previous, ids)
+				}
 				for _, id := range ids {
 					if seen[id] {
 						t.Fatal("duplicate across pages")

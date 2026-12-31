@@ -7,9 +7,9 @@ check Go changes without starting the local cluster.
 devenv tasks run proj:check
 ```
 
-This checks Go formatting, runs `go vet` and enables the race detector
-during tests.
-After [OpenAPI changes](contracts.md), run `devenv tasks run proj:generate`
+This checks the generated SQL bindings and Go formatting, runs `go vet`
+and enables the race detector during tests. After changing an
+[OpenAPI or SQL contract](contracts.md), run `devenv tasks run proj:generate`
 before checking the code.
 
 ## Run Webshot locally

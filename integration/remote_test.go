@@ -27,7 +27,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/service"
 	"github.com/seriouscoder43/webshot/internal/store"
-	"github.com/seriouscoder43/webshot/sql"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -296,7 +296,7 @@ func TestQueuedPodReplacement(t *testing.T) {
 				!after.JobDeadline.Equal(f.job.Deadline) || !after.Deadline.IsZero() {
 				t.Fatalf("incorrect replacement for job %s: %v", f.job.ID, err)
 			}
-			if tag, err := db.Shared.Exec(ctx, sql.Query("confirm_capture_termination"), old.AttemptID); err != nil || tag.RowsAffected() != 0 {
+			if n, err := sharedstate.New(db.Shared).ConfirmCaptureTermination(ctx, old.AttemptID); err != nil || n != 0 {
 				t.Fatalf("stale confirmation touched another Pod: %v", err)
 			}
 			if _, err := next.Reconcile(ctx, snapshot); err != nil {
@@ -636,9 +636,12 @@ func TestLateCaptureResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The protocol handler may already have authorized a slow request.
-	tag, err := db.Shared.Exec(ctx, sql.Query("submit_capture_result"), a.AttemptID, []byte("late"))
-	if err != nil || tag.RowsAffected() != 0 {
-		t.Fatalf("late result: %v %v", tag, err)
+	n, err := sharedstate.New(db.Shared).SubmitCaptureResult(ctx, sharedstate.SubmitCaptureResultParams{
+		AttemptID: a.AttemptID,
+		Result:    []byte("late"),
+	})
+	if err != nil || n != 0 {
+		t.Fatalf("late result: %v %v", n, err)
 	}
 }
 

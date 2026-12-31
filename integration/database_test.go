@@ -253,3 +253,35 @@ func openTestStore(t *testing.T, c config.Config) *store.Store {
 
 	return db
 }
+
+// Prepare the handwritten SQL directly, including writes and locks, without
+// running any of the statements or passing them through the generator.
+func TestPostgreSQLQuerySources(t *testing.T) {
+	_, cfg := database(t)
+	ctx := t.Context()
+	for dir, dsn := range map[string]string{
+		"shared_state_db": cfg.PG.SharedDSN,
+		"capture_meta_db": cfg.PG.CaptureDSN,
+	} {
+		conn, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+
+		files, err := sql.Files.ReadDir("query/" + dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			path := "query/" + dir + "/" + file.Name()
+			query, err := sql.Files.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Prepare(ctx, "", string(query)); err != nil {
+				t.Errorf("%s: %v", path, err)
+			}
+		}
+	}
+}
