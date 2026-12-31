@@ -3,15 +3,15 @@
 package integration
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
 
 func TestBrowserEndToEndReplay(t *testing.T) {
-	j := clusterCapture(t, "test-target/with-subresource")
+	j := clusterCapture(t, "test-target/responsive-page")
 	if j.Result == nil {
 		t.Fatalf("capture: %+v", j.Error)
 	}
@@ -62,7 +62,14 @@ func TestBrowserEndToEndReplay(t *testing.T) {
 	}
 
 	out := probeReplay(t, j.Result.ID.String())
-	if !bytes.Contains(out, []byte(`"text"`)) || strings.Contains(string(out), "Sorry, the page") {
+	var replay struct {
+		Text        string `json:"text"`
+		ImageWidths []int  `json:"imageWidths"`
+	}
+	if err := json.Unmarshal(out, &replay); err != nil {
+		t.Fatalf("read replay probe: %v\n%s", err, out)
+	}
+	if strings.TrimSpace(replay.Text) != "text" || !slices.Equal(replay.ImageWidths, []int{100, 32, 100, 32}) {
 		t.Fatalf("replay failed: %s", out)
 	}
 }

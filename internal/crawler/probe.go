@@ -3,6 +3,7 @@ package crawler
 import (
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
@@ -158,6 +161,15 @@ func ProbeReplay(
 	if err = runtime.Enable().Do(tab); err != nil {
 		return nil, err
 	}
+	if err = network.Enable().Do(tab); err != nil {
+		return nil, err
+	}
+
+	// Replay at twice the capture density so responsive images would
+	// normally request a different resource.
+	if err = emulation.SetDeviceMetricsOverride(0, 0, 2, false).Do(tab); err != nil {
+		return nil, err
+	}
 
 	if _, _, text, _, e := page.Navigate(address).Do(tab); e != nil {
 		return nil, e
@@ -175,8 +187,18 @@ func ProbeReplay(
 		case <-client.done:
 			return nil, fmt.Errorf("replay browser disconnected")
 		case m := <-client.events:
-			if m.Method == "Runtime.exceptionThrown" {
+			switch m.Method {
+			case "Runtime.exceptionThrown":
 				return nil, fmt.Errorf("replay JavaScript error: %s", m.Params)
+			case "Network.responseReceived":
+				// A later DOM correction could mask a missing image on first load.
+				var e network.EventResponseReceived
+				if err := json.Unmarshal(m.Params, &e); err != nil {
+					return nil, err
+				}
+				if e.Type == network.ResourceTypeImage && e.Response.Status >= 400 {
+					return nil, fmt.Errorf("replay image HTTP %d: %s", e.Response.Status, e.Response.URL)
+				}
 			}
 		case <-ticker.C:
 			value, exception, e := runtime.Evaluate(expression).WithReturnByValue(true).Do(tab)

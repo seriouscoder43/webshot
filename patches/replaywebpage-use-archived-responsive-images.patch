@@ -1,0 +1,387 @@
+--- a/src/collection.ts
++++ b/src/collection.ts
+@@ -1,4 +1,5 @@
+ import { OriginalRecordMissingException } from "./remotearchivedb";
++import { ArchiveDB } from "./archivedb";
+ import { ProxyRewriter, Rewriter, type RewriterOpts, TO_MP } from "./rewrite";
+ import { DISABLE_MEDIASOURCE_SCRIPT } from "./rewrite/dsruleset";
+
+@@ -356,6 +357,18 @@
+       this.prefix + (request.pageId ? `:${request.pageId}/` : "");
+     const basePrefixTS = basePrefix + requestTS;
+     const arResponse = response;
++    // A Webshot collection is one WACZ. Its CDX has already been loaded
++    // by the document lookup. A count of zero reads the entire MIME range.
++    let images: Set<string> | undefined;
++    if (
++      this.store instanceof ArchiveDB &&
++      (request.destination === "document" || request.destination === "iframe")
++    ) {
++      images = new Set<string>();
++      for (const entry of await this.store.resourcesByMime("image/", 0)) {
++        if (entry.status === 200) images.add(entry.url);
++      }
++    }
+
+     const headInsertFunc = (url: string) => {
+       const topUrl = basePrefixTS + (requestTS ? "/" : "") + url;
+@@ -368,6 +381,7 @@
+         arResponse,
+         request.referrer,
+         request.mod,
++        images,
+       );
+     };
+
+@@ -406,6 +420,7 @@
+     };
+
+     const rewriter = new Rewriter(rewriteOpts);
++    rewriter.archivedImages = images;
+
+     response = await rewriter.rewrite(response, request);
+
+@@ -749,6 +764,7 @@
+     response: ArchiveResponse,
+     referrer: string,
+     mod: string,
++    images?: Set<string>,
+   ) {
+     const coll = this.name;
+
+@@ -843,6 +859,7 @@
+   wbinfo.isSW = true;
+   wbinfo.injectDocClose = true;
+   wbinfo.pixel_ratio = ${pixelRatio};
++  wbinfo.archivedImages = ${JSON.stringify(Array.from(images ?? [])).replace(/</g, "\\u003c")};
+   wbinfo.convert_post_to_get = ${this.convertPostToGet};
+   wbinfo.target_frame = "${REPLAY_TOP_FRAME_NAME}";
+   self.__wbinfo = wbinfo;
+--- a/src/rewrite/index.ts
++++ b/src/rewrite/index.ts
+@@ -73,6 +73,7 @@
+
+ // ===========================================================================
+ export class Rewriter {
++  archivedImages?: Set<string>;
+   urlRewrite: boolean;
+   contentRewrite: boolean;
+
+--- /dev/null
++++ b/src/rewrite/archived-images.js
+@@ -0,0 +1,35 @@
++// Shared by the HTML rewriter and Wombat's DOM setters. Match the original
++// URL exactly, including its query. Fragments are not part of HTTP requests.
++export function archivedImage(images, base, src, sets, original = url => url) {
++  function match(value) {
++    if (!value) return;
++    let url;
++    try {
++      url = new URL(original(value), base);
++    } catch {
++      return;
++    }
++    const href = url.href;
++    url.hash = "";
++    if (images.has(url.href)) return href;
++  }
++
++  const primary = match(src);
++  if (primary) return primary;
++  for (const set of sets) {
++    if (!set) continue;
++    // A URL ends at whitespace. Commas inside a URL belong to it.
++    const token = /[^\s,]\S*/g;
++    let candidate;
++    while ((candidate = token.exec(set))) {
++      const url = candidate[0];
++      const saved = match(url.replace(/,+$/, ""));
++      if (saved) return saved;
++      if (!url.endsWith(",")) {
++        const comma = set.indexOf(",", token.lastIndex);
++        if (comma === -1) break;
++        token.lastIndex = comma + 1;
++      }
++    }
++  }
++}
+--- a/src/rewrite/html.ts
++++ b/src/rewrite/html.ts
+@@ -12,7 +12,8 @@
+   type ArchiveResponse,
+   type Rewriter,
+ } from "./index.js";
+-import { type StartTag } from "parse5-sax-parser";
++import { SAXParser, type StartTag } from "parse5-sax-parser";
++import { archivedImage } from "./archived-images.js";
+ import { type Token } from "parse5";
+ import { type RWOpts } from "../types";
+
+@@ -419,6 +420,38 @@
+     }
+   }
+
++  // <source> precedes <img>. Look ahead only on pages with pictures so
++  // we can keep all the original choices when none of them was captured.
++  pictureChoices(html: string, images: Set<string>) {
++    const choices: (string | undefined)[] = [];
++    if (!/<picture[\s>]/i.test(html)) return choices;
++    let base = this.rewriter.baseUrl;
++    let sources: string[] | undefined;
++    const parser = new SAXParser();
++    parser.on("startTag", ({ tagName, attrs }) => {
++      if (tagName === "base") {
++        const href = this.getAttr(attrs, "href");
++        if (href && URL.canParse(href, base)) base = new URL(href, base).href;
++      } else if (tagName === "picture") {
++        sources = [];
++        choices.push(undefined);
++      } else if (sources && tagName === "source") {
++        sources.push(this.getAttr(attrs, "srcset") || "");
++      } else if (sources && tagName === "img") {
++        sources.push(this.getAttr(attrs, "srcset") || "");
++        choices[choices.length - 1] = archivedImage(
++          images, base, this.getAttr(attrs, "src"), sources,
++        );
++        sources = undefined;
++      }
++    });
++    parser.on("endTag", ({ tagName }) => {
++      if (tagName === "picture") sources = undefined;
++    });
++    parser.end(html);
++    return choices;
++  }
++
+   async rewrite(response: ArchiveResponse) {
+     let buffer = await response.getBuffer();
+     if (!buffer) {
+@@ -447,6 +480,12 @@
+
+     const rewriter = this.rewriter;
+
++    const html = this.isCharsetUTF8 ? decoder.decode(buffer) : decodeLatin1(buffer);
++    const images = rewriter.archivedImages;
++    const pictures = images?.size ? this.pictureChoices(html, images) : [];
++    let pictureIndex = 0;
++    let picture: string | undefined;
++
+     const rwStream = new RewritingStream();
+     // [TODO]
+     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+@@ -475,9 +514,26 @@
+     };
+
+     rwStream.on("startTag", (startTag) => {
+-      const tagRules = rewriteTags[startTag.tagName];
++      let tagRules = rewriteTags[startTag.tagName];
+
+       const original = startTag.tagName;
++
++      if (original === "picture") {
++        picture = pictures[pictureIndex++];
++      } else if (picture && original === "source") {
++        startTag.attrs = startTag.attrs.filter(a => a.name !== "srcset");
++      } else if (images?.size && original === "img") {
++        this.selectImage(startTag, images, "src", "srcset", picture);
++        picture = undefined;
++      } else if (
++        images?.size && original === "link" &&
++        this.getAttr(startTag.attrs, "rel")?.toLowerCase() === "preload" &&
++        this.getAttr(startTag.attrs, "as")?.toLowerCase() === "image"
++      ) {
++        this.selectImage(startTag, images, "href", "imagesrcset");
++        // Use the same replay URL as <img> so the preload can be reused.
++        tagRules = { href: "im_" };
++      }
+
+       const addCloseTag = this.rewriteTagAndAttrs(
+         startTag,
+@@ -530,6 +586,7 @@
+     });
+
+     rwStream.on("endTag", (endTag) => {
++      if (endTag.tagName === "picture") picture = undefined;
+       if (endTag.tagName === context) {
+         if (replaceTag) {
+           endTag.tagName = replaceTag;
+@@ -606,11 +663,7 @@
+             controller.close();
+           });
+
+-          if (htmlrewriter.isCharsetUTF8) {
+-            rwStream.write(decoder.decode(buffer), "utf8");
+-          } else {
+-            rwStream.write(decodeLatin1(buffer), "latin1");
+-          }
++          rwStream.write(html, htmlrewriter.isCharsetUTF8 ? "utf8" : "latin1");
+           addInsert();
+
+           rwStream.end();
+@@ -619,6 +672,25 @@
+     );
+
+     return response;
++  }
++
++  selectImage(
++    tag: StartTag,
++    images: Set<string>,
++    src: string,
++    set: string,
++    saved?: string,
++  ) {
++    const srcset = this.getAttr(tag.attrs, set);
++    if (!saved && srcset) {
++      saved = archivedImage(
++        images, this.rewriter.baseUrl, this.getAttr(tag.attrs, src), [srcset],
++      );
++    }
++    if (!saved) return;
++    // Rewrite the selected URL normally. The browser sees one 1x image.
++    tag.attrs = tag.attrs.filter(a => a.name !== set && a.name !== src);
++    tag.attrs.push({ name: src, value: saved });
+   }
+
+   rewriteUrl(rewriter: Rewriter, text: string, forceAbs = false, mod = "") {
+--- a/webpack.config.cjs
++++ b/webpack.config.cjs
+@@ -33,6 +33,7 @@
+   },
+
+   resolve: {
++    alias: { "archived-images": path.resolve(__dirname, "src/rewrite/archived-images.js") },
+     extensions: [".ts", ".js"],
+     plugins: [new TsconfigPathsPlugin()],
+   },
+--- a/node_modules/@webrecorder/wombat/src/wombat.js
++++ b/node_modules/@webrecorder/wombat/src/wombat.js
+@@ -1,5 +1,6 @@
+ /* eslint-disable camelcase */
+ import FuncMap from './funcMap.js';
++import { archivedImage } from 'archived-images';
+ import { createStorage, Storage } from './customStorage.js';
+ import WombatLocation from './wombatLocation.js';
+ import AutoFetcher from './autoFetcher.js';
+@@ -198,6 +199,7 @@
+
+   /** @type {Object} */
+   this.wb_info = wbinfo;
++  this.archivedImages = new Set(wbinfo.archivedImages);
+
+   /**
+    * custom options
+@@ -2208,6 +2210,19 @@
+   return value;
+ };
+
++// A script can change src after setting srcset. Keep the 1x choice in
++// sync through both the property and setAttribute paths.
++Wombat.prototype.updateImageSource = function(elem, value) {
++  if (elem.tagName !== 'IMG' || !this.archivedImages.size || !elem.hasAttribute('srcset')) return;
++  var saved = archivedImage(
++    this.archivedImages, elem.ownerDocument.baseURI, value, [],
++    url => this.extractOriginalURL(url)
++  );
++  if (saved) {
++    this.wb_setAttribute.call(elem, 'srcset', this.rewriteUrl(saved, true, 'im_') + ' 1x');
++  }
++};
++
+ /**
+  * Rewrites the supplied srcset string returning the rewritten results.
+  * If the element is one the srcset values are auto-fetched they are sent
+@@ -2220,6 +2235,24 @@
+   if (!value) return '';
+   if (typeof value !== 'string') {
+     value = value.toString();
++  }
++
++  if (this.archivedImages.size && elem) {
++    var tag = elem.tagName;
++    var primary = tag === 'IMG' ? 'src' : tag === 'LINK' ? 'href' : null;
++    if (primary || tag === 'SOURCE') {
++      var saved = archivedImage(
++        this.archivedImages,
++        elem.ownerDocument.baseURI,
++        primary && this.wb_getAttribute.call(elem, primary),
++        [value],
++        url => this.extractOriginalURL(url)
++      );
++      if (saved) {
++        if (tag === 'SOURCE') elem.removeAttribute('media');
++        return this.rewriteUrl(saved, true, 'im_') + ' 1x';
++      }
++    }
+   }
+
+   var split = value.split(this.srcsetRe);
+@@ -3183,6 +3216,7 @@
+   var wombat = this;
+
+   var setter = function newAttrPropSetter(orig) {
++    if (attr === 'src') wombat.updateImageSource(this, orig);
+     if (mod === 'js_') {
+       if (!this.__$removedWBOSRC$__) {
+         wombat.removeWBOSRC(this);
+@@ -3849,8 +3883,7 @@
+  * @param {Object} obj
+  * @param {string} [mod]
+  */
+-Wombat.prototype.overrideSrcsetAttr = function(obj, mod) {
+-  var prop = 'srcset';
++Wombat.prototype.overrideSrcsetAttr = function(obj, mod, prop = 'srcset') {
+   var orig_getter = this.getOrigGetter(obj, prop);
+   var orig_setter = this.getOrigSetter(obj, prop);
+   var wombat = this;
+@@ -4176,6 +4209,7 @@
+   // srcset attr overrides
+   this.overrideSrcsetAttr(this.$wbwindow.HTMLImageElement.prototype, 'im_');
+   this.overrideSrcsetAttr(this.$wbwindow.HTMLSourceElement.prototype, 'oe_');
++  this.overrideSrcsetAttr(this.$wbwindow.HTMLLinkElement.prototype, 'im_', 'imageSrcset');
+   // poster attr overrides
+   this.overrideAttr(this.$wbwindow.HTMLVideoElement.prototype, 'poster', 'im_');
+   this.overrideAttr(this.$wbwindow.HTMLAudioElement.prototype, 'poster', 'im_');
+@@ -5100,6 +5134,7 @@
+       var rwValue = value;
+       if (name && typeof rwValue === 'string') {
+         var lowername = name.toLowerCase();
++        if (lowername === 'src') wombat.updateImageSource(this, value);
+         if (
+           this.tagName === 'LINK' &&
+           lowername === 'href' &&
+--- /dev/null
++++ b/test/archived-images.test.js
+@@ -0,0 +1,32 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { archivedImage } from "../src/rewrite/archived-images.js";
++
++const base = "https://example.org/article/";
++const small = "https://example.org/small.svg";
++const wide = "https://cdn.example.org/wide.jpg?size=400,200";
++const images = new Set([small, wide]);
++
++test("prefer the saved src and retain its fragment", () => {
++  assert.equal(archivedImage(images, base, "../small.svg#icon", [wide + " 2x"]), small + "#icon");
++});
++
++test("match width and density candidates in document order", () => {
++  assert.equal(archivedImage(images, base, null, [
++    "missing.jpg 1x, //cdn.example.org/wide.jpg?size=400,200 400w",
++    "../small.svg 2x",
++  ]), wide);
++  assert.equal(archivedImage(images, base, "missing", ["missing, /small.svg 1.5x"]), small);
++});
++
++test("leave unmatched URLs to ordinary replay", () => {
++  assert.equal(archivedImage(images, base, "/small.svg?other", [
++    "https://[bad 1x, https://other.example/small.svg 2x",
++  ]), undefined);
++});
++
++test("resolve individually rewritten candidates", () => {
++  assert.equal(archivedImage(images, base, null, [
++    "missing.jpg 2x, replay:/small.svg 1x",
++  ], url => url.replace(/^replay:/, "")), small);
++});

@@ -168,13 +168,13 @@
       "flake": false,
       "locked": {
         "lastModified": 499162500,
-        "narHash": "sha256-k232XcrdKlEEBVEqNBliXsHC27CKXuHJnjzbh4YI8Fs=",
+        "narHash": "sha256-o7Wt55Up/Wtdn8rQ+Qk+hpfUG3dXQTRjEnBZ6ueqbZQ=",
         "type": "tarball",
-        "url": "https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.4.4.tgz"
+        "url": "https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.6.0.tgz"
       },
       "original": {
         "type": "tarball",
-        "url": "https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.4.4.tgz"
+        "url": "https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.6.0.tgz"
       }
     },
     "root": {
@@ -190,7 +190,8 @@
         "pgmigrateSrc": "pgmigrateSrc",
         "rapidocSrc": "rapidocSrc",
         "replaywebpageSrc": "replaywebpageSrc",
-        "treefmt-nix": "treefmt-nix"
+        "treefmt-nix": "treefmt-nix",
+        "wabacSrc": "wabacSrc"
       }
     },
     "treefmt-nix": {
@@ -210,6 +211,23 @@
       "original": {
         "owner": "numtide",
         "repo": "treefmt-nix",
+        "type": "github"
+      }
+    },
+    "wabacSrc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797989796,
+        "narHash": "sha256-5LNGI/Yx6ofMxqqZtQjAwrcZP40NTFT50xxrnCI+wnE=",
+        "owner": "webrecorder",
+        "repo": "wabac.js",
+        "rev": "992d767ca3e22bfa832af173723991eed8e770ef",
+        "type": "github"
+      },
+      "original": {
+        "owner": "webrecorder",
+        "ref": "v2.29.0",
+        "repo": "wabac.js",
         "type": "github"
       }
     }

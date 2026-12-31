@@ -38,7 +38,6 @@ func OptionsFrom(c config.Config) Options {
 		SizeLimitBytes: c.Crawler.SizeLimitBytes,
 		RunSeconds:     int64(c.Crawler.RunTimeout / time.Second),
 		StartupSeconds: int64(c.Crawler.DevtoolsStartup / time.Second),
-		SettleSeconds:  int64(c.Crawler.Settle / time.Second),
 		AssertText:     c.Crawler.AssertTextPage,
 	}
 }
@@ -52,7 +51,6 @@ func (o Options) Config() config.Config {
 	c.Crawler.SizeLimitBytes = o.SizeLimitBytes
 	c.Crawler.RunTimeout = time.Duration(o.RunSeconds) * time.Second
 	c.Crawler.DevtoolsStartup = time.Duration(o.StartupSeconds) * time.Second
-	c.Crawler.Settle = time.Duration(o.SettleSeconds) * time.Second
 	c.Crawler.AssertTextPage = o.AssertText
 	c.StateDir = "/work"
 

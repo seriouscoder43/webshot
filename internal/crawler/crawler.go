@@ -133,17 +133,6 @@ func (r *collection) attempt(
 	)
 }
 
-// requestState combines Network metadata with the body collected by Fetch.
-// bodyReady also covers responses that legitimately have an empty body.
-type requestState struct {
-	response  archive.Response
-	main      bool
-	received  bool
-	bodyReady bool
-	session   string
-	id        network.RequestID
-}
-
 func responseHeaders(h network.Headers) map[string]string {
 	out := map[string]string{}
 
@@ -216,6 +205,7 @@ func (r *collection) collect(
 			},
 		), cancel
 	}
+	requests := newRequestTracker()
 	// Install interception before resuming auto-attached targets so their
 	// first requests can be captured too.
 	initialize := func(sid string) error {
@@ -242,16 +232,14 @@ func (r *collection) collect(
 			return err
 		}
 
-		if err := fetch.Enable().WithHandleAuthRequests(true).WithPatterns(
-			[]*fetch.RequestPattern{
+		if requests.fetchSession(sid) == sid {
+			patterns := []*fetch.RequestPattern{
 				{RequestStage: fetch.RequestStageRequest},
 				{RequestStage: fetch.RequestStageResponse},
-			},
-		).
-			Do(
-				c,
-			); err != nil {
-			return err
+			}
+			if err := fetch.Enable().WithHandleAuthRequests(true).WithPatterns(patterns).Do(c); err != nil {
+				return err
+			}
 		}
 
 		if err := target.SetAutoAttach(true, true).WithFlatten(true).Do(c); err != nil {
@@ -276,6 +264,15 @@ func (r *collection) collect(
 	if err = page.Enable().Do(mainCtx); err != nil {
 		return out, err
 	}
+	if err = page.SetLifecycleEventsEnabled(true).Do(mainCtx); err != nil {
+		return out, err
+	}
+	if err = runtime.Enable().Do(mainCtx); err != nil {
+		return out, err
+	}
+	if err = runtime.AddBinding("webshotProgress").WithExecutionContextName("webshot").Do(mainCtx); err != nil {
+		return out, err
+	}
 
 	tree, err := page.GetFrameTree().Do(mainCtx)
 	if err != nil {
@@ -298,17 +295,11 @@ func (r *collection) collect(
 
 		navigate <- err
 	}()
-	// Combine each Network ID with its CDP session so Fetch events can be
-	// matched to the corresponding request across attached targets.
-	requests := map[string]*requestState{}
 	// Fetch can pause a request before Network announces it. Keep the
 	// approved URL until then. An empty target denotes a blocked request.
-	pendingTargets := map[string]string{}
-	mainReady := false
-	var loadedAt time.Time
+	pendingTargets := map[requestKey]string{}
+	var load pageLoad
 	var totalBody int64
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
 
 	for {
 		select {
@@ -324,38 +315,38 @@ func (r *collection) collect(
 			if err != nil {
 				return out, err
 			}
-		case <-ticker.C:
-			if mainReady && !loadedAt.IsZero() &&
-				time.Since(loadedAt) >= r.Config.Crawler.Settle {
-				title, _, e := runtime.Evaluate("document.title").WithReturnByValue(true).Do(mainCtx)
-				if e == nil && title != nil {
-					_ = json.Unmarshal(title.Value, &out.Title)
-				}
-
-				if out.Main.Status == 502 {
-					return out, &navigationError{
-						"HTTP 502",
-						true,
-					}
-				}
-
-				if out.Main.Status >= 400 {
-					return out, &navigationError{
-						fmt.Sprintf("HTTP %d", out.Main.Status),
-						false,
-					}
-				}
-
-				for _, q := range requests {
-					if !q.main && q.received && q.bodyReady {
-						out.Resources = append(out.Resources, q.response)
-					}
-				}
-
-				return out, nil
+			navigate = nil
+		case <-load.ready(requests.pending):
+			// A paused request may already be queued behind a command reply.
+			if navigate != nil || len(client.events) != 0 {
+				load.quiet = nil
+				continue
 			}
+			if out.Main.Status == 502 {
+				return out, &navigationError{"HTTP 502", true}
+			}
+			if out.Main.Status >= 400 {
+				return out, &navigationError{fmt.Sprintf("HTTP %d", out.Main.Status), false}
+			}
+			title, exception, err := runtime.Evaluate("document.title").WithContextID(load.world).WithReturnByValue(true).Do(mainCtx)
+			if err != nil {
+				return out, err
+			}
+			if exception != nil || title == nil {
+				return out, fmt.Errorf("read page title failed")
+			}
+			if err := json.Unmarshal(title.Value, &out.Title); err != nil {
+				return out, err
+			}
+			for _, q := range requests.active {
+				if !q.main && q.received && q.bodyReady {
+					out.Resources = append(out.Resources, q.response)
+				}
+			}
+			return out, nil
 		case m := <-client.events:
 			eventCtx, cancel := command(m.Session)
+			owner := requests.fetchSession(m.Session)
 			err := func() error {
 				switch m.Method {
 				case "Target.attachedToTarget":
@@ -363,10 +354,18 @@ func (r *collection) collect(
 					if err := json.Unmarshal(m.Params, &e); err != nil {
 						return err
 					}
-					if string(e.SessionID) == mainSession {
+					sid := string(e.SessionID)
+					if sid == mainSession {
 						return nil
 					}
-					return initialize(string(e.SessionID))
+					requests.attach(m.Session, sid, e.TargetInfo)
+					return initialize(sid)
+				case "Target.detachedFromTarget":
+					var e target.EventDetachedFromTarget
+					if err := json.Unmarshal(m.Params, &e); err != nil {
+						return err
+					}
+					requests.detach(string(e.SessionID), &out)
 				case "Fetch.authRequired":
 					var e fetch.EventAuthRequired
 					if err := json.Unmarshal(m.Params, &e); err != nil {
@@ -395,8 +394,15 @@ func (r *collection) collect(
 						return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
 					}
 					if e.ResponseStatusCode != 0 {
-						q := requests[m.Session+":"+string(e.NetworkID)]
+						key := requestKey{m.Session, e.NetworkID}
+						q := requests.active[key]
 						if q != nil && (e.ResponseStatusCode < 300 || e.ResponseStatusCode >= 400) {
+							// Fetch.getResponseBody waits for EOF. Event streams can
+							// remain open for the entire lifetime of the document.
+							if !q.main && eventStream(e) {
+								requests.take(key)
+								return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
+							}
 							var body []byte
 
 							// Read the body while Fetch still has the response paused.
@@ -423,6 +429,13 @@ func (r *collection) collect(
 							for _, h := range e.ResponseHeaders {
 								q.response.Headers[strings.ToLower(h.Name)] = h.Value
 							}
+							// Fetch has the whole body even if the page never reads
+							// its response stream. Keep the entry for late Network
+							// metadata without waiting for loadingFinished.
+							requests.stopWaiting(q)
+							if q.poll != "" {
+								requests.polled[q.poll] = true
+							}
 						}
 
 						return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
@@ -439,8 +452,8 @@ func (r *collection) collect(
 						if targetURL != e.Request.URL {
 							// Chromium reports the original URL in response events
 							// even when Fetch overrides the destination.
-							key := m.Session + ":" + string(e.NetworkID)
-							if q := requests[key]; q != nil && q.response.URL == e.Request.URL {
+							key := requestKey{m.Session, e.NetworkID}
+							if q := requests.active[key]; q != nil && q.response.URL == e.Request.URL {
 								q.response.URL = targetURL
 							} else if e.NetworkID != "" {
 								pendingTargets[key] = targetURL
@@ -452,9 +465,9 @@ func (r *collection) collect(
 
 					// Ignore Network events for requests that never reached the site.
 					if e.NetworkID != "" {
-						key := m.Session + ":" + string(e.NetworkID)
+						key := requestKey{m.Session, e.NetworkID}
 						pendingTargets[key] = ""
-						delete(requests, key)
+						requests.take(key)
 					}
 
 					main := e.FrameID == frame && e.ResourceType == network.ResourceTypeDocument
@@ -484,16 +497,23 @@ func (r *collection) collect(
 					}
 
 					return nil
-				case "Page.loadEventFired":
+				case "Page.lifecycleEvent":
+					var e page.EventLifecycleEvent
+					if err := json.Unmarshal(m.Params, &e); err != nil {
+						return err
+					}
+					// Enabling lifecycle events replays milestones for about:blank.
+					if m.Session == mainSession && e.FrameID == frame && e.Name == "load" &&
+						load.loader != "" && e.LoaderID == load.loader && load.world == 0 {
+						return load.scroll(eventCtx, frame)
+					}
+				case "Runtime.bindingCalled":
+					var e runtime.EventBindingCalled
+					if err := json.Unmarshal(m.Params, &e); err != nil {
+						return err
+					}
 					if m.Session == mainSession {
-						// Scrolling can trigger lazy resources during the settle window.
-						loadedAt = time.Now()
-						_, _, _ = runtime.Evaluate(
-							"window.scrollTo(0, document.body ? document.body.scrollHeight : 0)",
-						).
-							Do(
-								eventCtx,
-							)
+						return load.progress(e)
 					}
 				case "Network.requestWillBeSent":
 					var e network.EventRequestWillBeSent
@@ -505,7 +525,7 @@ func (r *collection) collect(
 					if strings.HasPrefix(e.Request.URL, "data:") {
 						return nil
 					}
-					key := m.Session + ":" + string(e.RequestID)
+					key := requestKey{owner, e.RequestID}
 					requestURL := e.Request.URL
 					if target, ok := pendingTargets[key]; ok {
 						delete(pendingTargets, key)
@@ -519,7 +539,7 @@ func (r *collection) collect(
 					}
 					// Chromium reuses the request ID across a redirect. Save the
 					// previous response before replacing its state with the next hop.
-					if prev := requests[key]; prev != nil && e.RedirectResponse != nil {
+					if prev := requests.take(key); prev != nil && e.RedirectResponse != nil {
 						r.applyResponse(prev, e.RedirectResponse)
 
 						if prev.main {
@@ -532,10 +552,10 @@ func (r *collection) collect(
 					if e.WallTime != nil {
 						at = time.Time(*e.WallTime)
 					}
-					requests[key] = &requestState{
-						session: m.Session,
-						id:      e.RequestID,
-						main:    e.FrameID == frame && e.Type == network.ResourceTypeDocument,
+					q := &requestState{
+						networkSession: m.Session,
+						frame:          e.FrameID,
+						main:           m.Session == mainSession && e.FrameID == frame && e.Type == network.ResourceTypeDocument,
 						response: archive.Response{
 							URL:          requestURL,
 							Method:       e.Request.Method,
@@ -543,12 +563,16 @@ func (r *collection) collect(
 							ResourceType: string(e.Type),
 						},
 					}
+					if q.main {
+						load = pageLoad{loader: e.LoaderID}
+					}
+					requests.start(key, q, &e)
 				case "Network.responseReceived":
 					var e network.EventResponseReceived
 					if err := json.Unmarshal(m.Params, &e); err != nil {
 						return err
 					}
-					if q := requests[m.Session+":"+string(e.RequestID)]; q != nil {
+					if q := requests.active[requestKey{owner, e.RequestID}]; q != nil {
 						r.applyResponse(q, e.Response)
 					}
 				case "Network.loadingFinished":
@@ -556,9 +580,8 @@ func (r *collection) collect(
 					if err := json.Unmarshal(m.Params, &e); err != nil {
 						return err
 					}
-					key := m.Session + ":" + string(e.RequestID)
-					q := requests[key]
-					delete(requests, key)
+					key := requestKey{owner, e.RequestID}
+					q := requests.take(key)
 					if q == nil || !q.received {
 						return nil
 					}
@@ -575,7 +598,7 @@ func (r *collection) collect(
 					}
 					if q.main {
 						out.Main = q.response
-						mainReady = true
+						load.mainReady = true
 					} else {
 						out.Resources = append(out.Resources, q.response)
 					}
@@ -584,9 +607,8 @@ func (r *collection) collect(
 					if err := json.Unmarshal(m.Params, &e); err != nil {
 						return err
 					}
-					key := m.Session + ":" + string(e.RequestID)
-					q := requests[key]
-					delete(requests, key)
+					key := requestKey{owner, e.RequestID}
+					q := requests.take(key)
 					if q != nil {
 						slog.WarnContext(
 							ctx,

@@ -171,6 +171,27 @@ func TestBrowserCaptures(t *testing.T) {
 			nil,
 		},
 		{
+			"lazy-resources",
+			"test-target/lazy-page",
+			false,
+			[]string{
+				"WARC-Target-URI: https://test-target/seen/top",
+				"WARC-Target-URI: https://test-target/seen/middle",
+				"WARC-Target-URI: https://test-target/lazy.svg\r\n",
+				"WARC-Target-URI: https://test-target/collapsed.svg\r\n",
+				"WARC-Target-URI: https://asset.test-target/frame",
+				"WARC-Target-URI: https://asset.test-target/lazy-worker.js",
+				"WARC-Target-URI: https://asset.test-target/inside",
+				"WARC-Target-URI: https://test-target/seen/bottom",
+				"WARC-Target-URI: https://test-target/poll",
+			},
+			[]string{
+				"WARC-Target-URI: https://test-target/seen/appended",
+				"WARC-Target-URI: https://test-target/lazy.svg?",
+				"WARC-Target-URI: https://test-target/collapsed.svg?",
+			},
+		},
+		{
 			"post",
 			"test-target/with-post-subresource",
 			false,
@@ -285,6 +306,10 @@ func TestBrowserCaptures(t *testing.T) {
 				}
 
 				switch tc.name {
+				case "lazy-resources":
+					if !bytes.Contains(pages, []byte(`"title":"visited"`)) {
+						t.Fatalf("missed the final viewport: %s", pages)
+					}
 				case "state-isolation":
 					if !bytes.Contains(pages, []byte(`"title":"clean state"`)) {
 						t.Fatalf("state leaked: %s", pages)

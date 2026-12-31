@@ -33,5 +33,8 @@ inputs:
     url: https://registry.npmjs.org/nunjucks/-/nunjucks-3.2.4.tgz
     flake: false
   replaywebpageSrc:
-    url: https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.4.4.tgz
+    url: https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.6.0.tgz
+    flake: false
+  wabacSrc:
+    url: github:webrecorder/wabac.js/v2.29.0
     flake: false

@@ -32,7 +32,7 @@ pg:
   shared_state_db_dsn_file: "` + filepath.Join(dir, "shared") + `"
 crawler:
   size_limit_mib: 8
-  settle_sec: 2
+  run_timeout_sec: 12
 `
 
 	for _, tc := range []struct {
@@ -142,15 +142,6 @@ crawler:
 			false,
 		},
 		{
-			"negative settle",
-			strings.ReplaceAll(
-				valid,
-				"settle_sec: 2",
-				"settle_sec: -1",
-			),
-			false,
-		},
-		{
 			"tracing",
 			valid + "tracing:\n  enabled: true\n  endpoint: https://collector:4318/v1/traces\n  sample_ratio: 0.5\n",
 			true,
@@ -200,7 +191,7 @@ crawler:
 					t.Fatalf("load: %v", err)
 				}
 
-				if tc.ok && (!c.AllowlistOnly || c.Crawler.SizeLimitBytes != 8<<20 || c.Crawler.Settle != 2*time.Second) {
+				if tc.ok && (!c.AllowlistOnly || c.Crawler.SizeLimitBytes != 8<<20 || c.Crawler.RunTimeout != 12*time.Second) {
 					t.Fatal(c)
 				}
 			},

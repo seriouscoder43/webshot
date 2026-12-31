@@ -28,15 +28,18 @@ func main() {
 	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
 	defer stop()
 
-	// Wait for the captured document in the replay iframe before reading
-	// its text and HTML for the test.
+	// The initial blank document can be complete after the iframe's src
+	// changes. Wait for the fixture's images before measuring their widths.
 	expression := `(() => {
  const root=document.querySelector("replay-app-main");
  const item=root?.shadowRoot?.querySelector("wr-item");
  const replay=item?.shadowRoot?.querySelector("wr-coll-replay");
  const frame=replay?.shadowRoot?.querySelector("iframe");
  const doc=frame?.contentDocument;
- return frame?.src.includes("/vendor/replaywebpage/w/") && doc?.readyState === "complete" && !!doc.body && {text:doc.body.innerText,html:doc.documentElement.outerHTML};
+ if (!frame?.src.includes("/vendor/replaywebpage/w/") || doc?.readyState !== "complete" || !doc.body) return false;
+ const images=Array.from(doc.images);
+ if (!images.length || images.some(img => !img.complete || !img.naturalWidth)) return false;
+ return {text:doc.body.innerText,imageWidths:images.map(img => img.width)};
  })()`
 	value, err := crawler.ProbeReplay(
 		ctx,

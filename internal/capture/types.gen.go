@@ -43,9 +43,6 @@ type Options struct {
 	// RunSeconds Timeout in seconds for each browser run within the attempt deadline.
 	RunSeconds int64 `json:"run_seconds"`
 
-	// SettleSeconds Seconds to wait after page load for additional responses.
-	SettleSeconds int64 `json:"settle_seconds"`
-
 	// SizeLimitBytes Capture size limit in bytes. Applies to each encoded response,
 	// the combined decoded bodies, the bodies plus headers during
 	// validation and the final WACZ.

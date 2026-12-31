@@ -40,6 +40,32 @@
   pgmigrate = pgmigrateFor pkgs;
   linuxPgmigrate = pgmigrateFor linuxPkgs;
   fontconfig = linuxPkgs.makeFontsConf {fontDirectories = [linuxPkgs.dejavu_fonts linuxPkgs.liberation_ttf];};
+  # ReplayWeb.page ships wabac's service worker alongside its UI.
+  replayWorker = linuxPkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+    pname = "webshot-replay-worker";
+    version = (lib.importJSON "${inputs.wabacSrc}/package.json").version;
+    src = inputs.wabacSrc;
+    missingHashes = ./patches/wabac-yarn-hashes.json;
+    offlineCache = linuxPkgs.yarn-berry_4.fetchYarnBerryDeps {
+      inherit (finalAttrs) src missingHashes;
+      hash = "sha256-3C4dljWu2Jbx3031laC3Dh4Q2SHtk4MNhVfbQ6h64r8=";
+    };
+    nativeBuildInputs = with linuxPkgs; [nodejs yarn-berry_4 yarn-berry_4.yarnBerryConfigHook];
+    # Wombat is part of the patch and is available after Yarn installs it.
+    buildPhase = ''
+      runHook preBuild
+      patch --batch --forward --fuzz=0 -p1 < ${./patches/replaywebpage-use-archived-responsive-images.patch}
+      yarn build
+      runHook postBuild
+    '';
+    doCheck = true;
+    checkPhase = ''
+      node --test test/archived-images.test.js
+    '';
+    installPhase = ''
+      install -Dm644 dist/sw.js $out/sw.js
+    '';
+  });
   assets = linuxPkgs.runCommand "webshot-assets" {} ''
     mkdir -p $out/web_ui/vendor/replaywebpage $out/rapidoc $out/sql
     cp -r ${./web_ui}/. $out/web_ui/
@@ -50,7 +76,7 @@
     cp ${inputs.htmxClientSideTemplatesSrc}/dist/client-side-templates.min.js $out/web_ui/vendor/
     cp ${inputs.htmxResponseTargetsSrc}/dist/response-targets.min.js $out/web_ui/vendor/
     cp ${inputs.nunjucksSrc}/browser/nunjucks.min.js $out/web_ui/vendor/
-    cp ${inputs.replaywebpageSrc}/{ui.js,sw.js} $out/web_ui/vendor/replaywebpage/
+    cp ${inputs.replaywebpageSrc}/ui.js ${replayWorker}/sw.js $out/web_ui/vendor/replaywebpage/
     cp ${inputs.rapidocSrc}/dist/rapidoc-min.js $out/rapidoc/
   '';
   webshot = linuxPkgs.buildGo127Module {
@@ -65,7 +91,7 @@
         builtins.elem top ["cmd" "internal" "go.mod" "go.sum" "sql"]
         || builtins.elem rel ["deploy" "deploy/values" "deploy/values/yandex.example.yaml"];
     };
-    vendorHash = "sha256-aGxNFJ9zq5MQR4bl5hyiI3nVuTG34dw/ejjRPrZlKwk=";
+    vendorHash = "sha256-zhm4I/VjDv23wCYEVu0m7yj1OZrC+b32qv3/qa2A0Ls=";
     subPackages = [
       "cmd/webshotd"
       "cmd/captured"

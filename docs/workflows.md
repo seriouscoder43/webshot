@@ -76,6 +76,28 @@ change API ports. The S3 port is fixed. Use `-browser-context`,
 `-browser-kubeconfig` and `-browser-config` to override the dev context,
 kubeconfig and generated host configuration.
 
+### ReplayWeb.page
+
+Webshot uses the ReplayWeb.page 2.6.0 UI with a service worker built from
+wabac.js 2.29.0 and its locked Wombat 3.11.6 dependency. Nix applies
+`patches/replaywebpage-use-archived-responsive-images.patch` after Yarn
+installs Wombat. The patch stops a different display density from selecting
+an image size absent from the capture.
+
+To upgrade, check the ReplayWeb.page release’s `yarn.lock` for the exact
+wabac version. Update `replaywebpageSrc` and `wabacSrc` in `devenv.yaml`,
+then run `devenv update replaywebpageSrc` and `devenv update wabacSrc`.
+Use the pinned nixpkgs `yarn-berry_4.yarn-berry-fetcher` to regenerate
+`patches/wabac-yarn-hashes.json` with `yarn-berry-fetcher missing-hashes`
+on wabac’s `yarn.lock`. Set the offline cache hash to `lib.fakeHash`, build
+the assets and replace it with the reported hash.
+
+Review the patch against both dependencies. Build the worker and run its
+image selection tests with `nix-build deploy/build.nix -A packaging.assets
+--no-out-link`. Run `proj:devUp` and `proj:devTest` to check the packaged
+viewer at twice the capture density. Retire the patch once upstream passes
+the same replay checks.
+
 ### Dev benchmark
 
 `proj:devBenchmark` runs `proj:devUp` first. Once an existing deployment

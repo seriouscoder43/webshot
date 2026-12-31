@@ -88,6 +88,8 @@ func collectPolicyEvents(
 				result = `{"sessionId":"tab"}`
 			case "Page.getFrameTree":
 				result = `{"frameTree":{"frame":{"id":"root"}}}`
+			case "Page.createIsolatedWorld":
+				result = `{"executionContextId":7}`
 			case "Page.navigate":
 				result = `{"frameId":"root"}`
 			case "Runtime.evaluate":
@@ -132,7 +134,6 @@ func collectPolicyEvents(
 	}
 
 	c := config.Defaults()
-	c.Crawler.Settle = 0
 	p := &proxy{
 		config: c,
 		policy: policyFunc(func(_ context.Context, l link.Link, _ bool) (string, error) {
@@ -161,7 +162,7 @@ func TestSubresourcePolicy(t *testing.T) {
 	out, commands, err := collectPolicyEvents(
 		t,
 		cdpEvent("Network.requestWillBeSent", `{
-			"requestId":"m", "frameId":"root", "type":"Document",
+			"requestId":"m", "frameId":"root", "loaderId":"main", "type":"Document",
 			"request":{"url":"https://example.com/", "method":"GET"}
 		}`),
 		cdpEvent("Fetch.requestPaused", `{
@@ -203,7 +204,8 @@ func TestSubresourcePolicy(t *testing.T) {
 			"request":{"url":"https://example.com//real"}
 		}`),
 		cdpEvent("Network.loadingFinished", `{"requestId":"r"}`),
-		cdpEvent("Page.loadEventFired", `{}`),
+		cdpEvent("Page.lifecycleEvent", `{"frameId":"root","loaderId":"main","name":"load"}`),
+		cdpEvent("Runtime.bindingCalled", `{"name":"webshotProgress","executionContextId":7,"payload":"scrolled"}`),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +234,7 @@ func TestRedirectTargetBeforeNetworkEvent(t *testing.T) {
 	// while that ID still belongs to the preceding response.
 	out, _, err := collectPolicyEvents(t,
 		cdpEvent("Network.requestWillBeSent", `{
-			"requestId":"m", "frameId":"root", "type":"Document",
+			"requestId":"m", "frameId":"root", "loaderId":"main", "type":"Document",
 			"request":{"url":"https://example.com/", "method":"GET"}
 		}`),
 		cdpEvent("Fetch.requestPaused", `{
@@ -240,7 +242,7 @@ func TestRedirectTargetBeforeNetworkEvent(t *testing.T) {
 			"request":{"url":"https://example.com/end//?q=//"}
 		}`),
 		cdpEvent("Network.requestWillBeSent", `{
-			"requestId":"m", "frameId":"root", "type":"Document",
+			"requestId":"m", "frameId":"root", "loaderId":"main", "type":"Document",
 			"redirectResponse":{"url":"https://example.com/","status":302},
 			"request":{"url":"https://example.com/end//?q=//", "method":"GET"}
 		}`),
@@ -252,7 +254,8 @@ func TestRedirectTargetBeforeNetworkEvent(t *testing.T) {
 			"requestId":"m","response":{"url":"https://example.com/end//?q=//","status":200}
 		}`),
 		cdpEvent("Network.loadingFinished", `{"requestId":"m"}`),
-		cdpEvent("Page.loadEventFired", `{}`),
+		cdpEvent("Page.lifecycleEvent", `{"frameId":"root","loaderId":"main","name":"load"}`),
+		cdpEvent("Runtime.bindingCalled", `{"name":"webshotProgress","executionContextId":7,"payload":"scrolled"}`),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -260,6 +263,90 @@ func TestRedirectTargetBeforeNetworkEvent(t *testing.T) {
 	if len(out.Redirects) != 1 || out.Redirects[0].URL != "https://example.com/" ||
 		out.Main.URL != "https://example.com/end/?q=//" {
 		t.Fatalf("unexpected redirect chain: %+v", out)
+	}
+}
+
+func TestCollectionWithBackgroundTraffic(t *testing.T) {
+	out, _, err := collectPolicyEvents(t,
+		cdpEvent("Network.requestWillBeSent", `{
+			"requestId":"m","frameId":"root","loaderId":"main","type":"Document",
+			"request":{"url":"https://example.com/","method":"GET"}
+		}`),
+		cdpEvent("Fetch.requestPaused", `{
+			"requestId":"main","networkId":"m","responseStatusCode":200,"request":{"url":"https://example.com/"}
+		}`),
+		cdpEvent("Network.loadingFinished", `{"requestId":"m"}`),
+		// Neither the old document nor a child frame should start a scroll.
+		cdpEvent("Page.lifecycleEvent", `{"frameId":"root","loaderId":"blank","name":"load"}`),
+		cdpEvent("Page.lifecycleEvent", `{"frameId":"child","loaderId":"main","name":"load"}`),
+		cdpEvent("Runtime.bindingCalled", `{"name":"webshotProgress","executionContextId":7,"payload":"failed"}`),
+		cdpEvent("Page.lifecycleEvent", `{"frameId":"root","loaderId":"main","name":"load"}`),
+		cdpEvent("Runtime.bindingCalled", `{"name":"webshotProgress","executionContextId":7,"payload":"scrolled"}`),
+		cdpEvent("Network.requestWillBeSent", `{
+			"requestId":"s","type":"Fetch","request":{"url":"https://example.com/events","method":"GET"}
+		}`),
+		cdpEvent("Fetch.requestPaused", `{
+			"requestId":"stream","networkId":"s","responseStatusCode":200,
+			"responseHeaders":[{"name":"content-type","value":"text/event-stream; charset=utf-8"}],
+			"request":{"url":"https://example.com/events"}
+		}`),
+		cdpEvent("Network.requestWillBeSent", `{
+			"requestId":"1","type":"XHR","request":{"url":"https://example.com/poll","method":"GET"}
+		}`),
+		cdpEvent("Fetch.requestPaused", `{
+			"requestId":"poll","networkId":"1","responseStatusCode":200,"request":{"url":"https://example.com/poll"}
+		}`),
+		// The page never consumes the first response. Fetch has its body,
+		// but loadingFinished has not arrived when polling resumes.
+		cdpEvent("Network.requestWillBeSent", `{
+			"requestId":"2","type":"XHR","request":{"url":"https://example.com/poll","method":"GET"}
+		}`),
+		message{Session: "child", Method: "Network.requestWillBeSent", Params: jsontext.Value(`{
+			"requestId":"2","type":"Image","request":{"url":"https://example.com/frame.png","method":"GET"}
+		}`)},
+		cdpEvent("Target.detachedFromTarget", `{"sessionId":"child"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Resources) != 1 || out.Resources[0].URL != "https://example.com/poll" {
+		t.Fatalf("unexpected archived resources: %+v", out.Resources)
+	}
+}
+
+func TestFrameNavigationChangesSession(t *testing.T) {
+	out, _, err := collectPolicyEvents(t,
+		cdpEvent("Network.requestWillBeSent", `{
+			"requestId":"m","frameId":"root","loaderId":"main","type":"Document",
+			"request":{"url":"https://example.com/","method":"GET"}
+		}`),
+		cdpEvent("Fetch.requestPaused", `{
+			"requestId":"main","networkId":"m","responseStatusCode":200,"request":{"url":"https://example.com/"}
+		}`),
+		cdpEvent("Network.loadingFinished", `{"requestId":"m"}`),
+		cdpEvent("Page.lifecycleEvent", `{"frameId":"root","loaderId":"main","name":"load"}`),
+		cdpEvent("Network.requestWillBeSent", `{
+			"requestId":"f","frameId":"child","type":"Document",
+			"request":{"url":"https://example.org/frame","method":"GET"}
+		}`),
+		cdpEvent("Fetch.requestPaused", `{
+			"requestId":"frame","networkId":"f","responseStatusCode":200,"request":{"url":"https://example.org/frame"}
+		}`),
+		cdpEvent("Target.attachedToTarget", `{
+			"sessionId":"other","targetInfo":{"type":"iframe","targetId":"child"}
+		}`),
+		message{Session: "other", Method: "Network.responseReceived", Params: jsontext.Value(`{
+			"requestId":"f","response":{"status":200,"headers":{"X-Frame":"received"}}
+		}`)},
+		message{Session: "other", Method: "Network.loadingFinished", Params: jsontext.Value(`{"requestId":"f"}`)},
+		cdpEvent("Runtime.bindingCalled", `{"name":"webshotProgress","executionContextId":7,"payload":"scrolled"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Resources) != 1 || out.Resources[0].URL != "https://example.org/frame" ||
+		out.Resources[0].Headers["x-frame"] != "received" {
+		t.Fatalf("unexpected archived resources: %+v", out.Resources)
 	}
 }
 

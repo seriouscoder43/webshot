@@ -82,7 +82,6 @@ type Purge struct {
 type Crawler struct {
 	RunTimeout      time.Duration `yaml:"-"`
 	Overhead        time.Duration `yaml:"-"`
-	Settle          time.Duration `yaml:"-"`
 	DevtoolsStartup time.Duration `yaml:"-"`
 	SizeLimitBytes  int64         `yaml:"-"`
 	NetworkRatio    int64         `yaml:"network_down_bytes_ratio_max"`
@@ -118,7 +117,6 @@ type fileCrawler struct {
 	Crawler            `yaml:",inline"`
 	RunTimeoutSec      int64 `yaml:"run_timeout_sec"`
 	OverheadSec        int64 `yaml:"job_overhead_timeout_sec"`
-	SettleSec          int64 `yaml:"settle_sec"`
 	DevtoolsStartupSec int64 `yaml:"devtools_startup_timeout_sec"`
 	SizeLimitMiB       int64 `yaml:"size_limit_mib"`
 }
@@ -161,11 +159,6 @@ func (f *fileConfig) durationSettings() []durationSetting {
 			"crawler.job_overhead_timeout_sec",
 			&f.Crawler.OverheadSec,
 			&f.Crawler.Overhead,
-		},
-		{
-			"crawler.settle_sec",
-			&f.Crawler.SettleSec,
-			&f.Crawler.Settle,
 		},
 		{
 			"crawler.devtools_startup_timeout_sec",
@@ -212,7 +205,6 @@ func Defaults() Config {
 		Crawler: Crawler{
 			RunTimeout:      30 * time.Second,
 			Overhead:        45 * time.Second,
-			Settle:          3 * time.Second,
 			DevtoolsStartup: 30 * time.Second,
 			SizeLimitBytes:  50 << 20,
 			NetworkRatio:    10,
@@ -331,13 +323,8 @@ func (c Config) Validate() error {
 		}
 	}
 
-	for name, value := range map[string]time.Duration{
-		"link_ratelimit_sec": c.LinkRatelimit,
-		"crawler.settle_sec": c.Crawler.Settle,
-	} {
-		if value < 0 {
-			return fmt.Errorf("%s is outside the supported duration range", name)
-		}
+	if c.LinkRatelimit < 0 {
+		return fmt.Errorf("link_ratelimit_sec is outside the supported duration range")
 	}
 
 	// The capture protocol and CDP readers need room for framing. egressd

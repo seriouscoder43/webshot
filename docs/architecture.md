@@ -79,6 +79,40 @@ With PostgreSQL advisory locks, an attempt can be scheduled or finished
 by only one `webshotd` replica at a time. If the PostgreSQL session is lost,
 the saved attempt can be resumed on another replica with the same S3 key.
 
+## When collection ends
+
+After the main document loads, `captured` scrolls from the top through the
+document height measured at load. It advances one viewport at a time, giving
+Chromium two animation frames at each position to trigger lazy resources.
+Content appended below the original bottom does not extend the scroll.
+
+Chromium loads native lazy images already in the document, including
+those in collapsed sections. For responsive images, it requests the size
+selected for the capture viewport. The archived HTML keeps its original
+image URLs.
+
+On replay, Webshot’s [patched service worker](workflows.md#replaywebpage)
+reads successful image responses from the WACZ index. Before Chromium
+parses the HTML, the worker selects the saved `src` or the first saved
+candidate from `picture` and `srcset`. It also rewrites responsive image
+preloads. Wombat uses the same lookup when page scripts set image sources.
+The selected image displays at 1× density. When no candidate was saved,
+ordinary replay handling applies. These changes leave the WACZ intact.
+
+Collection needs the main response, the completed scroll and 500 ms of
+quiet after outstanding requests finish, including requests from iframes
+and dedicated workers. New elements and changes to resource links in the
+main document restart the quiet interval. Pings, WebSockets and event
+streams do not hold it open. Event streams pass through without buffering
+their unbounded bodies.
+
+For fetches and XHRs without a request body, the collector waits for the
+first response to a given method and URL in each target. It records
+completed repeats but treats them as background polling.
+
+This is a heuristic. Scripts can start more work after collection ends.
+The browser run deadline still applies while waiting for the page.
+
 ## Limits and failures
 
 The shared Helm values and production overrides set the capture limits.
