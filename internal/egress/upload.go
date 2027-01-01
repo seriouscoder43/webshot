@@ -46,6 +46,7 @@ type uploadBody struct {
 	interrupt  func()
 	stop       func() bool
 	onEOF      func()
+	continueMu sync.Mutex
 	continueTo io.Writer
 	start      sync.Once
 	eof        atomic.Bool
@@ -95,8 +96,10 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 	// Send 100 only once the transport starts the approved upload.
 	var err error
 	b.start.Do(func() {
+		b.continueMu.Lock()
+		defer b.continueMu.Unlock()
 		if b.continueTo != nil {
-			_, err = io.WriteString(b.continueTo, "HTTP/1.1 100 Continue\r\n\r\n")
+			err = writeInterim(b.continueTo, http.StatusContinue, nil)
 		}
 	})
 	if err != nil {

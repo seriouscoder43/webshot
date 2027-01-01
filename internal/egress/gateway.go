@@ -18,7 +18,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -329,7 +328,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	resp, err := g.forward(ctx, r, a, g.plainTransport(a), upload)
+	resp, err := g.forward(ctx, r, a, g.plainTransport(a), upload, w)
 	// An early final response does not imply the request body was consumed.
 	if upload != nil && !upload.eof.Load() {
 		w.Header().Set("Connection", "close")
@@ -486,6 +485,7 @@ func (g *Gateway) forward(
 	a attempt,
 	t *http.Transport,
 	upload *uploadBody,
+	client io.Writer,
 ) (*http.Response, error) {
 	if err := g.alive(ctx, a); err != nil {
 		return nil, err
@@ -514,17 +514,18 @@ func (g *Gateway) forward(
 	// idle upstream connection closes just as it is reused.
 	if upload != nil {
 		u.Body = upload
+		if r.ProtoAtLeast(1, 1) && httpguts.HeaderValuesContainsToken(r.Header.Values("Expect"), "100-continue") {
+			upload.continueTo = client
+		}
 		if len(r.TransferEncoding) != 0 || r.Trailer != nil {
 			// ReadRequest fills the original trailer map at EOF.
 			u.Body = withTrailers(upload, &r.Trailer, r.Header)
 			u.Trailer = r.Trailer
 		}
 		u.Body = &chargedBody{ReadCloser: u.Body, g: g, a: a, ctx: ctx}
-		u = u.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: upload.gotConn}))
-		defer upload.detach()
 	}
 
-	resp, err := t.RoundTrip(u)
+	resp, err := roundTrip(t, u, upload, client)
 	if err != nil {
 		return nil, upstreamError{err}
 	}
@@ -784,17 +785,10 @@ func (g *Gateway) connect(
 			}
 			upload = newUpload(inner.Body, func() { _ = conn.SetReadDeadline(time.Now()) })
 			upload.onEOF = watch
-			if strings.EqualFold(inner.Header.Get("Expect"), "100-continue") {
-				upload.continueTo = tlsConn
-			}
 		} else {
 			watch()
 		}
-		resp, err := g.forward(ctx, inner, a, t, upload)
-		if upload != nil {
-			// Suppress a late 100 after the origin has sent a final response.
-			upload.start.Do(func() {})
-		}
+		resp, err := g.forward(ctx, inner, a, t, upload, writer)
 		if err != nil {
 			if _, ok := errors.AsType[upstreamError](err); ok {
 				return

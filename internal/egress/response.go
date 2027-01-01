@@ -2,11 +2,69 @@ package egress
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
+	"net/textproto"
+	"sync"
 )
+
+// Once Got1xxResponse is installed, the transport leaves bounding the
+// informational responses to us. Serialize them with the upload's 100 and
+// detach the client before returning, even if a trace hook runs late.
+func roundTrip(t *http.Transport, r *http.Request, upload *uploadBody, client io.Writer) (*http.Response, error) {
+	mu := new(sync.Mutex)
+	trace := &httptrace.ClientTrace{}
+	if upload != nil {
+		trace.GotConn = upload.gotConn
+		defer upload.detach()
+		mu = &upload.continueMu
+	}
+	remaining := t.MaxResponseHeaderBytes
+	trace.Got1xxResponse = func(code int, fields textproto.MIMEHeader) error {
+		mu.Lock()
+		defer mu.Unlock()
+		remaining -= 32
+		for k, values := range fields {
+			for _, v := range values {
+				remaining -= int64(len(k) + len(v) + 4)
+			}
+		}
+		if remaining < 0 || code == http.StatusSwitchingProtocols {
+			return errors.New("invalid informational response")
+		}
+		// The first upload read sends 100 only if the client expects it.
+		if client == nil || code == http.StatusContinue || !r.ProtoAtLeast(1, 1) {
+			return nil
+		}
+		h := http.Header(fields)
+		stripHopHeaders(h)
+		h.Del("Content-Length")
+		return writeInterim(client, code, h)
+	}
+	resp, err := t.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), trace)))
+	mu.Lock()
+	client = nil
+	if upload != nil {
+		upload.continueTo = nil
+	}
+	mu.Unlock()
+	return resp, err
+}
+
+func writeInterim(client io.Writer, code int, h http.Header) error {
+	if w, ok := client.(http.ResponseWriter); ok {
+		header := w.Header()
+		maps.Copy(header, h)
+		w.WriteHeader(code)
+		clear(header)
+		return nil
+	}
+	return writeBodyless(bufio.NewWriter(client), &http.Response{StatusCode: code, Header: h})
+}
 
 func writePlainResponse(w http.ResponseWriter, resp *http.Response, body io.Reader) error {
 	header := w.Header()
