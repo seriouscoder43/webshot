@@ -1,14 +1,42 @@
 package egress
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"net/http/httputil"
+	"net/textproto"
 	"sync"
 	"sync/atomic"
 )
+
+// Some HTTP/2 servers expose only trailers named in the initial headers.
+// Announce any already in the tunnel buffer without waiting for more body
+// bytes. The real body reader still delivers and filters the values at EOF.
+func announceBufferedTrailers(reader *bufio.Reader, req *http.Request) {
+	buffered, _ := reader.Peek(reader.Buffered())
+	if !bytes.Contains(buffered, []byte("\r\n\r\n")) {
+		return
+	}
+	preview := bufio.NewReader(bytes.NewReader(buffered))
+	if _, err := io.Copy(io.Discard, httputil.NewChunkedReader(preview)); err != nil {
+		return
+	}
+	fields, err := textproto.NewReader(preview).ReadMIMEHeader()
+	if err != nil || len(fields) == 0 {
+		return
+	}
+	if req.Trailer == nil {
+		req.Trailer = make(http.Header)
+	}
+	for k := range fields {
+		req.Trailer[k] = nil
+	}
+}
 
 // The server owns the incoming body. Close must interrupt a pending
 // read without draining any more data from the client.

@@ -779,6 +779,9 @@ func (g *Gateway) connect(
 		watch := func() { go watchDisconnect(reader, cancel, idle) }
 		var upload *uploadBody
 		if inner.Body != http.NoBody {
+			if len(inner.TransferEncoding) != 0 {
+				announceBufferedTrailers(reader, inner)
+			}
 			upload = newUpload(inner.Body, func() { _ = conn.SetReadDeadline(time.Now()) })
 			upload.onEOF = watch
 			if strings.EqualFold(inner.Header.Get("Expect"), "100-continue") {
