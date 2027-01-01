@@ -69,7 +69,7 @@ func (r *Runner) Capture(
 		if err != nil {
 			return archive.Result{}, err
 		}
-		if p.Metadata.UID == "" || p.Metadata.UID != a.PodUID {
+		if p.UID == "" || string(p.UID) != a.PodUID {
 			return archive.Result{}, fmt.Errorf("capture Pod UID differs from the recorded UID")
 		}
 
@@ -79,7 +79,7 @@ func (r *Runner) Capture(
 			return archive.Result{}, err
 		}
 		if len(a.Result) == 0 {
-			return archive.Result{}, p.CaptureFailure()
+			return archive.Result{}, kube.CaptureFailure(p)
 		}
 	}
 
@@ -163,15 +163,15 @@ func (r *Runner) cleanup(ctx context.Context, a store.Attempt) (bool, error) {
 		return false, err
 	}
 
-	if a.PodUID != "" && p.Metadata.UID != a.PodUID {
+	if a.PodUID != "" && string(p.UID) != a.PodUID {
 		return false, fmt.Errorf("capture Pod UID differs from the recorded UID")
 	}
 	if err := r.recordPod(ctx, a, p); err != nil {
 		return false, err
 	}
-	a.PodUID = p.Metadata.UID
+	a.PodUID = string(p.UID)
 
-	if neverStarted || p.Terminated() {
+	if neverStarted || kube.Terminated(p) {
 		// Record termination before removing the finalizer so another replica
 		// can release the reservation even after Kubernetes removes the Pod.
 		if _, err = sharedstate.New(r.DB.Shared).ConfirmCaptureTermination(ctx, a.AttemptID); err != nil {
@@ -189,7 +189,7 @@ func (r *Runner) cleanup(ctx context.Context, a store.Attempt) (bool, error) {
 		return true, r.Kube.DeleteSecret(ctx, a)
 	}
 
-	if p.Metadata.DeletionTimestamp == nil {
+	if p.DeletionTimestamp == nil {
 		err = r.Kube.Delete(ctx, a)
 	}
 

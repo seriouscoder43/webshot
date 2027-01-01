@@ -13,14 +13,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"time"
-	"uuid"
 
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/certificates"
 	"github.com/seriouscoder43/webshot/internal/store"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 var ErrNotFound = errors.New("Kubernetes object not found")
@@ -62,78 +63,6 @@ type Client struct {
 	Config capture.Config
 }
 
-type Pod struct {
-	Metadata struct {
-		Name              string     `json:"name"`
-		Finalizers        []string   `json:"finalizers"`
-		ResourceVersion   string     `json:"resourceVersion"`
-		UID               string     `json:"uid"`
-		DeletionTimestamp *time.Time `json:"deletionTimestamp"`
-	} `json:"metadata"`
-	Spec struct {
-		NodeName              string            `json:"nodeName"`
-		NodeSelector          map[string]string `json:"nodeSelector"`
-		ActiveDeadlineSeconds int64             `json:"activeDeadlineSeconds"`
-	} `json:"spec"`
-	Status struct {
-		Phase             string     `json:"phase"`
-		Reason            string     `json:"reason"`
-		StartTime         *time.Time `json:"startTime"`
-		ContainerStatuses []struct {
-			State struct {
-				Terminated *struct {
-					ExitCode    int       `json:"exitCode"`
-					Reason      string    `json:"reason"`
-					ContainerID string    `json:"containerID"`
-					FinishedAt  time.Time `json:"finishedAt"`
-				} `json:"terminated"`
-			} `json:"state"`
-		} `json:"containerStatuses"`
-	} `json:"status"`
-}
-
-// Terminated requires a terminal Pod phase and a container ID and finish
-// time for every reported container.
-func (p Pod) Terminated() bool {
-	if p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" {
-		return false
-	}
-
-	if len(p.Status.ContainerStatuses) == 0 {
-		return false
-	}
-
-	for _, s := range p.Status.ContainerStatuses {
-		terminal := s.State.Terminated
-		// Kubernetes may synthesize a terminated state when the runtime's outcome
-		// is unknown. That does not prove that the old process stopped.
-		if terminal == nil || terminal.ContainerID == "" || terminal.FinishedAt.IsZero() ||
-			terminal.Reason == "ContainerStatusUnknown" || terminal.Reason == "NodeLost" {
-			return false
-		}
-	}
-
-	return true
-}
-
-// CaptureFailure maps Pod status to a public error code without exposing Kubernetes diagnostics.
-func (p Pod) CaptureFailure() error {
-	for _, status := range p.Status.ContainerStatuses {
-		if terminal := status.State.Terminated; terminal != nil && terminal.Reason == "OOMKilled" {
-			return &capture.Failure{Code: "memory_limit"}
-		}
-	}
-
-	switch p.Status.Reason {
-	case "DeadlineExceeded":
-		return &capture.Failure{Code: "timeout"}
-	case "Evicted":
-		return &capture.Failure{Code: "worker_evicted"}
-	}
-
-	return &capture.Failure{Code: "worker_exited"}
-}
-
 // HTTPClient trusts the mounted Kubernetes CA and keeps authenticated
 // requests on the API server by refusing redirects.
 func HTTPClient(caFile string, timeout time.Duration) (*http.Client, error) {
@@ -173,22 +102,6 @@ func New(s capture.Config) (*Client, error) {
 	}, nil
 }
 
-func Name(attemptID uuid.UUID) string {
-	return "capture-" + attemptID.String()
-}
-
-const isolationLabel = "webshot.io/capture-isolation"
-
-func activeDeadlineSeconds(lifetime time.Duration) int64 {
-	return max(int64(lifetime/time.Second), 1)
-}
-
-// Matches checks the scheduling requirements fixed when the Pod was created.
-func (c *Client) Matches(p Pod, lifetime time.Duration) bool {
-	return p.Spec.NodeSelector[isolationLabel] == c.Config.Generation &&
-		p.Spec.ActiveDeadlineSeconds == activeDeadlineSeconds(lifetime)
-}
-
 func (c *Client) request(
 	ctx context.Context,
 	method, path string,
@@ -198,7 +111,9 @@ func (c *Client) request(
 	var err error
 
 	if in != nil {
-		body, err = json.Marshal(in)
+		// Kubernetes' omitempty tags predate JSON v2. Leave zero-valued
+		// metadata and status fields out of create requests.
+		body, err = json.Marshal(in, json.OmitZeroStructFields(method == http.MethodPost))
 		if err != nil {
 			return err
 		}
@@ -224,6 +139,9 @@ func (c *Client) request(
 		"Bearer "+strings.TrimSpace(string(token)),
 	)
 	r.Header.Set("Content-Type", "application/json")
+	if method == http.MethodPatch {
+		r.Header.Set("Content-Type", string(types.MergePatchType))
+	}
 	resp, err := c.HTTP.Do(r)
 	if err != nil {
 		return err
@@ -233,6 +151,10 @@ func (c *Client) request(
 
 	if resp.StatusCode == 404 {
 		return ErrNotFound
+	}
+
+	if method == http.MethodPatch && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("remove capture Pod finalizer: HTTP %d", resp.StatusCode)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -250,35 +172,32 @@ func (c *Client) request(
 	return nil
 }
 
-func (c *Client) Get(ctx context.Context, a store.Attempt) (Pod, error) {
-	var p Pod
-	err := c.request(ctx, "GET", "pods/"+Name(a.AttemptID), nil, &p)
-
-	return p, err
+func (c *Client) Get(ctx context.Context, a store.Attempt) (*corev1.Pod, error) {
+	var p corev1.Pod
+	if err := c.request(ctx, "GET", "pods/"+Name(a.AttemptID), nil, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 // Pods takes a paginated snapshot so dispatch can observe a whole queue with
 // one list instead of polling each unscheduled Pod independently.
-func (c *Client) Pods(ctx context.Context) (map[string]Pod, error) {
-	pods := make(map[string]Pod)
+func (c *Client) Pods(ctx context.Context) (map[string]*corev1.Pod, error) {
+	pods := make(map[string]*corev1.Pod)
 	query := url.Values{"labelSelector": {"program=captured"}, "limit": {"100"}}
 	for {
-		var page struct {
-			Metadata struct {
-				Continue string `json:"continue"`
-			} `json:"metadata"`
-			Items []Pod `json:"items"`
-		}
+		var page corev1.PodList
 		if err := c.request(ctx, "GET", "pods?"+query.Encode(), nil, &page); err != nil {
 			return nil, err
 		}
-		for _, pod := range page.Items {
-			pods[pod.Metadata.Name] = pod
+		for i := range page.Items {
+			pod := &page.Items[i]
+			pods[pod.Name] = pod
 		}
-		if page.Metadata.Continue == "" {
+		if page.Continue == "" {
 			return pods, nil
 		}
-		query.Set("continue", page.Metadata.Continue)
+		query.Set("continue", page.Continue)
 	}
 }
 
@@ -288,26 +207,25 @@ func (c *Client) Create(
 	ctx context.Context,
 	a store.Attempt,
 	lifetime time.Duration,
-) (Pod, error) {
+) (*corev1.Pod, error) {
 	cfg := c.Config
 	server, err := capture.ResolveServiceURL(ctx, cfg.ProtocolURL)
 	if err != nil {
-		return Pod{}, preparationError{fmt.Errorf("resolve webshotd Service IP: %w", err)}
+		return nil, preparationError{fmt.Errorf("resolve webshotd Service IP: %w", err)}
 	}
 
 	cfg.ProtocolURL = server
-	var p Pod
-	err = c.request(ctx, "POST", "pods", Manifest(cfg, a, lifetime), &p)
-
-	return p, err
+	var p corev1.Pod
+	if err := c.request(ctx, "POST", "pods", capturePod(cfg, a, lifetime), &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 // Grant creates an immutable Secret with the attempt token and the egressd
 // CA certificate after the attempt deadline has been recorded.
 func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
-	var old struct {
-		Data map[string][]byte `json:"data"`
-	}
+	var old corev1.Secret
 	err := c.request(ctx, "GET", "secrets/"+Name(a.AttemptID), nil, &old)
 	if err == nil {
 		if string(old.Data["token"]) != a.Token {
@@ -324,18 +242,17 @@ func (c *Client) Grant(ctx context.Context, a store.Attempt) error {
 		return err
 	}
 
-	secret := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Secret",
-		"metadata":   map[string]any{"name": Name(a.AttemptID)},
-		"type":       "Opaque",
-		"immutable":  true,
-		"stringData": map[string]string{
+	secret := corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: Name(a.AttemptID)},
+		Type:       corev1.SecretTypeOpaque,
+		Immutable:  new(true),
+		StringData: map[string]string{
 			"token":         a.Token,
 			"egress-ca.crt": string(egressCA),
 		},
 	}
-	return c.request(ctx, "POST", "secrets", secret, nil)
+	return c.request(ctx, "POST", "secrets", &secret, nil)
 }
 
 // Delete requests termination with a UID precondition so a reused name cannot
@@ -345,11 +262,10 @@ func (c *Client) Delete(ctx context.Context, a store.Attempt) error {
 		ctx,
 		"DELETE",
 		"pods/"+Name(a.AttemptID),
-		map[string]any{
-			"apiVersion":         "v1",
-			"kind":               "DeleteOptions",
-			"gracePeriodSeconds": 2,
-			"preconditions":      map[string]string{"uid": a.PodUID},
+		metav1.DeleteOptions{
+			TypeMeta:           metav1.TypeMeta{APIVersion: "v1", Kind: "DeleteOptions"},
+			GracePeriodSeconds: new(terminationGraceSeconds),
+			Preconditions:      &metav1.Preconditions{UID: new(types.UID(a.PodUID))},
 		},
 		nil,
 	)
@@ -365,10 +281,7 @@ func (c *Client) DeleteSecret(ctx context.Context, a store.Attempt) error {
 		ctx,
 		"DELETE",
 		"secrets/"+Name(a.AttemptID),
-		map[string]string{
-			"apiVersion": "v1",
-			"kind":       "DeleteOptions",
-		},
+		metav1.DeleteOptions{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "DeleteOptions"}},
 		nil,
 	)
 	if errors.Is(err, ErrNotFound) {
@@ -376,125 +289,6 @@ func (c *Client) DeleteSecret(ctx context.Context, a store.Attempt) error {
 	}
 
 	return err
-}
-
-// Manifest describes one capture Pod. The node selector requires the current
-// verification generation. The finalizer retains the Pod for termination checks.
-func Manifest(
-	s capture.Config,
-	a store.Attempt,
-	lifetime time.Duration,
-) map[string]any {
-	// The kubelet measures this duration from Pod start. webshotd and egressd
-	// enforce the attempt deadline recorded in PostgreSQL.
-	seconds := activeDeadlineSeconds(lifetime)
-	// CPU and memory come from the namespace LimitRange.
-	resources := map[string]string{
-		"ephemeral-storage": fmt.Sprintf("%dMi", s.ScratchMiB),
-	}
-
-	return map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Pod",
-		"metadata": map[string]any{
-			"name":       Name(a.AttemptID),
-			"finalizers": []string{"webshot.io/termination"},
-			"labels": map[string]string{
-				"program":     "captured",
-				"webshot-job": a.JobID.String(),
-			},
-		},
-		"spec": map[string]any{
-			"runtimeClassName":              "webshot-capture-ipv4",
-			"restartPolicy":                 "Never",
-			"activeDeadlineSeconds":         seconds,
-			"terminationGracePeriodSeconds": 2,
-			"automountServiceAccountToken":  false,
-			"enableServiceLinks":            false,
-			"hostNetwork":                   false,
-			"hostPID":                       false,
-			"hostIPC":                       false,
-			"nodeSelector": map[string]string{
-				"kubernetes.io/os":        "linux",
-				"webshot.io/capture-node": "true",
-				isolationLabel:            s.Generation,
-			},
-			"affinity": map[string]any{
-				"nodeAffinity": map[string]any{
-					"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{
-						"nodeSelectorTerms": []any{map[string]any{
-							"matchExpressions": []any{map[string]any{
-								"key": "kubernetes.io/arch", "operator": "In", "values": []string{"amd64", "arm64"},
-							}},
-						}},
-					},
-				},
-			},
-			"securityContext": map[string]any{
-				"runAsNonRoot": true,
-				"runAsUser":    1000,
-				"runAsGroup":   1000,
-				"fsGroup":      1000,
-				"seccompProfile": map[string]string{
-					"type":             "Localhost",
-					"localhostProfile": s.SeccompProfile,
-				},
-			},
-			"containers": []any{map[string]any{
-				"name":            "captured",
-				"image":           s.Image,
-				"imagePullPolicy": "IfNotPresent",
-				"args": []string{
-					"--server",
-					s.ProtocolURL,
-					"--token-file",
-					"/attempt/token",
-					"--browser-ca",
-					"/attempt/egress-ca.crt",
-				},
-				"securityContext": map[string]any{
-					"allowPrivilegeEscalation": false,
-					"readOnlyRootFilesystem":   true,
-					"capabilities":             map[string]any{"drop": []string{"ALL"}},
-				},
-				"resources": map[string]any{
-					"requests": resources,
-					"limits":   resources,
-				},
-				"volumeMounts": []any{
-					map[string]any{
-						"name":      "work",
-						"mountPath": "/work",
-					},
-					map[string]any{
-						"name":      "work",
-						"mountPath": "/tmp",
-					},
-					map[string]any{
-						"name":      "attempt",
-						"mountPath": "/attempt",
-						"readOnly":  true,
-					},
-				},
-			}},
-			"volumes": []any{
-				map[string]any{
-					"name": "work",
-					"emptyDir": map[string]any{
-						"medium":    "Memory",
-						"sizeLimit": fmt.Sprintf("%dMi", s.ScratchMiB),
-					},
-				},
-				map[string]any{
-					"name": "attempt",
-					"secret": map[string]any{
-						"secretName":  Name(a.AttemptID),
-						"defaultMode": 288,
-					},
-				},
-			},
-		},
-	}
 }
 
 // Finalize removes the termination finalizer after the caller records evidence.
@@ -509,63 +303,13 @@ func (c *Client) Finalize(ctx context.Context, a store.Attempt) error {
 		return err
 	}
 
-	if p.Metadata.UID != a.PodUID {
+	if string(p.UID) != a.PodUID {
 		return fmt.Errorf("capture Pod UID differs from the recorded UID")
 	}
 
-	finalizers := slices.DeleteFunc(
-		p.Metadata.Finalizers,
-		func(v string) bool {
-			return v == "webshot.io/termination"
-		},
-	)
-	if finalizers == nil {
-		finalizers = []string{}
-	}
-
-	token, err := os.ReadFile(c.Config.TokenFile)
-	if err != nil {
-		return err
-	}
-
-	body, _ := json.Marshal(
-		map[string]any{
-			"metadata": map[string]any{
-				"uid":             a.PodUID,
-				"resourceVersion": p.Metadata.ResourceVersion,
-				"finalizers":      finalizers,
-			},
-		},
-	)
-	req, err := http.NewRequestWithContext(
-		ctx,
-		"PATCH",
-		c.Config.API+"/api/v1/namespaces/"+c.Config.Namespace+"/pods/"+Name(a.AttemptID),
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return err
-	}
-
-	req.Header.Set(
-		"Authorization",
-		"Bearer "+strings.TrimSpace(string(token)),
-	)
-	req.Header.Set("Content-Type", "application/merge-patch+json")
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-
-	defer resp.Body.Close()
-
-	if resp.StatusCode == 404 {
+	err = c.request(ctx, "PATCH", "pods/"+Name(a.AttemptID), FinalizerPatch(p), nil)
+	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
-
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("remove capture Pod finalizer: HTTP %d", resp.StatusCode)
-	}
-
-	return nil
+	return err
 }

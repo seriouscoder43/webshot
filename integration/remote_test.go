@@ -29,6 +29,9 @@ import (
 	"github.com/seriouscoder43/webshot/internal/store"
 	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 	"go.opentelemetry.io/otel/trace/noop"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 type queuedCapture struct {
@@ -36,7 +39,7 @@ type queuedCapture struct {
 	job    *store.Job
 
 	mu                             sync.Mutex
-	pod                            kube.Pod
+	pod                            corev1.Pod
 	creates, deletes, secretWrites int
 	secretName, secretToken        string
 	failSecretDelete               bool
@@ -94,11 +97,11 @@ func newQueuedCapture(t *testing.T) *queuedCapture {
 		kind := filepath.Base(filepath.Dir(req.URL.Path))
 		switch {
 		case req.Method == "GET" && name == "pods":
-			var pods []kube.Pod
-			if f.pod.Metadata.UID != "" {
-				pods = append(pods, f.pod)
+			var pods corev1.PodList
+			if f.pod.UID != "" {
+				pods.Items = append(pods.Items, f.pod)
 			}
-			_ = json.MarshalWrite(w, map[string][]kube.Pod{"items": pods})
+			_ = json.MarshalWrite(w, &pods)
 		case req.Method == "POST" && name == "pods":
 			if err := json.UnmarshalRead(req.Body, &f.pod); err != nil {
 				t.Error(err)
@@ -106,23 +109,23 @@ func newQueuedCapture(t *testing.T) *queuedCapture {
 				return
 			}
 			f.creates++
-			f.pod.Metadata.UID = fmt.Sprintf("pod-%d", f.creates)
+			f.pod.UID = types.UID(fmt.Sprintf("pod-%d", f.creates))
 			f.pod.Status.Phase = "Pending"
 			_ = json.MarshalWrite(w, f.pod)
-		case req.Method == "GET" && kind == "pods" && name == f.pod.Metadata.Name:
+		case req.Method == "GET" && kind == "pods" && name == f.pod.Name:
 			_ = json.MarshalWrite(w, f.pod)
-		case req.Method == "DELETE" && kind == "pods" && name == f.pod.Metadata.Name:
-			var options struct {
-				Preconditions map[string]string `json:"preconditions"`
-			}
-			if err := json.UnmarshalRead(req.Body, &options); err != nil || options.Preconditions["uid"] != f.pod.Metadata.UID {
+		case req.Method == "DELETE" && kind == "pods" && name == f.pod.Name:
+			var options metav1.DeleteOptions
+			if err := json.UnmarshalRead(req.Body, &options); err != nil ||
+				options.Preconditions == nil || options.Preconditions.UID == nil || *options.Preconditions.UID != f.pod.UID ||
+				options.GracePeriodSeconds == nil || *options.GracePeriodSeconds != 2 {
 				t.Errorf("wrong Pod deletion precondition: %v %v", options, err)
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
 			f.deletes++
-		case req.Method == "PATCH" && kind == "pods" && name == f.pod.Metadata.Name:
-			f.pod = kube.Pod{}
+		case req.Method == "PATCH" && kind == "pods" && name == f.pod.Name:
+			f.pod = corev1.Pod{}
 		case req.Method == "DELETE" && kind == "secrets":
 			if f.failSecretDelete {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -132,23 +135,22 @@ func newQueuedCapture(t *testing.T) *queuedCapture {
 				f.secretToken = ""
 			}
 		case req.Method == "POST" && name == "secrets":
-			var secret struct {
-				Metadata struct {
-					Name string `json:"name"`
-				} `json:"metadata"`
-				StringData map[string]string `json:"stringData"`
-			}
+			var secret corev1.Secret
 			if err := json.UnmarshalRead(req.Body, &secret); err != nil {
 				t.Error(err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			f.secretName = secret.Metadata.Name
+			if secret.Name != f.pod.Name || secret.Type != corev1.SecretTypeOpaque ||
+				secret.Immutable == nil || !*secret.Immutable || secret.StringData["egress-ca.crt"] == "" {
+				t.Error("expected an immutable attempt Secret with the egress CA")
+			}
+			f.secretName = secret.Name
 			f.secretToken = secret.StringData["token"]
 			f.secretWrites++
 			w.WriteHeader(http.StatusCreated)
 		case req.Method == "GET" && kind == "secrets" && name == f.secretName && f.secretToken != "":
-			_ = json.MarshalWrite(w, map[string]map[string][]byte{"data": {"token": []byte(f.secretToken)}})
+			_ = json.MarshalWrite(w, &corev1.Secret{Data: map[string][]byte{"token": []byte(f.secretToken)}})
 		default:
 			http.NotFound(w, req)
 		}
@@ -209,9 +211,9 @@ func TestCaptureWaitsForKubeletBeforeStarting(t *testing.T) {
 
 	f.mu.Lock()
 	writesWhileWaiting := f.secretWrites
-	startedAt := f.job.CreatedAt.Add(time.Second)
+	startedAt := f.job.CreatedAt.Add(time.Second).Truncate(time.Second)
 	f.pod.Spec.NodeName = "capture-node"
-	f.pod.Status.StartTime = &startedAt
+	f.pod.Status.StartTime = new(metav1.NewTime(startedAt))
 	f.mu.Unlock()
 	if writesWhileWaiting != 0 {
 		t.Fatal("webshotd issued the attempt Secret before Pod start")
@@ -305,10 +307,10 @@ func TestQueuedPodReplacement(t *testing.T) {
 
 			f.mu.Lock()
 			valid := f.creates == 2 && f.deletes == 1 && f.secretWrites == 0 &&
-				f.pod.Metadata.Name == kube.Name(after.AttemptID) && next.Kube.Matches(f.pod, next.Config.Crawler.JobTimeout())
+				f.pod.Name == kube.Name(after.AttemptID) && next.Kube.Matches(&f.pod, next.Config.Crawler.JobTimeout())
 			f.pod.Spec.NodeName = "capture-node"
-			start := f.job.CreatedAt.Add(time.Second)
-			f.pod.Status.StartTime = &start
+			start := f.job.CreatedAt.Add(time.Second).Truncate(time.Second)
+			f.pod.Status.StartTime = new(metav1.NewTime(start))
 			f.mu.Unlock()
 			if !valid {
 				t.Fatal("unexpected Pod, Secret or replacement count")
@@ -338,7 +340,7 @@ func TestQueuedPodUIDMismatch(t *testing.T) {
 	f := newQueuedCapture(t)
 	f.runner.Kube.Config.Generation = "second"
 	f.mu.Lock()
-	f.pod.Metadata.UID = "unexpected"
+	f.pod.UID = "unexpected"
 	f.mu.Unlock()
 	active, err := f.runner.DB.Active(t.Context())
 	if err != nil {

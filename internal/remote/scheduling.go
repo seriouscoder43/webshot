@@ -13,6 +13,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
 	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
+	corev1 "k8s.io/api/core/v1"
 )
 
 // Reconcile schedules pending jobs and checks Pods still awaiting results.
@@ -36,14 +37,14 @@ func (r *Runner) Reconcile(ctx context.Context, reservations []store.Reservation
 		}
 		p, found := pods[kube.Name(a.AttemptID)]
 		if a.Status == "running" {
-			if !found || p.Metadata.UID != a.PodUID || podStopped(p) {
+			if !found || string(p.UID) != a.PodUID || podStopped(p) {
 				ready = append(ready, a.JobID)
 				continue
 			}
-			if p.Status.Phase != "Pending" {
+			if p.Status.Phase != corev1.PodPending {
 				continue
 			}
-		} else if found && !a.Replacing && a.PodUID == p.Metadata.UID && a.PodUID != "" &&
+		} else if found && !a.Replacing && a.PodUID == string(p.UID) && a.PodUID != "" &&
 			!podStarted(p) && !podStopped(p) && r.Kube.Matches(p, r.Config.Crawler.JobTimeout()) {
 			continue
 		}
@@ -56,12 +57,12 @@ func (r *Runner) Reconcile(ctx context.Context, reservations []store.Reservation
 	return ready, errors.Join(failures...)
 }
 
-func podStarted(p kube.Pod) bool {
+func podStarted(p *corev1.Pod) bool {
 	return p.Spec.NodeName != "" && p.Status.StartTime != nil
 }
 
-func podStopped(p kube.Pod) bool {
-	return p.Metadata.DeletionTimestamp != nil || p.Status.Phase == "Failed" || p.Status.Phase == "Succeeded"
+func podStopped(p *corev1.Pod) bool {
+	return p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded
 }
 
 // advance handles one scheduling step. Another webshotd replica can resume
@@ -104,16 +105,16 @@ func (r *Runner) advance(ctx context.Context, reservation store.Reservation) err
 	if err != nil {
 		return err
 	}
-	if p.Metadata.UID == "" || (a.PodUID != "" && a.PodUID != p.Metadata.UID) {
+	if p.UID == "" || (a.PodUID != "" && a.PodUID != string(p.UID)) {
 		return failBeforeStart(ctx, lock, fmt.Errorf("capture Pod UID differs from the recorded UID"))
 	}
 	if err = r.recordPod(ctx, a, p); err != nil {
 		return err
 	}
-	a.PodUID = p.Metadata.UID
+	a.PodUID = string(p.UID)
 	if podStopped(p) {
 		if a.Deadline.IsZero() {
-			return failBeforeStart(ctx, lock, p.CaptureFailure())
+			return failBeforeStart(ctx, lock, kube.CaptureFailure(p))
 		}
 		return nil
 	}
@@ -187,16 +188,16 @@ func (r *Runner) createPod(ctx context.Context, a store.Attempt, lock *store.Att
 	return r.recordPod(ctx, a, p)
 }
 
-func (r *Runner) recordPod(ctx context.Context, a store.Attempt, p kube.Pod) error {
-	if a.PodUID == p.Metadata.UID && a.PodUID != "" {
+func (r *Runner) recordPod(ctx context.Context, a store.Attempt, p *corev1.Pod) error {
+	if a.PodUID == string(p.UID) && a.PodUID != "" {
 		return nil
 	}
-	if p.Metadata.UID == "" {
+	if p.UID == "" {
 		return fmt.Errorf("capture Pod has no UID")
 	}
 	n, err := sharedstate.New(r.DB.Shared).SetCapturePodUID(ctx, sharedstate.SetCapturePodUIDParams{
 		AttemptID: a.AttemptID,
-		PodUID:    p.Metadata.UID,
+		PodUID:    string(p.UID),
 	})
 	if err == nil && n != 1 {
 		return fmt.Errorf("capture Pod UID differs from the recorded UID")

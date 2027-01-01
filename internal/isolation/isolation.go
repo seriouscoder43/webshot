@@ -13,13 +13,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/kube"
-	"github.com/seriouscoder43/webshot/internal/store"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 type Config struct {
@@ -46,7 +46,7 @@ func (c client) request(
 	var err error
 
 	if body != nil {
-		data, err = json.Marshal(body)
+		data, err = json.Marshal(body, json.OmitZeroStructFields(method == http.MethodPost))
 		if err != nil {
 			return err
 		}
@@ -73,8 +73,8 @@ func (c client) request(
 	)
 	req.Header.Set("Content-Type", "application/json")
 
-	if method == "PATCH" {
-		req.Header.Set("Content-Type", "application/merge-patch+json")
+	if method == http.MethodPatch {
+		req.Header.Set("Content-Type", string(types.MergePatchType))
 	}
 
 	resp, err := c.http.Do(req)
@@ -89,12 +89,9 @@ func (c client) request(
 		if resp.StatusCode == http.StatusForbidden && method == http.MethodPost && path == probePath {
 			// Kubernetes uses Forbidden for both admission and authorization.
 			// Only the Status message identifies the quota that was exceeded.
-			var status struct {
-				Reason  string `json:"reason"`
-				Message string `json:"message"`
-			}
+			var status metav1.Status
 			if json.UnmarshalRead(io.LimitReader(resp.Body, 16<<10), &status) == nil {
-				e.probeQuota = status.Reason == "Forbidden" && strings.Contains(status.Message, "exceeded quota: probe-budget,")
+				e.probeQuota = status.Reason == metav1.StatusReasonForbidden && strings.Contains(status.Message, "exceeded quota: probe-budget,")
 			}
 		}
 		return e
@@ -130,67 +127,37 @@ func resolve(ctx context.Context, endpoint string) (string, error) {
 func (c client) probe(
 	ctx context.Context,
 	s Config,
-	n node,
+	n *corev1.Node,
 	args []string,
 	deadline bool,
 ) error {
-	pod := kube.Manifest(
-		capture.Config{
-			Image:          s.Image,
-			Generation:     s.Generation,
-			SeccompProfile: s.SeccompProfile,
-			ScratchMiB:     s.ScratchMiB,
-		},
-		store.Attempt{},
-		60*time.Second,
-	)
-	meta := pod["metadata"].(map[string]any)
 	stage := "restrictions"
+	lifetime := time.Minute
 	if deadline {
 		stage = "termination"
+		lifetime = 5 * time.Second
 	}
 	// After a restart the verifier can find the same probe by name if the
 	// node, boot, verification generation and probe stage still match.
-	name := fmt.Sprintf("isolation-%x", sha256.Sum256([]byte(n.identity()+s.Generation+stage)))[:42]
-	meta["name"] = name
-	meta["labels"] = map[string]string{"program": "captured", "webshot-probe": "true"}
-	spec := pod["spec"].(map[string]any)
-	delete(spec["nodeSelector"].(map[string]string), "webshot.io/capture-isolation")
-	affinity := spec["affinity"].(map[string]any)["nodeAffinity"].(map[string]any)
-	required := affinity["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any)
-	terms := required["nodeSelectorTerms"].([]any)
-	terms[0].(map[string]any)["matchFields"] = []any{map[string]any{
-		"key": "metadata.name", "operator": "In", "values": []string{n.Metadata.Name},
-	}}
-	// Probe Pods omit the attempt Secret and all capture Pod volumes.
-	delete(spec, "volumes")
-	container := spec["containers"].([]any)[0].(map[string]any)
-	delete(container, "volumeMounts")
-	container["args"] = args
-
-	if deadline {
-		spec["activeDeadlineSeconds"] = 5
-	}
-
+	name := fmt.Sprintf("isolation-%x", sha256.Sum256([]byte(nodeIdentity(n)+s.Generation+stage)))[:42]
 	path := probePath + "/" + name
-	var existing kube.Pod
+	var existing corev1.Pod
 	if err := c.request(ctx, "GET", path, nil, &existing); err != nil {
 		var e *httpError
 		if !errors.As(err, &e) || e.status != http.StatusNotFound {
 			return err
 		}
-		var pods podList
+		var pods corev1.PodList
 		if err := c.request(ctx, "GET", probePath, nil, &pods); err != nil {
 			return err
 		}
-		for _, prior := range pods.Items {
-			if !prior.Terminated() {
-				return fmt.Errorf("probe %s has unconfirmed termination", prior.Metadata.Name)
-			}
-			if err := c.deleteProbe(ctx, prior); err != nil {
+		for i := range pods.Items {
+			if err := c.deleteProbe(ctx, &pods.Items[i]); err != nil {
 				return err
 			}
 		}
+		cfg := kube.PodConfig{Image: s.Image, SeccompProfile: s.SeccompProfile, ScratchMiB: s.ScratchMiB}
+		pod := cfg.ProbePod(name, n.Name, args, lifetime)
 		if err := c.createProbe(ctx, pod); err != nil {
 			return err
 		}
@@ -201,18 +168,18 @@ func (c client) probe(
 	defer ticker.Stop()
 
 	for {
-		var p kube.Pod
+		var p corev1.Pod
 
 		if err := c.request(ctx, "GET", path, nil, &p); err != nil {
 			return err
 		}
 
-		if p.Terminated() {
-			valid := p.Status.Phase == "Succeeded"
+		if kube.Terminated(&p) {
+			valid := p.Status.Phase == corev1.PodSucceeded
 
 			if deadline {
 				// A deadline failure must also report the runtime's SIGKILL exit status.
-				valid = p.Status.Phase == "Failed" && p.Status.Reason == "DeadlineExceeded"
+				valid = p.Status.Phase == corev1.PodFailed && p.Status.Reason == "DeadlineExceeded"
 
 				for _, cs := range p.Status.ContainerStatuses {
 					valid = valid && cs.State.Terminated.ExitCode == 137
@@ -220,17 +187,17 @@ func (c client) probe(
 			}
 
 			if !valid {
-				if err := c.deleteProbe(ctx, p); err != nil {
+				if err := c.deleteProbe(ctx, &p); err != nil {
 					return err
 				}
 				return fmt.Errorf(
 					"isolation probe %s failed on %s",
 					name,
-					n.Metadata.Name,
+					n.Name,
 				)
 			}
 
-			return c.deleteProbe(ctx, p)
+			return c.deleteProbe(ctx, &p)
 		}
 
 		select {
@@ -257,10 +224,6 @@ func (e *httpError) Error() string {
 
 const probePath = "/api/v1/namespaces/webshot-probe/pods"
 
-type podList struct {
-	Items []kube.Pod `json:"items"`
-}
-
 func probeQuotaExceeded(err error) bool {
 	e, ok := errors.AsType[*httpError](err)
 	return ok && e.probeQuota
@@ -268,7 +231,7 @@ func probeQuotaExceeded(err error) bool {
 
 // A deleted probe may still count against probe-budget until Kubernetes
 // updates quota usage. Retry only a definitive rejection of this Pod.
-func (c client) createProbe(ctx context.Context, pod map[string]any) error {
+func (c client) createProbe(ctx context.Context, pod *corev1.Pod) error {
 	err := c.request(ctx, http.MethodPost, probePath, pod, nil)
 	if !probeQuotaExceeded(err) {
 		return err
@@ -289,18 +252,15 @@ func (c client) createProbe(ctx context.Context, pod map[string]any) error {
 	}
 }
 
-func (c client) deleteProbe(ctx context.Context, p kube.Pod) error {
-	if !p.Terminated() {
-		return fmt.Errorf("probe %s has unconfirmed termination", p.Metadata.Name)
+func (c client) deleteProbe(ctx context.Context, p *corev1.Pod) error {
+	if !kube.Terminated(p) {
+		return fmt.Errorf("probe %s has unconfirmed termination", p.Name)
 	}
-	path := probePath + "/" + p.Metadata.Name
-	finalizers := slices.DeleteFunc(slices.Clone(p.Metadata.Finalizers), func(f string) bool {
-		return f == "webshot.io/termination"
-	})
-	if err := c.request(ctx, "PATCH", path, map[string]any{"metadata": map[string]any{
-		"uid": p.Metadata.UID, "resourceVersion": p.Metadata.ResourceVersion, "finalizers": finalizers,
-	}}, nil); err != nil {
+	path := probePath + "/" + p.Name
+	if err := c.request(ctx, "PATCH", path, kube.FinalizerPatch(p), nil); err != nil {
 		return err
 	}
-	return c.request(ctx, "DELETE", path, map[string]any{"preconditions": map[string]string{"uid": p.Metadata.UID}}, nil)
+	return c.request(ctx, "DELETE", path, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &p.UID},
+	}, nil)
 }

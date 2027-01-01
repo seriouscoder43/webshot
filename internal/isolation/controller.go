@@ -14,128 +14,87 @@ import (
 
 	"github.com/seriouscoder43/webshot/internal/config"
 	"github.com/seriouscoder43/webshot/internal/kube"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
-	eligibility = "webshot.io/capture-isolation"
-
 	verificationLifetime = 10 * time.Minute
 	verificationTimeout  = 2 * time.Minute
 	renewAfter           = verificationLifetime - verificationTimeout
 )
 
-type node struct {
-	Metadata struct {
-		Name            string            `json:"name"`
-		UID             string            `json:"uid"`
-		ResourceVersion string            `json:"resourceVersion"`
-		Labels          map[string]string `json:"labels"`
-	} `json:"metadata"`
-	Status struct {
-		NodeInfo struct {
-			BootID       string `json:"bootID"`
-			Architecture string `json:"architecture"`
-			OS           string `json:"operatingSystem"`
-		} `json:"nodeInfo"`
-		Conditions []condition `json:"conditions"`
-		Addresses  []struct {
-			Type    string `json:"type"`
-			Address string `json:"address"`
-		} `json:"addresses"`
-	} `json:"status"`
-}
-
-type condition struct {
-	Type   string `json:"type"`
-	Status string `json:"status"`
-}
-
-func ready(conditions []condition) bool {
-	return slices.ContainsFunc(conditions, func(c condition) bool {
-		return c.Type == "Ready" && c.Status == "True"
+func nodeReady(n *corev1.Node) bool {
+	return slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
+		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
 	})
 }
 
-func (n node) designated() bool {
-	return n.Metadata.Labels["webshot.io/capture-node"] == "true"
+func designated(n *corev1.Node) bool {
+	return n.Labels[kube.CaptureNodeLabel] == "true"
 }
 
-func (n node) supported() bool {
+func supported(n *corev1.Node) bool {
 	arch := n.Status.NodeInfo.Architecture
-	return n.Metadata.UID != "" && n.Status.NodeInfo.BootID != "" &&
-		n.Status.NodeInfo.OS == "linux" && n.Metadata.Labels["kubernetes.io/os"] == "linux" &&
-		n.Metadata.Labels["kubernetes.io/arch"] == arch && (arch == "amd64" || arch == "arm64")
+	return n.UID != "" && n.Status.NodeInfo.BootID != "" &&
+		n.Status.NodeInfo.OperatingSystem == "linux" && n.Labels[corev1.LabelOSStable] == "linux" &&
+		n.Labels[corev1.LabelArchStable] == arch && (arch == "amd64" || arch == "arm64")
 }
 
-// identity scopes a probe result to this Kubernetes node and its current boot
+// nodeIdentity scopes a probe result to this Kubernetes node and its current boot
 // and architecture. A replacement or reboot requires verification again.
-func (n node) identity() string {
-	return n.Metadata.UID + "/" + n.Status.NodeInfo.BootID + "/" + n.Status.NodeInfo.Architecture
+func nodeIdentity(n *corev1.Node) string {
+	return string(n.UID) + "/" + n.Status.NodeInfo.BootID + "/" + n.Status.NodeInfo.Architecture
 }
 
-func (c client) nodes(ctx context.Context) ([]node, error) {
-	var list struct {
-		Items []node `json:"items"`
-	}
+func (c client) nodes(ctx context.Context) ([]*corev1.Node, error) {
+	var list corev1.NodeList
 	if err := c.request(ctx, "GET", "/api/v1/nodes", nil, &list); err != nil {
 		return nil, err
 	}
-	return list.Items, nil
+	nodes := make([]*corev1.Node, len(list.Items))
+	for i := range list.Items {
+		nodes[i] = &list.Items[i]
+	}
+	return nodes, nil
 }
 
 // label requires the observed UID and resource version so an observation
 // cannot update a replacement node or overwrite a newer revision.
-func (c client) label(ctx context.Context, n node, generation any) error {
-	return c.request(
-		ctx,
-		"PATCH",
-		"/api/v1/nodes/"+n.Metadata.Name,
-		map[string]any{"metadata": map[string]any{
-			"uid":             n.Metadata.UID,
-			"resourceVersion": n.Metadata.ResourceVersion,
-			"labels":          map[string]any{eligibility: generation},
-		}},
-		nil,
-	)
+func (c client) label(ctx context.Context, n *corev1.Node, generation *string) error {
+	var patch struct {
+		Metadata struct {
+			UID             types.UID          `json:"uid"`
+			ResourceVersion string             `json:"resourceVersion"`
+			Labels          map[string]*string `json:"labels"`
+		} `json:"metadata"`
+	}
+	patch.Metadata.UID = n.UID
+	patch.Metadata.ResourceVersion = n.ResourceVersion
+	// A null label value removes only the eligibility label.
+	patch.Metadata.Labels = map[string]*string{kube.IsolationLabel: generation}
+	return c.request(ctx, "PATCH", "/api/v1/nodes/"+n.Name, patch, nil)
 }
 
 // prepared checks that each node's webshot-profile Pod is ready and uses
 // the expected prepare-node image and seccomp profile.
 func (c client) prepared(ctx context.Context, s Config) (map[string]bool, error) {
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Annotations       map[string]string `json:"annotations"`
-				DeletionTimestamp *time.Time        `json:"deletionTimestamp"`
-				OwnerReferences   []struct {
-					Kind string `json:"kind"`
-					Name string `json:"name"`
-				} `json:"ownerReferences"`
-			} `json:"metadata"`
-			Spec struct {
-				NodeName   string `json:"nodeName"`
-				Containers []struct {
-					Image string `json:"image"`
-				} `json:"containers"`
-			} `json:"spec"`
-			Status struct {
-				Conditions []condition `json:"conditions"`
-			} `json:"status"`
-		} `json:"items"`
-	}
+	var list corev1.PodList
 	if err := c.request(ctx, "GET", "/api/v1/namespaces/webshot-node-preparation/pods?labelSelector=program%3Dprepare-node", nil, &list); err != nil {
 		return nil, err
 	}
 	result := map[string]bool{}
-	for _, p := range list.Items {
-		owned := slices.ContainsFunc(p.Metadata.OwnerReferences, func(o struct {
-			Kind string `json:"kind"`
-			Name string `json:"name"`
-		}) bool {
+	for i := range list.Items {
+		p := &list.Items[i]
+		owned := slices.ContainsFunc(p.OwnerReferences, func(o metav1.OwnerReference) bool {
 			return o.Kind == "DaemonSet" && o.Name == "webshot-profile"
 		})
-		if owned && p.Metadata.DeletionTimestamp == nil && ready(p.Status.Conditions) &&
-			p.Metadata.Annotations["webshot.io/seccomp-profile"] == s.SeccompProfile &&
+		ready := slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		})
+		if owned && p.DeletionTimestamp == nil && ready &&
+			p.Annotations["webshot.io/seccomp-profile"] == s.SeccompProfile &&
 			len(p.Spec.Containers) == 1 && p.Spec.Containers[0].Image == s.PrepareImage {
 			result[p.Spec.NodeName] = true
 		}
@@ -166,7 +125,7 @@ type verified struct {
 }
 
 type outcome struct {
-	node node
+	node *corev1.Node
 	err  error
 }
 
@@ -176,7 +135,7 @@ type controller struct {
 	passed   map[string]verified
 	started  bool
 	initial  bool
-	busy     *node
+	busy     *corev1.Node
 	cancel   context.CancelFunc
 	results  chan outcome
 	retryAt  time.Time
@@ -198,7 +157,7 @@ func (v *controller) finish(result outcome) {
 		return
 	}
 	v.cancelProbe()
-	name := result.node.Metadata.Name
+	name := result.node.Name
 	if result.err != nil {
 		// The next step runs immediately and removes the eligibility label.
 		delete(v.passed, name)
@@ -206,7 +165,7 @@ func (v *controller) finish(result outcome) {
 		slog.Error("node isolation verification failed", "node", name, "error", result.err)
 		return
 	}
-	v.passed[name] = verified{result.node.identity(), time.Now()}
+	v.passed[name] = verified{nodeIdentity(result.node), time.Now()}
 	slog.Info("node isolation verified", "node", name, "generation", v.settings.Generation)
 }
 
@@ -235,7 +194,7 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 		// Eligibility persists in Kubernetes but probe results live in this
 		// process. Revoke the old labels before starting verification again.
 		for _, n := range nodes {
-			if n.Metadata.Labels[eligibility] != "" {
+			if n.Labels[kube.IsolationLabel] != "" {
 				if err := v.client.label(ctx, n, nil); err != nil {
 					return false, err
 				}
@@ -244,48 +203,48 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 		v.started = true
 		return false, nil
 	}
-	slices.SortFunc(nodes, func(a, b node) int {
-		return strings.Compare(a.Metadata.Name, b.Metadata.Name)
+	slices.SortFunc(nodes, func(a, b *corev1.Node) int {
+		return strings.Compare(a.Name, b.Name)
 	})
 	installed, installErr := v.client.prepared(ctx, v.settings)
-	var candidate *node
+	var candidate *corev1.Node
 	allPassed := true
 	count := 0
 	seen := map[string]bool{}
 	for _, n := range nodes {
-		seen[n.Metadata.Name] = true
-		if n.designated() {
+		seen[n.Name] = true
+		if designated(n) {
 			count++
 		}
-		usable := n.designated() && n.supported() && ready(n.Status.Conditions) && installed[n.Metadata.Name]
-		p, ok := v.passed[n.Metadata.Name]
+		usable := designated(n) && supported(n) && nodeReady(n) && installed[n.Name]
+		p, ok := v.passed[n.Name]
 		age := time.Since(p.at)
-		valid := usable && ok && p.identity == n.identity() && age < verificationLifetime
+		valid := usable && ok && p.identity == nodeIdentity(n) && age < verificationLifetime
 		if !valid {
 			// Drop the cached pass on loss of readiness or preparation so
 			// regaining readiness requires a fresh probe.
-			delete(v.passed, n.Metadata.Name)
-			if v.busy != nil && v.busy.Metadata.Name == n.Metadata.Name && (!usable || v.busy.identity() != n.identity()) {
+			delete(v.passed, n.Name)
+			if v.busy != nil && v.busy.Name == n.Name && (!usable || nodeIdentity(v.busy) != nodeIdentity(n)) {
 				v.cancelProbe()
 			}
-			if n.Metadata.Labels[eligibility] != "" {
+			if n.Labels[kube.IsolationLabel] != "" {
 				if err := v.client.label(ctx, n, nil); err != nil {
 					return false, err
 				}
 			}
-			if n.designated() {
+			if designated(n) {
 				allPassed = false
 			}
-		} else if !v.initial && n.Metadata.Labels[eligibility] != v.settings.Generation {
-			if err := v.client.label(ctx, n, v.settings.Generation); err != nil {
+		} else if !v.initial && n.Labels[kube.IsolationLabel] != v.settings.Generation {
+			if err := v.client.label(ctx, n, &v.settings.Generation); err != nil {
 				return false, err
 			}
 		}
 		// Share the round-robin queue with renewals. Starting a probe neither
 		// invalidates the current pass nor extends its lifetime.
 		if usable && (!valid || (!v.initial && age >= renewAfter)) {
-			if candidate == nil || (candidate.Metadata.Name <= v.lastNode && n.Metadata.Name > v.lastNode) {
-				candidate = &n
+			if candidate == nil || (candidate.Name <= v.lastNode && n.Name > v.lastNode) {
+				candidate = n
 			}
 		}
 	}
@@ -294,15 +253,15 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 			delete(v.passed, name)
 		}
 	}
-	if v.busy != nil && !seen[v.busy.Metadata.Name] {
+	if v.busy != nil && !seen[v.busy.Name] {
 		v.cancelProbe()
 	}
 	if allPassed && count > 0 && v.initial {
 		// Wait for every designated node before granting initial eligibility.
 		// Later renewals can proceed independently for each node.
 		for _, n := range nodes {
-			if n.designated() {
-				if err := v.client.label(ctx, n, v.settings.Generation); err != nil {
+			if designated(n) {
+				if err := v.client.label(ctx, n, &v.settings.Generation); err != nil {
 					return false, err
 				}
 			}
@@ -310,10 +269,11 @@ func (v *controller) step(ctx context.Context) (bool, error) {
 		v.initial = false
 	}
 	if candidate != nil && v.busy == nil && !time.Now().Before(v.retryAt) {
-		n := *candidate
+		// Avoid retaining the whole NodeList while a probe is running.
+		n := new(*candidate)
 		work, cancel := context.WithTimeout(ctx, verificationTimeout)
-		v.busy, v.cancel = &n, cancel
-		v.lastNode = n.Metadata.Name
+		v.busy, v.cancel = n, cancel
+		v.lastNode = n.Name
 		go func() {
 			err := v.client.verify(work, v.settings, n)
 			v.results <- outcome{n, err}
@@ -391,9 +351,9 @@ func Wait(ctx context.Context, path string) error {
 		}
 		count, valid := 0, true
 		for _, n := range nodes {
-			if n.designated() {
+			if designated(n) {
 				count++
-				valid = valid && n.supported() && ready(n.Status.Conditions) && installed[n.Metadata.Name] && n.Metadata.Labels[eligibility] == s.Generation
+				valid = valid && supported(n) && nodeReady(n) && installed[n.Name] && n.Labels[kube.IsolationLabel] == s.Generation
 			}
 		}
 		if count > 0 && valid {
@@ -409,17 +369,17 @@ func Wait(ctx context.Context, path string) error {
 
 // verify checks the kubelet's PID ceiling, then runs separate probes for
 // isolation restrictions and forced deadline termination on the node.
-func (c client) verify(ctx context.Context, s Config, n node) error {
+func (c client) verify(ctx context.Context, s Config, n *corev1.Node) error {
 	var cfg struct {
 		Kubelet struct {
 			PIDs int64 `json:"podPidsLimit"`
 		} `json:"kubeletconfig"`
 	}
-	if err := c.request(ctx, "GET", "/api/v1/nodes/"+n.Metadata.Name+"/proxy/configz", nil, &cfg); err != nil {
+	if err := c.request(ctx, "GET", "/api/v1/nodes/"+n.Name+"/proxy/configz", nil, &cfg); err != nil {
 		return err
 	}
 	if cfg.Kubelet.PIDs <= 0 || cfg.Kubelet.PIDs > 256 {
-		return fmt.Errorf("node %s requires podPidsLimit in 1..256", n.Metadata.Name)
+		return fmt.Errorf("node %s requires podPidsLimit in 1..256", n.Name)
 	}
 	proxy, err := resolve(ctx, "egressd.webshot.svc:8080")
 	if err != nil {
@@ -463,7 +423,7 @@ func (c client) verify(ctx context.Context, s Config, n node) error {
 		args = append(args, "--deny-tcp", b)
 	}
 	for _, a := range n.Status.Addresses {
-		if a.Type == "InternalIP" {
+		if a.Type == corev1.NodeInternalIP {
 			args = append(args, "--deny-tcp", net.JoinHostPort(a.Address, "10250"))
 		}
 	}

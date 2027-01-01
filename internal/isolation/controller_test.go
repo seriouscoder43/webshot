@@ -8,25 +8,30 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/seriouscoder43/webshot/internal/kube"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
-func captureNode(name, arch string) node {
-	var n node
-	n.Metadata.Name = name
-	n.Metadata.UID = name + "-uid"
-	n.Metadata.ResourceVersion = "1"
-	n.Metadata.Labels = map[string]string{
+func captureNode(name, arch string) *corev1.Node {
+	n := new(corev1.Node)
+	n.Name = name
+	n.UID = types.UID(name + "-uid")
+	n.ResourceVersion = "1"
+	n.Labels = map[string]string{
 		"kubernetes.io/os": "linux", "kubernetes.io/arch": arch,
 		"webshot.io/capture-node": "true",
 	}
-	n.Status.NodeInfo.OS = "linux"
+	n.Status.NodeInfo.OperatingSystem = "linux"
 	n.Status.NodeInfo.Architecture = arch
 	n.Status.NodeInfo.BootID = "boot-1"
-	n.Status.Conditions = []condition{{Type: "Ready", Status: "True"}}
+	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 	return n
 }
 
-func testController(t *testing.T, nodes []node, installed map[string]bool) (*controller, func() bool) {
+func testController(t *testing.T, nodes []*corev1.Node, installed map[string]bool) (*controller, func() bool) {
 	t.Helper()
 	s := Config{Generation: strings.Repeat("a", 40), SeccompProfile: "profile", PrepareImage: "prepare"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,42 +39,51 @@ func testController(t *testing.T, nodes []node, installed map[string]bool) (*con
 		case r.Method == "PATCH":
 			var patch struct {
 				Metadata struct {
-					Labels map[string]*string `json:"labels"`
+					UID             types.UID          `json:"uid"`
+					ResourceVersion string             `json:"resourceVersion"`
+					Labels          map[string]*string `json:"labels"`
 				} `json:"metadata"`
 			}
 			if err := json.UnmarshalRead(r.Body, &patch); err != nil {
 				t.Error(err)
 			}
 			name := strings.TrimPrefix(r.URL.Path, "/api/v1/nodes/")
-			for i := range nodes {
-				if nodes[i].Metadata.Name == name {
-					value := patch.Metadata.Labels[eligibility]
-					delete(nodes[i].Metadata.Labels, eligibility)
+			for _, n := range nodes {
+				if n.Name == name {
+					value, present := patch.Metadata.Labels[kube.IsolationLabel]
+					if patch.Metadata.UID != n.UID || patch.Metadata.ResourceVersion != n.ResourceVersion ||
+						!present || len(patch.Metadata.Labels) != 1 || r.Header.Get("Content-Type") != string(types.MergePatchType) {
+						t.Errorf("unexpected label patch: %+v", patch)
+					}
+					delete(n.Labels, kube.IsolationLabel)
 					if value != nil {
-						nodes[i].Metadata.Labels[eligibility] = *value
+						n.Labels[kube.IsolationLabel] = *value
 					}
 				}
 			}
 		case r.URL.Path == "/api/v1/nodes":
-			json.MarshalWrite(w, map[string]any{"items": nodes})
+			var list corev1.NodeList
+			for _, n := range nodes {
+				list.Items = append(list.Items, *n)
+			}
+			json.MarshalWrite(w, &list)
 		case strings.HasSuffix(r.URL.Path, "/proxy/configz"):
 			// Fail the PID check before the verifier needs cluster DNS.
 			w.Write([]byte(`{"kubeletconfig":{"podPidsLimit":257}}`))
 		case r.URL.Path == "/api/v1/namespaces/webshot-node-preparation/pods":
-			var pods []any
+			var pods corev1.PodList
 			for name, ok := range installed {
 				if ok {
-					pods = append(pods, map[string]any{
-						"metadata": map[string]any{
-							"annotations":     map[string]string{"webshot.io/seccomp-profile": s.SeccompProfile},
-							"ownerReferences": []any{map[string]string{"kind": "DaemonSet", "name": "webshot-profile"}},
-						},
-						"spec":   map[string]any{"nodeName": name, "containers": []any{map[string]string{"image": s.PrepareImage}}},
-						"status": map[string]any{"conditions": []condition{{Type: "Ready", Status: "True"}}},
-					})
+					var p corev1.Pod
+					p.Annotations = map[string]string{"webshot.io/seccomp-profile": s.SeccompProfile}
+					p.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet", Name: "webshot-profile"}}
+					p.Spec.NodeName = name
+					p.Spec.Containers = []corev1.Container{{Image: s.PrepareImage}}
+					p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+					pods.Items = append(pods.Items, p)
 				}
 			}
-			json.MarshalWrite(w, map[string]any{"items": pods})
+			json.MarshalWrite(w, &pods)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 			http.Error(w, "unexpected request", 500)
@@ -92,67 +106,67 @@ func testController(t *testing.T, nodes []node, installed map[string]bool) (*con
 }
 
 func TestNodeLifecycle(t *testing.T) {
-	nodes := []node{captureNode("intel", "amd64"), captureNode("arm", "arm64")}
+	nodes := []*corev1.Node{captureNode("intel", "amd64"), captureNode("arm", "arm64")}
 	installed := map[string]bool{"intel": true, "arm": true}
 	v, step := testController(t, nodes, installed)
 	s := v.settings
 	// Supply probe results directly while testing label changes.
-	v.busy = &node{}
-	nodes[0].Metadata.Labels[eligibility] = "old-generation"
-	if step() || nodes[0].Metadata.Labels[eligibility] != "" {
+	v.busy = &corev1.Node{}
+	nodes[0].Labels[kube.IsolationLabel] = "old-generation"
+	if step() || nodes[0].Labels[kube.IsolationLabel] != "" {
 		t.Fatal("startup did not revoke prior eligibility")
 	}
-	v.passed["intel"] = verified{nodes[0].identity(), time.Now()}
-	if step() || nodes[0].Metadata.Labels[eligibility] != "" {
+	v.passed["intel"] = verified{nodeIdentity(nodes[0]), time.Now()}
+	if step() || nodes[0].Labels[kube.IsolationLabel] != "" {
 		t.Fatal("nodes became eligible before both architectures passed verification")
 	}
-	v.passed["arm"] = verified{nodes[1].identity(), time.Now()}
-	if !step() || nodes[0].Metadata.Labels[eligibility] != s.Generation || nodes[1].Metadata.Labels[eligibility] != s.Generation {
+	v.passed["arm"] = verified{nodeIdentity(nodes[1]), time.Now()}
+	if !step() || nodes[0].Labels[kube.IsolationLabel] != s.Generation || nodes[1].Labels[kube.IsolationLabel] != s.Generation {
 		t.Fatal("verified nodes of both architectures should be eligible")
 	}
 	nodes[1].Status.NodeInfo.BootID = "boot-2"
-	if step() || nodes[1].Metadata.Labels[eligibility] != "" || nodes[0].Metadata.Labels[eligibility] != s.Generation {
+	if step() || nodes[1].Labels[kube.IsolationLabel] != "" || nodes[0].Labels[kube.IsolationLabel] != s.Generation {
 		t.Fatal("reboot did not revoke only the changed node")
 	}
-	v.passed["arm"] = verified{nodes[1].identity(), time.Now()}
-	if !step() || nodes[1].Metadata.Labels[eligibility] != s.Generation {
+	v.passed["arm"] = verified{nodeIdentity(nodes[1]), time.Now()}
+	if !step() || nodes[1].Labels[kube.IsolationLabel] != s.Generation {
 		t.Fatal("rebooted node did not regain eligibility after verification")
 	}
 	installed["arm"] = false
-	if step() || nodes[1].Metadata.Labels[eligibility] != "" {
+	if step() || nodes[1].Labels[kube.IsolationLabel] != "" {
 		t.Fatal("prepare-node failure did not revoke eligibility")
 	}
 	installed["arm"] = true
-	v.passed["arm"] = verified{nodes[1].identity(), time.Now().Add(-11 * time.Minute)}
-	nodes[1].Metadata.Labels[eligibility] = s.Generation
-	if step() || nodes[1].Metadata.Labels[eligibility] != "" {
+	v.passed["arm"] = verified{nodeIdentity(nodes[1]), time.Now().Add(-11 * time.Minute)}
+	nodes[1].Labels[kube.IsolationLabel] = s.Generation
+	if step() || nodes[1].Labels[kube.IsolationLabel] != "" {
 		t.Fatal("expired verification retained eligibility")
 	}
 	nodes[1].Status.Conditions[0].Status = "False"
-	v.passed["arm"] = verified{nodes[1].identity(), time.Now()}
-	nodes[1].Metadata.Labels[eligibility] = s.Generation
-	if step() || nodes[1].Metadata.Labels[eligibility] != "" {
+	v.passed["arm"] = verified{nodeIdentity(nodes[1]), time.Now()}
+	nodes[1].Labels[kube.IsolationLabel] = s.Generation
+	if step() || nodes[1].Labels[kube.IsolationLabel] != "" {
 		t.Fatal("unready node retained eligibility")
 	}
-	nodes[0].Metadata.Labels["webshot.io/capture-node"] = "false"
-	if step() || nodes[0].Metadata.Labels[eligibility] != "" {
+	nodes[0].Labels["webshot.io/capture-node"] = "false"
+	if step() || nodes[0].Labels[kube.IsolationLabel] != "" {
 		t.Fatal("removed capture designation retained eligibility")
 	}
 }
 
 func TestRenewal(t *testing.T) {
-	nodes := []node{captureNode("intel", "amd64")}
-	n := &nodes[0]
+	nodes := []*corev1.Node{captureNode("intel", "amd64")}
+	n := nodes[0]
 	v, step := testController(t, nodes, map[string]bool{"intel": true})
 	v.started, v.initial = true, false
-	n.Metadata.Labels[eligibility] = v.settings.Generation
-	v.passed["intel"] = verified{n.identity(), time.Now().Add(-7 * time.Minute)}
+	n.Labels[kube.IsolationLabel] = v.settings.Generation
+	v.passed["intel"] = verified{nodeIdentity(n), time.Now().Add(-7 * time.Minute)}
 	if !step() || v.busy != nil {
 		t.Fatal("renewal started early")
 	}
-	old := verified{n.identity(), time.Now().Add(-8 * time.Minute)}
+	old := verified{nodeIdentity(n), time.Now().Add(-8 * time.Minute)}
 	v.passed["intel"] = old
-	if !step() || v.busy == nil || n.Metadata.Labels[eligibility] != v.settings.Generation || v.passed["intel"] != old {
+	if !step() || v.busy == nil || n.Labels[kube.IsolationLabel] != v.settings.Generation || v.passed["intel"] != old {
 		t.Fatal("renewal should start with the previous pass and label intact")
 	}
 	select {
@@ -164,7 +178,7 @@ func TestRenewal(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("renewal did not finish")
 	}
-	if step() || n.Metadata.Labels[eligibility] != "" || v.busy != nil {
+	if step() || n.Labels[kube.IsolationLabel] != "" || v.busy != nil {
 		t.Fatal("failed renewal should revoke eligibility before retrying")
 	}
 }
@@ -173,7 +187,7 @@ func TestPendingRenewal(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		age      time.Duration
-		ready    string
+		ready    corev1.ConditionStatus
 		eligible bool
 	}{
 		{"valid pass", 9 * time.Minute, "True", true},
@@ -181,29 +195,29 @@ func TestPendingRenewal(t *testing.T) {
 		{"readiness lost", 9 * time.Minute, "False", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			nodes := []node{captureNode("intel", "amd64")}
-			n := &nodes[0]
+			nodes := []*corev1.Node{captureNode("intel", "amd64")}
+			n := nodes[0]
 			v, step := testController(t, nodes, map[string]bool{"intel": true})
 			v.started, v.initial = true, false
-			n.Metadata.Labels[eligibility] = v.settings.Generation
-			v.passed["intel"] = verified{n.identity(), time.Now().Add(-tc.age)}
+			n.Labels[kube.IsolationLabel] = v.settings.Generation
+			v.passed["intel"] = verified{nodeIdentity(n), time.Now().Add(-tc.age)}
 			v.busy, v.cancel = n, func() {}
 			n.Status.Conditions[0].Status = tc.ready
 			healthy := step()
-			labeled := n.Metadata.Labels[eligibility] == v.settings.Generation
+			labeled := n.Labels[kube.IsolationLabel] == v.settings.Generation
 			if healthy != tc.eligible || labeled != tc.eligible {
 				t.Fatal("incorrect eligibility while renewal was in progress")
 			}
 			n.Status.Conditions[0].Status = "True"
 			before := time.Now()
-			v.finish(outcome{node: *n})
+			v.finish(outcome{node: n})
 			if tc.ready == "False" {
 				if _, ok := v.passed["intel"]; ok {
 					t.Fatal("a cancelled renewal restored a stale pass")
 				}
 				return
 			}
-			if !step() || n.Metadata.Labels[eligibility] != v.settings.Generation || v.passed["intel"].at.Before(before) || v.busy != nil {
+			if !step() || n.Labels[kube.IsolationLabel] != v.settings.Generation || v.passed["intel"].at.Before(before) || v.busy != nil {
 				t.Fatal("successful renewal did not grant a fresh pass")
 			}
 		})
@@ -227,13 +241,13 @@ func TestNextCheck(t *testing.T) {
 func TestUnsupportedNodes(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64", "386", "arm", "riscv64", ""} {
 		n := captureNode("node", arch)
-		if n.supported() != (arch == "amd64" || arch == "arm64") {
+		if supported(n) != (arch == "amd64" || arch == "arm64") {
 			t.Fatalf("incorrect supported architecture: %s", arch)
 		}
 	}
 	n := captureNode("node", "amd64")
-	n.Metadata.Labels["kubernetes.io/arch"] = "arm64"
-	if n.supported() {
+	n.Labels["kubernetes.io/arch"] = "arm64"
+	if supported(n) {
 		t.Fatal("mismatched architecture was accepted")
 	}
 }
