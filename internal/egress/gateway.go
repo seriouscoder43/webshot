@@ -902,19 +902,23 @@ func readRequest(r *bufio.Reader) (*http.Request, error) {
 	}
 }
 
-// ReadRequest accepts spaces in field names. Check the original lines first.
+// ReadRequest accepts spaces in field names and drops Content-Length
+// when decoding chunked bodies. Check the original lines first.
 func validTunnelHeader(head []byte) bool {
 	requestLine, fields, _ := bytes.Cut(head, []byte("\n"))
 	if !bytes.HasSuffix(requestLine, []byte("\r")) {
 		return false
 	}
+	var length, transfer bool
 	for line := range bytes.Lines(fields) {
 		name, _, ok := bytes.Cut(line, []byte(":"))
 		if !ok || !bytes.HasSuffix(line, []byte("\r\n")) || !httpguts.ValidHeaderFieldName(string(name)) {
 			return false
 		}
+		length = length || bytes.EqualFold(name, []byte("Content-Length"))
+		transfer = transfer || bytes.EqualFold(name, []byte("Transfer-Encoding"))
 	}
-	return true
+	return !length || !transfer
 }
 
 // ValidateFixture ensures fixture exceptions cannot become wildcard proxy routes.
