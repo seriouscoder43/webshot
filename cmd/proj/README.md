@@ -1,8 +1,9 @@
 # Project tasks
 
 Run `devenv tasks run` with a task name from the repository root.
-`devenv.nix` defines the task dependencies. For help with `proj`, run
-`go run ./cmd/proj help` in the development shell.
+`devenv.nix` defines the task dependencies. In the development shell,
+run `go run ./cmd/proj help` to list commands and
+`go run ./cmd/proj COMMAND --help` to see a command's flags and arguments.
 
 For individual tests and fixture options, see `integration/README.md`.
 The workload settings and reports for `proj:devBenchmark` are described

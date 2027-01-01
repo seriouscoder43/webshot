@@ -221,8 +221,13 @@ func hashFile(path string) (string, error) {
 // publishImages builds one multi-architecture index per image from the two
 // native bundles, then writes Helm values referencing the verified indexes.
 func publishImages(ctx context.Context, args []string) error {
+	const usage = "usage: go run ./cmd/proj publish-images AMD64_BUNDLE ARM64_BUNDLE REGISTRY_PREFIX OUTPUT_VALUES"
+	args, err := parsePositionals("publish-images", usage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 4 {
-		return fmt.Errorf("usage: go run ./cmd/proj publish-images AMD64_BUNDLE ARM64_BUNDLE REGISTRY_PREFIX OUTPUT_VALUES")
+		return errors.New(usage)
 	}
 	root, err := repoRoot()
 	if err != nil {

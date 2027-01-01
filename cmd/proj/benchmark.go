@@ -77,11 +77,8 @@ func benchmarkCommand(ctx context.Context, root string, args []string) error {
 	flags.Func("input", "devenv task inputs", func(s string) error {
 		return json.Unmarshal([]byte(s), &opts, json.RejectUnknownMembers(true))
 	})
-	if err := flags.Parse(args); err != nil {
+	if err := parseOptions(flags, args); err != nil {
 		return err
-	}
-	if flags.NArg() != 0 {
-		return fmt.Errorf("unexpected benchmark arguments %v", flags.Args())
 	}
 	if *runID != "" {
 		var invalid string

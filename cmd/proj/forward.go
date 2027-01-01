@@ -108,8 +108,13 @@ func stopForward(ctx context.Context, state string) error {
 // forwardCommand serializes start and stop with the control lock. The detached
 // port-forward process holds a separate lock until it exits.
 func forwardCommand(ctx context.Context, root string, args []string) error {
+	const usage = "usage: go run ./cmd/proj forward start|stop"
+	args, err := parsePositionals("forward", usage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 || (args[0] == "run" && len(args) != 2) || (args[0] != "run" && len(args) != 1) {
-		return fmt.Errorf("usage: go run ./cmd/proj forward start|stop")
+		return errors.New(usage)
 	}
 	state := filepath.Join(root, "build/dev/webshotd-forward")
 	if args[0] == "run" {

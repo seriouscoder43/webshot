@@ -8,6 +8,10 @@ import (
 )
 
 func staticBinaries(args []string) error {
+	args, err := parsePositionals("static-binaries", "usage: go run ./cmd/proj static-binaries BINARY_DIR", args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
 		return fmt.Errorf("static-binaries requires the binary directory")
 	}

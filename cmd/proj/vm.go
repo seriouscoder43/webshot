@@ -53,17 +53,37 @@ func newVM(root string) (*devVM, error) {
 }
 
 func vmCommand(ctx context.Context, root string, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: go run ./cmd/proj vm start|stop|delete|exec [ARGS]")
+	const usage = "usage: go run ./cmd/proj vm start|stop|delete|exec [ARGS]"
+	args, err := parsePositionals("vm", usage, args)
+	if err != nil {
+		return err
 	}
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	action := args[0]
+	switch action {
+	case "start":
+		if len(args) != 2 {
+			return fmt.Errorf("vm start requires the built VM runner")
+		}
+	case "stop", "delete":
+		if len(args) != 1 {
+			return fmt.Errorf("vm %s takes no arguments", action)
+		}
+	case "exec":
+		if len(args) < 2 {
+			return fmt.Errorf("vm exec requires a command")
+		}
+	default:
+		return fmt.Errorf("unknown VM action %q", action)
+	}
+
 	vm, err := newVM(root)
 	if err != nil {
 		return err
 	}
-	if args[0] == "exec" {
-		if len(args) < 2 {
-			return fmt.Errorf("vm exec requires a command")
-		}
+	if action == "exec" {
 		return vm.guest(ctx, os.Stdout, os.Stderr, args[1:]...)
 	}
 	// Serialize lifecycle changes so startup and shutdown cannot both
@@ -73,33 +93,23 @@ func vmCommand(ctx context.Context, root string, args []string) error {
 		return err
 	}
 	defer lock.Close()
-	switch args[0] {
-	case "start":
-		if len(args) != 2 {
-			return fmt.Errorf("vm start requires the built VM runner")
-		}
+	if action == "start" {
 		return vm.start(ctx, args[1])
-	case "stop", "delete":
-		if len(args) != 1 {
-			return fmt.Errorf("vm %s takes no arguments", args[0])
-		}
-		if err := vm.stop(ctx); err != nil {
-			return err
-		}
-		if args[0] == "delete" {
-			for _, name := range []string{
-				"disk.qcow2", "generation", "id_ed25519", "id_ed25519.pub",
-				"ssh_host_ed25519_key", "ssh_host_ed25519_key.pub", "known_hosts",
-			} {
-				if err := removeFile(filepath.Join(vm.state, name)); err != nil {
-					return err
-				}
+	}
+	if err := vm.stop(ctx); err != nil {
+		return err
+	}
+	if action == "delete" {
+		for _, name := range []string{
+			"disk.qcow2", "generation", "id_ed25519", "id_ed25519.pub",
+			"ssh_host_ed25519_key", "ssh_host_ed25519_key.pub", "known_hosts",
+		} {
+			if err := removeFile(filepath.Join(vm.state, name)); err != nil {
+				return err
 			}
 		}
-		return nil
-	default:
-		return fmt.Errorf("unknown VM action %q", args[0])
 	}
+	return nil
 }
 
 func removeFile(path string) error {
