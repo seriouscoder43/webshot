@@ -535,6 +535,11 @@ func (g *Gateway) forward(
 		return nil, errors.New("protocol upgrade denied")
 	}
 
+	if err := validateResponse(resp); err != nil {
+		resp.Body.Close()
+		return nil, upstreamError{err}
+	}
+
 	if resp.Trailer != nil || len(resp.TransferEncoding) != 0 || (resp.ProtoMajor == 2 && resp.Body != http.NoBody) {
 		resp.Body = withTrailers(resp.Body, &resp.Trailer, resp.Header)
 	}

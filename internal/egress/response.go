@@ -66,6 +66,13 @@ func writeInterim(client io.Writer, code int, h http.Header) error {
 	return writeBodyless(bufio.NewWriter(client), &http.Response{StatusCode: code, Header: h})
 }
 
+func validateResponse(resp *http.Response) error {
+	if resp.StatusCode < 200 || resp.StatusCode > 599 {
+		return errors.New("invalid origin status")
+	}
+	return nil
+}
+
 func writePlainResponse(w http.ResponseWriter, resp *http.Response, body io.Reader) error {
 	header := w.Header()
 	maps.Copy(header, resp.Header)
