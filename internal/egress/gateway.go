@@ -558,6 +558,7 @@ func (g *Gateway) connect(
 	}
 
 	reader := bufio.NewReaderSize(tlsConn, 65536)
+	writer := bufio.NewWriterSize(tlsConn, 32<<10)
 
 	for {
 		// Limit request headers independently of attacker-controlled content length.
@@ -591,7 +592,7 @@ func (g *Gateway) connect(
 		}
 
 		resp.Close = inner.Close
-		err = resp.Write(tlsConn)
+		err = writeResponse(writer, resp)
 		resp.Body.Close()
 		inner.Body.Close()
 		if err != nil || inner.Close {
