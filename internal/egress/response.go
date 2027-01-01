@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/textproto"
+	"strings"
 	"sync"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // Once Got1xxResponse is installed, the transport leaves bounding the
@@ -41,6 +44,9 @@ func roundTrip(t *http.Transport, r *http.Request, upload *uploadBody, client io
 			return nil
 		}
 		h := http.Header(fields)
+		if err := normalizeResponseFields(h); err != nil {
+			return err
+		}
 		stripHopHeaders(h)
 		h.Del("Content-Length")
 		return writeInterim(client, code, h)
@@ -78,6 +84,28 @@ func validateResponse(resp *http.Response) error {
 		}
 	default:
 		return errors.New("invalid origin protocol")
+	}
+	return normalizeResponseFields(resp.Header)
+}
+
+// Remove whitespace before the colon on origin fields before filtering
+// hop headers. Never introduce framing that the transport didn't parse.
+func normalizeResponseFields(h http.Header) error {
+	for k, values := range h {
+		name := strings.TrimRight(k, " \t")
+		if !httpguts.ValidHeaderFieldName(name) {
+			return errors.New("invalid origin header name")
+		}
+		if name == k {
+			continue
+		}
+		name = http.CanonicalHeaderKey(name)
+		switch name {
+		case "Content-Length", "Transfer-Encoding", "Trailer":
+			return errors.New("invalid origin framing")
+		}
+		delete(h, k)
+		h[name] = append(h[name], values...)
 	}
 	return nil
 }
