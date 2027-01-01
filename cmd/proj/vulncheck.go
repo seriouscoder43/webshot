@@ -8,9 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
-	"regexp"
-	"slices"
-	"strings"
+
+	"github.com/seriouscoder43/webshot/internal/webdeps"
 )
 
 const osvAddress = "https://api.osv.dev"
@@ -78,44 +77,6 @@ func reportFindings(findings []string, clean string) error {
 	return vulnerabilityFindings(fmt.Sprintf("%d known vulnerabilities", len(findings)))
 }
 
-type npmPackage struct {
-	Name    string
-	Version string
-}
-
-var npmTarball = regexp.MustCompile(`^https://registry\.npmjs\.org/([a-z0-9][a-z0-9._-]*)/-/([a-z0-9][a-z0-9._-]*)-([0-9][0-9A-Za-z.+-]*)\.tgz$`)
-
-// npmInputs returns the packages of devenv inputs fetched from the npm registry.
-func npmInputs(path string) ([]npmPackage, error) {
-	var devenv struct {
-		Inputs map[string]struct {
-			URL string `yaml:"url"`
-		} `yaml:"inputs"`
-	}
-	if err := readYAML(path, &devenv); err != nil {
-		return nil, err
-	}
-
-	var packages []npmPackage
-	for name, input := range devenv.Inputs {
-		if !strings.HasPrefix(input.URL, "https://registry.npmjs.org/") {
-			continue
-		}
-		match := npmTarball.FindStringSubmatch(input.URL)
-		if match == nil || match[1] != match[2] {
-			return nil, fmt.Errorf("input %s: unrecognized npm tarball URL %q", name, input.URL)
-		}
-		packages = append(packages, npmPackage{
-			Name:    match[1],
-			Version: match[3],
-		})
-	}
-	slices.SortFunc(packages, func(a, b npmPackage) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	return packages, nil
-}
-
 type osvQuery struct {
 	Package osvPackage `json:"package"`
 	Version string     `json:"version"`
@@ -136,12 +97,17 @@ type osvBatchResponse struct {
 }
 
 func vulncheckNpm(ctx context.Context, root, address string) error {
-	packages, err := npmInputs(filepath.Join(root, "devenv.yaml"))
+	config, err := webInputs(root)
 	if err != nil {
 		return err
 	}
-	if len(packages) == 0 {
-		return fmt.Errorf("devenv.yaml has no npm inputs")
+	var lock webdeps.Lock
+	if err := readJSON(filepath.Join(root, webLock), &lock); err != nil {
+		return err
+	}
+	packages, err := config.Packages(lock)
+	if err != nil {
+		return fmt.Errorf("%s: %w, rerun proj:update", webLock, err)
 	}
 	findings, err := osvFindings(ctx, address, packages)
 	if err != nil {
@@ -151,7 +117,7 @@ func vulncheckNpm(ctx context.Context, root, address string) error {
 }
 
 // osvFindings returns one line per vulnerability affecting the packages.
-func osvFindings(ctx context.Context, address string, packages []npmPackage) ([]string, error) {
+func osvFindings(ctx context.Context, address string, packages []webdeps.Package) ([]string, error) {
 	queries := make([]osvQuery, len(packages))
 	for i, pkg := range packages {
 		queries[i] = osvQuery{

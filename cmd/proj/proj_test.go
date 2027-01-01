@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/seriouscoder43/webshot/internal/webdeps"
 )
 
 func TestGuestArgumentsRemainLiteral(t *testing.T) {
@@ -215,50 +217,8 @@ func TestInvalidForwardArguments(t *testing.T) {
 	}
 }
 
-func TestNpmInputs(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "devenv.yaml")
-	data := `inputs:
-  nixpkgs:
-    url: github:NixOS/nixpkgs/nixos-unstable
-  htmxSrc:
-    url: https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.8.tgz
-    flake: false
-  jsonEncSrc:
-    url: https://registry.npmjs.org/htmx-ext-json-enc/-/htmx-ext-json-enc-2.0.3.tgz
-    flake: false
-`
-	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
-	packages, err := npmInputs(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []npmPackage{
-		{Name: "htmx-ext-json-enc", Version: "2.0.3"},
-		{Name: "htmx.org", Version: "2.0.8"},
-	}
-	if !slices.Equal(packages, want) {
-		t.Fatalf("packages = %v, want %v", packages, want)
-	}
-
-	for _, url := range []string{
-		"https://registry.npmjs.org/htmx.org/-/nunjucks-3.2.4.tgz",
-		"https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz",
-		"https://registry.npmjs.org/htmx.org/-/htmx.org-latest.tgz",
-	} {
-		data := "inputs:\n  src:\n    url: " + url + "\n"
-		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := npmInputs(path); err == nil {
-			t.Fatalf("accepted npm URL %s", url)
-		}
-	}
-}
-
 func TestOSVFindings(t *testing.T) {
-	packages := []npmPackage{
+	packages := []webdeps.Package{
 		{Name: "htmx.org", Version: "2.0.8"},
 		{Name: "nunjucks", Version: "3.2.3"},
 	}

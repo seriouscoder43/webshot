@@ -40,15 +40,22 @@
   pgmigrate = pgmigrateFor pkgs;
   linuxPgmigrate = pgmigrateFor linuxPkgs;
   fontconfig = linuxPkgs.makeFontsConf {fontDirectories = [linuxPkgs.dejavu_fonts linuxPkgs.liberation_ttf];};
+  webLock = lib.importJSON ./nondevenv.lock;
+  webSources =
+    lib.mapAttrs (name: source:
+      if source ? narHash
+      then builtins.fetchTree source
+      else throw "Missing narHash for ${name} in nondevenv.lock")
+    webLock.sources;
   # ReplayWeb.page ships wabac's service worker alongside its UI.
   replayWorker = linuxPkgs.stdenvNoCC.mkDerivation (finalAttrs: {
     pname = "webshot-replay-worker";
-    version = (lib.importJSON "${inputs.wabacSrc}/package.json").version;
-    src = inputs.wabacSrc;
-    missingHashes = ./patches/wabac-yarn-hashes.json;
+    version = (lib.importJSON "${webSources.wabacSrc}/package.json").version;
+    src = webSources.wabacSrc;
+    missingHashes = (linuxPkgs.formats.json {}).generate "wabac-yarn-hashes.json" webLock.yarn.missingHashes;
     offlineCache = linuxPkgs.yarn-berry_4.fetchYarnBerryDeps {
       inherit (finalAttrs) src missingHashes;
-      hash = "sha256-3C4dljWu2Jbx3031laC3Dh4Q2SHtk4MNhVfbQ6h64r8=";
+      hash = webLock.yarn.cacheHash;
     };
     nativeBuildInputs = with linuxPkgs; [nodejs yarn-berry_4 yarn-berry_4.yarnBerryConfigHook];
     # Wombat is part of the patch and is available after Yarn installs it.
@@ -71,13 +78,13 @@
     cp -r ${./web_ui}/. $out/web_ui/
     cp -r ${./schema} $out/schema
     cp -r ${./sql/schema} $out/sql/schema
-    cp ${inputs.htmxSrc}/dist/htmx.min.js $out/web_ui/vendor/
-    cp ${inputs.htmxJsonEncSrc}/dist/json-enc.min.js $out/web_ui/vendor/
-    cp ${inputs.htmxClientSideTemplatesSrc}/dist/client-side-templates.min.js $out/web_ui/vendor/
-    cp ${inputs.htmxResponseTargetsSrc}/dist/response-targets.min.js $out/web_ui/vendor/
-    cp ${inputs.nunjucksSrc}/browser/nunjucks.min.js $out/web_ui/vendor/
-    cp ${inputs.replaywebpageSrc}/ui.js ${replayWorker}/sw.js $out/web_ui/vendor/replaywebpage/
-    cp ${inputs.rapidocSrc}/dist/rapidoc-min.js $out/rapidoc/
+    cp ${webSources.htmxSrc}/dist/htmx.min.js $out/web_ui/vendor/
+    cp ${webSources.htmxJsonEncSrc}/dist/json-enc.min.js $out/web_ui/vendor/
+    cp ${webSources.htmxClientSideTemplatesSrc}/dist/client-side-templates.min.js $out/web_ui/vendor/
+    cp ${webSources.htmxResponseTargetsSrc}/dist/response-targets.min.js $out/web_ui/vendor/
+    cp ${webSources.nunjucksSrc}/browser/nunjucks.min.js $out/web_ui/vendor/
+    cp ${webSources.replaywebpageSrc}/ui.js ${replayWorker}/sw.js $out/web_ui/vendor/replaywebpage/
+    cp ${webSources.rapidocSrc}/dist/rapidoc-min.js $out/rapidoc/
   '';
   webshot = linuxPkgs.buildGo127Module {
     pname = "webshot";
@@ -420,7 +427,14 @@
 in {
   outputs = {
     inherit webshot images imageBundle imageContents imageIdentifiers devVM benchmarkSampler cniTuning;
-    packaging = {inherit pgmigrate assets;};
+    packaging = {
+      inherit pgmigrate assets;
+      # Use the updated host fetcher with the worker selected by ReplayWeb.page.
+      wabacYarn = pkgs.linkFarm "wabac-yarn" {
+        "yarn.lock" = "${webSources.wabacSrc}/yarn.lock";
+        yarn-berry-fetcher = lib.getExe pkgs.yarn-berry_4.yarn-berry-fetcher;
+      };
+    };
   };
   packages = with pkgs;
     [
@@ -523,6 +537,13 @@ in {
       "proj:devClean" =
         (cleanTask true)
         // {
+          wantedBy = [];
+          showOutput = true;
+        };
+      "proj:update" =
+        (task "${proj} update")
+        // {
+          after = ["proj:goDirs"];
           wantedBy = [];
           showOutput = true;
         };

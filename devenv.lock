@@ -54,58 +54,6 @@
         "type": "github"
       }
     },
-    "htmxClientSideTemplatesSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 499162500,
-        "narHash": "sha256-ZMNujr8ZELs8ms+CmLOBVQa4f6W9iIqF4cp3VM7eb8Q=",
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/htmx-ext-client-side-templates/-/htmx-ext-client-side-templates-2.0.2.tgz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/htmx-ext-client-side-templates/-/htmx-ext-client-side-templates-2.0.2.tgz"
-      }
-    },
-    "htmxJsonEncSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 499162500,
-        "narHash": "sha256-HqwXrll0ZRYjD4CFae2lLwvHoAVXQsz3phhoXx5ZY9A=",
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/htmx-ext-json-enc/-/htmx-ext-json-enc-2.0.3.tgz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/htmx-ext-json-enc/-/htmx-ext-json-enc-2.0.3.tgz"
-      }
-    },
-    "htmxResponseTargetsSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 499162500,
-        "narHash": "sha256-IoC4XqW/K9n7uceNl+u3uVJVVnqc5wCmsoTcEHefuGg=",
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/htmx-ext-response-targets/-/htmx-ext-response-targets-2.0.4.tgz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/htmx-ext-response-targets/-/htmx-ext-response-targets-2.0.4.tgz"
-      }
-    },
-    "htmxSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 499162500,
-        "narHash": "sha256-9o6gHA0NAxos3eYvdMk7GezdlRqHRar8k/J6UfvzrS0=",
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.8.tgz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.8.tgz"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1798133650,
@@ -120,19 +68,6 @@
         "ref": "nixos-unstable",
         "repo": "nixpkgs",
         "type": "github"
-      }
-    },
-    "nunjucksSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 499162500,
-        "narHash": "sha256-/VCz2F5RJ+97FErVJdpSVwJzzvTNHUPgta4Q763L2cU=",
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/nunjucks/-/nunjucks-3.2.4.tgz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/nunjucks/-/nunjucks-3.2.4.tgz"
       }
     },
     "pgmigrateSrc": {
@@ -151,47 +86,13 @@
         "type": "github"
       }
     },
-    "rapidocSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 499162500,
-        "narHash": "sha256-GJay2tzmyCJ7pdk2C2Gf4rIp7Qc1qzQI8iu4OqryEIE=",
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/rapidoc/-/rapidoc-9.3.8.tgz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/rapidoc/-/rapidoc-9.3.8.tgz"
-      }
-    },
-    "replaywebpageSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 499162500,
-        "narHash": "sha256-o7Wt55Up/Wtdn8rQ+Qk+hpfUG3dXQTRjEnBZ6ueqbZQ=",
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.6.0.tgz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.6.0.tgz"
-      }
-    },
     "root": {
       "inputs": {
         "devenv": "devenv",
         "git-hooks": "git-hooks",
-        "htmxClientSideTemplatesSrc": "htmxClientSideTemplatesSrc",
-        "htmxJsonEncSrc": "htmxJsonEncSrc",
-        "htmxResponseTargetsSrc": "htmxResponseTargetsSrc",
-        "htmxSrc": "htmxSrc",
         "nixpkgs": "nixpkgs",
-        "nunjucksSrc": "nunjucksSrc",
         "pgmigrateSrc": "pgmigrateSrc",
-        "rapidocSrc": "rapidocSrc",
-        "replaywebpageSrc": "replaywebpageSrc",
-        "treefmt-nix": "treefmt-nix",
-        "wabacSrc": "wabacSrc"
+        "treefmt-nix": "treefmt-nix"
       }
     },
     "treefmt-nix": {
@@ -211,23 +112,6 @@
       "original": {
         "owner": "numtide",
         "repo": "treefmt-nix",
-        "type": "github"
-      }
-    },
-    "wabacSrc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797989796,
-        "narHash": "sha256-5LNGI/Yx6ofMxqqZtQjAwrcZP40NTFT50xxrnCI+wnE=",
-        "owner": "webrecorder",
-        "repo": "wabac.js",
-        "rev": "992d767ca3e22bfa832af173723991eed8e770ef",
-        "type": "github"
-      },
-      "original": {
-        "owner": "webrecorder",
-        "ref": "v2.29.0",
-        "repo": "wabac.js",
         "type": "github"
       }
     }

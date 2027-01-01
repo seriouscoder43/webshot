@@ -14,27 +14,14 @@ inputs:
   pgmigrateSrc:
     url: github:yandex/pgmigrate
     flake: false
-  rapidocSrc:
-    url: https://registry.npmjs.org/rapidoc/-/rapidoc-9.3.8.tgz
-    flake: false
-  htmxSrc:
-    url: https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.8.tgz
-    flake: false
-  htmxJsonEncSrc:
-    url: https://registry.npmjs.org/htmx-ext-json-enc/-/htmx-ext-json-enc-2.0.3.tgz
-    flake: false
-  htmxClientSideTemplatesSrc:
-    url: https://registry.npmjs.org/htmx-ext-client-side-templates/-/htmx-ext-client-side-templates-2.0.2.tgz
-    flake: false
-  htmxResponseTargetsSrc:
-    url: https://registry.npmjs.org/htmx-ext-response-targets/-/htmx-ext-response-targets-2.0.4.tgz
-    flake: false
-  nunjucksSrc:
-    url: https://registry.npmjs.org/nunjucks/-/nunjucks-3.2.4.tgz
-    flake: false
-  replaywebpageSrc:
-    url: https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.6.0.tgz
-    flake: false
-  wabacSrc:
-    url: github:webrecorder/wabac.js/v2.29.0
-    flake: false
+# proj:update resolves these sources into nondevenv.lock.
+nondevenv:
+  npm:
+    rapidocSrc: rapidoc
+    htmxSrc: htmx.org
+    htmxJsonEncSrc: htmx-ext-json-enc
+    htmxClientSideTemplatesSrc: htmx-ext-client-side-templates
+    htmxResponseTargetsSrc: htmx-ext-response-targets
+    nunjucksSrc: nunjucks
+    replaywebpageSrc: replaywebpage
+  wabacSrc: github:webrecorder/wabac.js

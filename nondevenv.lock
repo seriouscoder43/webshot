@@ -1,0 +1,72 @@
+{
+  "sources": {
+    "htmxClientSideTemplatesSrc": {
+      "type": "tarball",
+      "url": "https://registry.npmjs.org/htmx-ext-client-side-templates/-/htmx-ext-client-side-templates-2.0.2.tgz",
+      "narHash": "sha256-ZMNujr8ZELs8ms+CmLOBVQa4f6W9iIqF4cp3VM7eb8Q="
+    },
+    "htmxJsonEncSrc": {
+      "type": "tarball",
+      "url": "https://registry.npmjs.org/htmx-ext-json-enc/-/htmx-ext-json-enc-2.0.3.tgz",
+      "narHash": "sha256-HqwXrll0ZRYjD4CFae2lLwvHoAVXQsz3phhoXx5ZY9A="
+    },
+    "htmxResponseTargetsSrc": {
+      "type": "tarball",
+      "url": "https://registry.npmjs.org/htmx-ext-response-targets/-/htmx-ext-response-targets-2.0.4.tgz",
+      "narHash": "sha256-IoC4XqW/K9n7uceNl+u3uVJVVnqc5wCmsoTcEHefuGg="
+    },
+    "htmxSrc": {
+      "type": "tarball",
+      "url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.8.tgz",
+      "narHash": "sha256-9o6gHA0NAxos3eYvdMk7GezdlRqHRar8k/J6UfvzrS0="
+    },
+    "nunjucksSrc": {
+      "type": "tarball",
+      "url": "https://registry.npmjs.org/nunjucks/-/nunjucks-3.2.4.tgz",
+      "narHash": "sha256-/VCz2F5RJ+97FErVJdpSVwJzzvTNHUPgta4Q763L2cU="
+    },
+    "rapidocSrc": {
+      "type": "tarball",
+      "url": "https://registry.npmjs.org/rapidoc/-/rapidoc-9.3.8.tgz",
+      "narHash": "sha256-GJay2tzmyCJ7pdk2C2Gf4rIp7Qc1qzQI8iu4OqryEIE="
+    },
+    "replaywebpageSrc": {
+      "type": "tarball",
+      "url": "https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.6.0.tgz",
+      "narHash": "sha256-o7Wt55Up/Wtdn8rQ+Qk+hpfUG3dXQTRjEnBZ6ueqbZQ="
+    },
+    "wabacSrc": {
+      "type": "github",
+      "owner": "webrecorder",
+      "repo": "wabac.js",
+      "rev": "992d767ca3e22bfa832af173723991eed8e770ef",
+      "narHash": "sha256-5LNGI/Yx6ofMxqqZtQjAwrcZP40NTFT50xxrnCI+wnE="
+    }
+  },
+  "yarn": {
+    "cacheHash": "sha256-3C4dljWu2Jbx3031laC3Dh4Q2SHtk4MNhVfbQ6h64r8=",
+    "missingHashes": {
+      "@oxc-resolver/binding-darwin-arm64@npm:1.11.0": "fd1358a80853725929f9e820c44ac25147a5d3959797ff3776ce75d06e93f12d7f7088293bde92471a8fc2e774a98ab871423a4dc6ef89fe5a0ad23087e13a46",
+      "@oxc-resolver/binding-darwin-x64@npm:1.11.0": "8b86bbbc96910da1c343768922f481a3c5a9975c0479e1094f55c3ce9febf647f7291a05716b0088057d750833acce14f459d413d0df77e3055d711a441a40c1",
+      "@oxc-resolver/binding-freebsd-x64@npm:1.11.0": "11cdc901e4da0183e8237a76e92f7fea6aeffdd4b4598cd385e4f271e955788500f31c580976fed26f572840fa6581f721799d9b45594b2628b65f1752efd419",
+      "@oxc-resolver/binding-linux-arm-gnueabihf@npm:1.11.0": "ff8167cd5c13d5348454277884ec14910189fff4bc72ef0a7b0d328e08390c11e66fdd17e500f2b7335e003c77524272f4c4080d0d57adcd4bc0e24aedf5f99e",
+      "@oxc-resolver/binding-linux-arm64-gnu@npm:1.11.0": "a4b85b49864632d3eb998ba91c0ac4fe588f7b4c35cd86c6398682f382c0e38b2f7adab0b36503032065e631b438d72455c139292d907991ff01c8125d7ed0f3",
+      "@oxc-resolver/binding-linux-arm64-musl@npm:1.11.0": "8e77569380c33e7364daadea997bc9eb1c48e4ef3f8f27fc2963b2eed7f9e56889b04d4a18c3f2f3bd205d3b633b0794030660d327ddf8164bffd362458bec88",
+      "@oxc-resolver/binding-linux-x64-gnu@npm:1.11.0": "f982c71dc7e0e3499eb1ff57ffc6df84393358cdd3f030b3f0b21ee639835cf40b53231867ee98b63fd32b434b392270a4aa599570e77615a7aff1ad3d913f0b",
+      "@oxc-resolver/binding-linux-x64-musl@npm:1.11.0": "1e9eb154194ad4a29597dcb8a821957ce5976b0b2e47881ea18eb9c41868493090ea95337d0ce8a259362959280e48b74cf53a4f27058f6062a409e4e0469e38",
+      "@oxc-resolver/binding-wasm32-wasi@npm:1.11.0": "8d8e7fe489f26a47fd1774b49348d5c564538a21ce1b851dc2c96c3b159787edf61165fe82607ce4e5257ab353566f5550bd9a21c1aea0a8b500d1dc3f81f3de",
+      "@oxc-resolver/binding-win32-arm64-msvc@npm:1.11.0": "08da8968fd1ef5c47584dd6d93ee8b42cbea1647ea25344a800dfeb5886ef5170dc1ce03a61db9078ce6d217a28fbe913e902c31ce9220baf5aae405e88bc53d",
+      "@oxc-resolver/binding-win32-x64-msvc@npm:1.11.0": "0cba22662a0cb08c00cb72528cb8ae36480c4291d7d0ddd9130ffaeb400249757549c3ed0fcf3e1955f47de1c6bc266b4bd7cd09370fc3437d5f35ec0a9adb5d",
+      "@swc/core-darwin-arm64@npm:1.7.23": "e9e7f92b42bcfcc34d7c085edc847ad6519202de66d8bb3cf7e353caa49a2cb776661c069a062a3d426abe214bbaa45daa37ce829e89611a8c36ccad426d2c86",
+      "@swc/core-darwin-x64@npm:1.7.23": "5b2e65b28d6cdbd49672423abf93d3408056e4b4679e8a50ccc7c623c28990b0230188468c1906f6348c675ec2e6b8a78d0c4ccb9e5f2ab113bfcdfd19be9014",
+      "@swc/core-linux-arm-gnueabihf@npm:1.7.23": "125587a81d629b2614ab6fe172608c489ba71ce02c7a875c5930f7bbee973f6c3f20fa541f7b9d3585f98c463f384dce3f328105b1b7a16422f7196601052212",
+      "@swc/core-linux-arm64-gnu@npm:1.7.23": "3d215a3b3c7b24f19c46917eeb39a1efd5669862458afa2786935a445a5b60829a7efbc703747d6b21fae1d60aa5fde2259451579036f22674426b56e1bee997",
+      "@swc/core-linux-arm64-musl@npm:1.7.23": "a90dcd01dc52981a73e57bebaab129ac41abda22cb0e0da6ebacef55e9222f65d45f62ead5acd55710efff51f20ca1dbbc7160bcfb0b1ac9e03fd63b44bf00e9",
+      "@swc/core-linux-x64-gnu@npm:1.7.23": "de16943cbb7f71c32bcf9fc2907d0f44bec03df723f0e338385ba23e99581962572f11956c77279ff2167f26b445df6508583c61050d18bf3c8002cfbc3d3a77",
+      "@swc/core-linux-x64-musl@npm:1.7.23": "6d56d49ef6a1e5d2c97bca16dd439bc22dc9ccca93756b577c5f0bde5ee072e13c699623431a044a64f8a8f66c6d796cfa76c1573dafca353ca1f2a071748153",
+      "@swc/core-win32-arm64-msvc@npm:1.7.23": "35cbd0bffced7b2124bf82fdcc4e56a61746211a61d53f22ad0d1e96ed75313c7f6b8611f757d80a1a3f603982c8e707bda668772bacde936e8c8a2ec89ec82a",
+      "@swc/core-win32-ia32-msvc@npm:1.7.23": "cb8476a4b73753cc8c18bb2229db230a9ba29293fcf5781cf533b7de4048166f33467ea8912f04cac76eb5b57e35a2b60f7e2d941dbdd4acc47df83d89f35c89",
+      "@swc/core-win32-x64-msvc@npm:1.7.23": "a0a03c5fb24202099140623242b01a8c266269db72af01b877f19649658f719e2de91ba57e1e269c390c73e6430461abb05c9b91b6351d5ea2e967bb7a9b2d93"
+    }
+  }
+}

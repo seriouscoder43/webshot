@@ -8,6 +8,26 @@ For individual tests and fixture options, see `integration/README.md`.
 The workload settings and reports for `proj:devBenchmark` are described
 in `internal/benchmark/README.md`.
 
+## Update dependencies
+
+Run `devenv tasks run proj:update` to refresh both lockfiles. Declare
+dependencies in `devenv.yaml` and review the resulting pins together.
+
+- `inputs` are managed by `devenv update`, which writes `devenv.lock`.
+- `nondevenv` lists npm package names and the wabac.js repository.
+  The task resolves each npm `latest` release to a versioned tarball and
+  selects the wabac.js commit for the version locked by ReplayWeb.page.
+  It writes the sources, Nix hashes and Yarn hashes to `nondevenv.lock`.
+
+The task runs `devenv update`, refreshes the web pins and builds the
+assets in a temporary directory. It replaces changed lockfiles only
+after the build and worker tests pass. Running `devenv update` alone
+leaves the web pins unchanged.
+
+Major npm upgrades are possible. Check replay as described in
+`patches/README.md`. If sqlc changed, run `proj:generate` before
+`proj:check`. Run `proj:vulncheck` to scan the new versions.
+
 ## Local cluster
 
 `proj:devUp` builds native images and starts a hardware-accelerated QEMU

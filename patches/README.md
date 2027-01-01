@@ -14,22 +14,20 @@ sources. If no candidate was saved, ordinary replay handling applies.
 
 ## Upgrade ReplayWeb.page
 
-1. Find the exact wabac.js version in `yarn.lock` for the new ReplayWeb.page
-   release. Update `replaywebpageSrc` and `wabacSrc` in `devenv.yaml`.
-   From the repository root, run `devenv update replaywebpageSrc` and
-   `devenv update wabacSrc`.
-2. Regenerate `patches/wabac-yarn-hashes.json` with the pinned nixpkgs
-   `yarn-berry_4.yarn-berry-fetcher`. Run `yarn-berry-fetcher missing-hashes`
-   on the `yarn.lock` from wabac.js.
-3. In `devenv.nix`, set the `offlineCache` hash for `replayWorker` to
-   `lib.fakeHash`. Build the assets and replace it with the reported hash.
-4. Review the patch against wabac.js and its locked Wombat dependency.
-   Nix applies the patch after Yarn installs Wombat. Rebuild to run the
-   image selection tests, then test the packaged ReplayWeb.page build at
-   a higher pixel density than the original capture.
+Run `devenv tasks run proj:update` from the repository root. The task
+updates all devenv inputs and pairs the ReplayWeb.page release with the
+exact wabac.js version in that release's `yarn.lock`. It uses
+`yarn-berry-fetcher` from the updated nixpkgs to compute the missing
+package hashes and offline cache hash from the worker's own `yarn.lock`.
+Review those hashes and the worker commit in `nondevenv.lock`.
+
+Nix applies the patch after Yarn installs Wombat and runs the image
+selection tests during the build. If the patch fails, review it against
+the new wabac.js and its locked Wombat version, adjust it and rerun
+`proj:update`. Test the packaged replay at a higher pixel density than
+the original capture.
 
 ```sh
-nix-build deploy/build.nix -A packaging.assets --no-out-link
 devenv tasks run proj:devUp
 devenv tasks run proj:devTest
 ```

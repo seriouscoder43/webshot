@@ -39,7 +39,7 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("Usage: go run ./cmd/proj COMMAND [OPTIONS]")
 		fmt.Println("Commands: build, vm-build, vm, kubeconfig, forward, cluster, ci-docker,")
 		fmt.Println("          registry, publish, image-values, publish-images, clean, logs, up, down, check, test,")
-		fmt.Println("          benchmark, vulncheck")
+		fmt.Println("          benchmark, vulncheck, update")
 		return nil
 	}
 
@@ -101,6 +101,8 @@ func run(ctx context.Context, args []string) error {
 		return stackUp(ctx, root, *mode)
 	case "down":
 		return devDown(ctx, root)
+	case "update":
+		return update(ctx, root)
 	case "check":
 		return check(ctx, root)
 	case "test":
