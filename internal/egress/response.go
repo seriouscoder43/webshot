@@ -70,6 +70,15 @@ func validateResponse(resp *http.Response) error {
 	if resp.StatusCode < 200 || resp.StatusCode > 599 {
 		return errors.New("invalid origin status")
 	}
+	switch resp.Proto {
+	case "HTTP/1.0", "HTTP/1.1":
+	case "HTTP/2.0":
+		if resp.TLS == nil || resp.TLS.NegotiatedProtocol != "h2" {
+			return errors.New("unexpected HTTP/2 response")
+		}
+	default:
+		return errors.New("invalid origin protocol")
+	}
 	return nil
 }
 
