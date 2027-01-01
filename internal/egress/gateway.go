@@ -770,6 +770,9 @@ func (g *Gateway) connect(
 		// Limit request headers independently of attacker-controlled content length.
 		inner, err := readRequest(reader)
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				_, _ = io.WriteString(tlsConn, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			}
 			return
 		}
 
@@ -869,17 +872,21 @@ const maxTunnelHeader = 64 << 10
 // Bound the next request header before parsing it, retaining the same buffer for
 // its body and subsequent requests. This also preserves pipelined TLS bytes.
 func readRequest(r *bufio.Reader) (*http.Request, error) {
+	scanned := 0
 	for {
 		buffered, err := r.Peek(r.Buffered())
 		if err != nil {
 			return nil, err
 		}
 
-		if end := bytes.Index(buffered, []byte("\r\n\r\n")); end >= 0 {
+		if i := bytes.Index(buffered[scanned:], []byte("\r\n\r\n")); i >= 0 {
+			end := scanned + i
 			if end+4 > maxTunnelHeader {
 				return nil, errors.New("proxy headers too large")
 			}
-
+			if !validTunnelHeader(buffered[:end+2]) {
+				return nil, errors.New("invalid proxy headers")
+			}
 			return http.ReadRequest(r)
 		}
 
@@ -887,10 +894,27 @@ func readRequest(r *bufio.Reader) (*http.Request, error) {
 			return nil, errors.New("proxy headers too large")
 		}
 
+		// The terminator can straddle two reads.
+		scanned = max(0, len(buffered)-3)
 		if _, err := r.Peek(len(buffered) + 1); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// ReadRequest accepts spaces in field names. Check the original lines first.
+func validTunnelHeader(head []byte) bool {
+	requestLine, fields, _ := bytes.Cut(head, []byte("\n"))
+	if !bytes.HasSuffix(requestLine, []byte("\r")) {
+		return false
+	}
+	for line := range bytes.Lines(fields) {
+		name, _, ok := bytes.Cut(line, []byte(":"))
+		if !ok || !bytes.HasSuffix(line, []byte("\r\n")) || !httpguts.ValidHeaderFieldName(string(name)) {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateFixture ensures fixture exceptions cannot become wildcard proxy routes.
