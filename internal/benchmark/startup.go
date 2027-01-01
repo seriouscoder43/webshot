@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	dto "github.com/prometheus/client_model/go"
-	"github.com/prometheus/common/expfmt"
-	"github.com/prometheus/common/model"
 )
 
 const startupMetric = "capture_browser_startup_seconds"
@@ -32,8 +30,7 @@ type startupPhase struct {
 }
 
 func readStartup(snapshot string) (float64, map[string]*dto.Histogram, error) {
-	parser := expfmt.NewTextParser(model.UTF8Validation)
-	families, err := parser.TextToMetricFamilies(strings.NewReader(snapshot))
+	families, err := parseMetrics(strings.NewReader(snapshot))
 	if err != nil {
 		return 0, nil, err
 	}

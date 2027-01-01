@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -101,21 +100,9 @@ func (c Client) WaitIdle(ctx context.Context) (string, error) {
 		if status != http.StatusOK {
 			return "", fmt.Errorf("dev metrics returned HTTP %d", status)
 		}
-		idle := true
-		pending := map[string]bool{"capture_queue_pending": true, "capture_reservations": true, "capture_results_unfinished": true}
-		for line := range bytes.Lines(b) {
-			name, value, _ := bytes.Cut(line, []byte(" "))
-			if pending[string(name)] {
-				n, err := strconv.ParseUint(string(bytes.TrimSpace(value)), 10, 64)
-				if err != nil {
-					return "", fmt.Errorf("invalid %s metric: %w", name, err)
-				}
-				idle = idle && n == 0
-				delete(pending, string(name))
-			}
-		}
-		if len(pending) > 0 {
-			return "", fmt.Errorf("missing dev metrics %v", pending)
+		idle, err := capturesIdle(bytes.NewReader(b))
+		if err != nil {
+			return "", err
 		}
 		if idle {
 			return startupSnapshot(b), nil

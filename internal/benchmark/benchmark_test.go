@@ -15,7 +15,56 @@ import (
 	"github.com/seriouscoder43/webshot/internal/api"
 )
 
-const idleMetrics = "capture_queue_pending 0\ncapture_reservations 0\ncapture_results_unfinished 0\n"
+const idleMetrics = `# TYPE capture_queue_pending gauge
+capture_queue_pending 0
+# TYPE capture_reservations gauge
+capture_reservations 0
+# TYPE capture_results_unfinished gauge
+capture_results_unfinished 0
+`
+
+func TestCapturesIdle(t *testing.T) {
+	for _, name := range []string{"capture_queue_pending", "capture_reservations", "capture_results_unfinished"} {
+		busy := strings.Replace(idleMetrics, name+" 0", name+"\t1e3", 1)
+		if idle, err := capturesIdle(strings.NewReader(busy)); err != nil || idle {
+			t.Errorf("busy %s: idle=%v, err=%v", name, idle, err)
+		}
+		missing := strings.Replace(idleMetrics, name+" 0\n", "", 1)
+		if idle, err := capturesIdle(strings.NewReader(missing)); idle || err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("missing %s: idle=%v, err=%v", name, idle, err)
+		}
+	}
+	zeros := strings.ReplaceAll(idleMetrics, " 0\n", "\t0.0\n")
+	if idle, err := capturesIdle(strings.NewReader(zeros)); err != nil || !idle {
+		t.Errorf("zero gauges: idle=%v, err=%v", idle, err)
+	}
+}
+
+func TestInvalidIdleMetrics(t *testing.T) {
+	const pending = "capture_queue_pending 0"
+	for _, tc := range []struct{ old, replacement string }{
+		{"# TYPE capture_queue_pending gauge\n", ""},
+		{"gauge", "counter"},
+		{pending, pending + "\n" + pending},
+		{pending, `capture_queue_pending{queue="other"} 0`},
+		{pending, "capture_queue_pending -1"},
+		{pending, "capture_queue_pending 0.5"},
+		{pending, "capture_queue_pending NaN"},
+		{pending, "capture_queue_pending +Inf"},
+		{pending, "capture_queue_pending -Inf"},
+		{pending, "capture_queue_pending 18446744073709551616"},
+	} {
+		metrics := strings.Replace(idleMetrics, tc.old, tc.replacement, 1)
+		idle, err := capturesIdle(strings.NewReader(metrics))
+		if idle || err == nil || !strings.Contains(err.Error(), "invalid capture_queue_pending") {
+			t.Errorf("replacing %q with %q: idle=%v, err=%v", tc.old, tc.replacement, idle, err)
+		}
+	}
+	busy := strings.Replace(idleMetrics, pending, "capture_queue_pending 1", 1)
+	if _, err := capturesIdle(strings.NewReader(busy + "capture_reservations 0\n")); err == nil || !strings.Contains(err.Error(), "invalid capture_reservations") {
+		t.Errorf("invalid gauge after busy queue: %v", err)
+	}
+}
 
 func TestExercise(t *testing.T) {
 	id := uuid.New()
@@ -23,14 +72,15 @@ func TestExercise(t *testing.T) {
 	started, finished := created.Add(time.Second), created.Add(3*time.Second)
 	link := Page + "?benchmark=test-burst-1"
 	before, after := exampleStartup(.4), exampleStartup(.4, .05)
-	scrapes := []string{before, after}
+	busy := strings.Replace(idleMetrics, "capture_reservations 0", "capture_reservations 1", 1)
+	scrapes := []string{idleMetrics + before, busy + before, idleMetrics + after}
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		j := api.CaptureJob{Uuid: id, CreatedAt: created, Status: api.Pending, Link: link}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /health/ready":
 			rw.WriteHeader(204)
 		case "GET /service/monitor":
-			io.WriteString(rw, idleMetrics+scrapes[0])
+			io.WriteString(rw, scrapes[0])
 			scrapes = scrapes[1:]
 		case "POST /v1/capture":
 			var body api.CreateCaptureJSONRequestBody
@@ -86,8 +136,9 @@ func TestExerciseErrors(t *testing.T) {
 		{429, idleMetrics, "missing rejection reason"},
 		{500, idleMetrics, "HTTP 500"},
 		{202, idleMetrics, "unexpected job"},
-		{429, "capture_queue_pending 0\n", "missing dev metrics"},
-		{429, "capture_queue_pending invalid\n", "invalid capture_queue_pending"},
+		{429, "# TYPE capture_queue_pending gauge\ncapture_queue_pending 0\n", "missing dev metrics"},
+		{429, "# TYPE capture_queue_pending gauge\ncapture_queue_pending invalid\n", "parse dev metrics"},
+		{429, idleMetrics + "other invalid\n", "parse dev metrics"},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "POST" {
