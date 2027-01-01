@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -288,6 +289,69 @@ func TestEgressdPlainHTTPReuse(t *testing.T) {
 		if err != nil || a.Downloaded != tc.want {
 			t.Fatalf("traffic = %d, want %d, err=%v", a.Downloaded, tc.want, err)
 		}
+	}
+}
+
+func TestEgressdConcurrentTrafficLimit(t *testing.T) {
+	db, c := database(t)
+	c.HTTPSOnly = false
+	c.Crawler.SizeLimitBytes = 4
+	c.Crawler.NetworkRatio = 1
+
+	// Release eight one-byte responses at once, with room for exactly four.
+	const requests = 8
+	var waiting atomic.Int64
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if waiting.Add(1) == requests {
+			close(release)
+		}
+		select {
+		case <-release:
+			_, _ = io.WriteString(w, "x")
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	proxy := httptest.NewServer(&egress.Gateway{
+		Config: c, DB: db, Instance: "first",
+		Fixtures: map[string]string{"test-target:80": upstream.Listener.Addr().String()},
+	})
+	defer proxy.Close()
+	a := gatewayAttempt(t, db)
+	u, _ := url.Parse(proxy.URL)
+	u.User = url.UserPassword(a.Token, "")
+	tr := &http.Transport{Proxy: http.ProxyURL(u)}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	sizes := make(chan int, requests)
+	for range requests {
+		go func() {
+			resp, err := client.Get("http://test-target/body")
+			if err != nil {
+				t.Error(err)
+				sizes <- 0
+				return
+			}
+			// A refused charge truncates the advertised body.
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 200 || (err != nil && !errors.Is(err, io.ErrUnexpectedEOF)) {
+				t.Errorf("unexpected response: %d, %v", resp.StatusCode, err)
+			}
+			sizes <- len(body)
+		}()
+	}
+	var sent int64
+	for range requests {
+		sent += int64(<-sizes)
+	}
+	a, err := db.Attempt(t.Context(), a.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent != c.Crawler.SizeLimitBytes || a.Downloaded != sent || !a.Revoked {
+		t.Fatalf("sent %d bytes, charged %d, revoked %t", sent, a.Downloaded, a.Revoked)
 	}
 }
 
