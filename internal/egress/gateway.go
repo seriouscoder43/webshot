@@ -419,12 +419,15 @@ func (g *Gateway) httpsTransport(a attempt, host string) (*http.Transport, func(
 		t := g.newTransport(ctx)
 		t.ForceAttemptHTTP2 = true
 		t.HTTP2 = &http.HTTP2Config{
-			WriteByteTimeout: 5 * time.Second,
+			WriteByteTimeout:          5 * time.Second,
+			MaxReadFrameSize:          64 << 10,
+			MaxDecoderHeaderTableSize: 4096,
 			// Bound response data buffered before Chromium's TLS writes
 			// are charged, including concurrent streams on one connection.
 			MaxReceiveBufferPerStream:     64 << 10,
 			MaxReceiveBufferPerConnection: 1 << 20,
 		}
+		t.DialTLSContext = originTLSDialer(t)
 		p = &tunnelPool{transport: t, cancel: cancel}
 		g.https[key] = p
 	}

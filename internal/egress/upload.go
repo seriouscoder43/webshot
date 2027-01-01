@@ -39,11 +39,11 @@ func newUpload(r io.Reader, interrupt func()) *uploadBody {
 func (b *uploadBody) gotConn(info httptrace.GotConnInfo) {
 	b.detach()
 	conn := info.Conn
-	if tc, ok := conn.(*tls.Conn); ok {
-		if tc.ConnectionState().NegotiatedProtocol == "h2" {
-			return
-		}
-		conn = tc.NetConn()
+	switch c := conn.(type) {
+	case *http2Conn:
+		return
+	case *tls.Conn:
+		conn = c.NetConn()
 	}
 	b.stop = context.AfterFunc(conn.(*upstreamConn).life, b.interrupt)
 }
