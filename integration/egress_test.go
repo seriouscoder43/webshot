@@ -225,6 +225,72 @@ func testHTTPSPolicy(t *testing.T, origin string) {
 	}
 }
 
+func TestEgressdPlainHTTPReuse(t *testing.T) {
+	db, c := database(t)
+	c.HTTPSOnly = false
+	var hits, connections atomic.Int64
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	upstream.Start()
+	defer upstream.Close()
+	target := upstream.Listener.Addr().String()
+	proxy := httptest.NewServer(&egress.Gateway{
+		Config: c, DB: db, Instance: "first",
+		Fixtures: map[string]string{"test-target:80": target, "other.test-target:80": target},
+	})
+	defer proxy.Close()
+
+	first, second := gatewayAttempt(t, db), gatewayAttempt(t, db)
+	get := func(a store.Attempt, href string, status int, want int64) {
+		t.Helper()
+		u, _ := url.Parse(proxy.URL)
+		u.User = url.UserPassword(a.Token, "")
+		// Use a fresh browser connection on every request.
+		tr := &http.Transport{Proxy: http.ProxyURL(u)}
+		defer tr.CloseIdleConnections()
+		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+		resp, err := client.Get("http://" + href)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != status || (status == 200 && string(data) != "ok") {
+			t.Fatalf("%s: status=%d, body=%q, err=%v", href, resp.StatusCode, data, err)
+		}
+		if got := connections.Load(); got != want {
+			t.Fatalf("%s: got %d upstream connections, want %d", href, got, want)
+		}
+	}
+	get(first, "test-target/one", 200, 1)
+	get(first, "test-target/two", 200, 1)
+	get(second, "test-target/one", 200, 2)
+	get(first, "other.test-target/one", 200, 3)
+	if err := db.AddPrefix(t.Context(), mustLink(t, "test-target/two"), false); err != nil {
+		t.Fatal(err)
+	}
+	get(first, "test-target/two", 403, 3)
+	if hits.Load() != 4 {
+		t.Fatal("blocked request reached a pooled connection")
+	}
+	for _, tc := range []struct {
+		a    store.Attempt
+		want int64
+	}{{first, 6}, {second, 2}} {
+		a, err := db.Attempt(t.Context(), tc.a.JobID)
+		if err != nil || a.Downloaded != tc.want {
+			t.Fatalf("traffic = %d, want %d, err=%v", a.Downloaded, tc.want, err)
+		}
+	}
+}
+
 func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 	db, c := database(t)
 	c.Crawler.SizeLimitBytes = 1 << 20

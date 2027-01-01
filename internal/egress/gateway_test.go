@@ -5,7 +5,25 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
+
+func TestPlainTransportExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := new(Gateway)
+		a := attempt{deadline: time.Now().Add(time.Minute)}
+		tr := g.plainTransport(a)
+		if tr.MaxIdleConns <= 0 || tr.IdleConnTimeout <= 0 {
+			t.Fatal("idle HTTP connections must be bounded")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if len(g.plain) != 0 {
+			t.Fatal("expired attempt retained its HTTP transport")
+		}
+	})
+}
 
 func TestTunnelHeaderLimits(t *testing.T) {
 	for _, request := range []string{

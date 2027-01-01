@@ -46,6 +46,7 @@ type Gateway struct {
 	Fixtures    map[string]string
 	mu          sync.Mutex
 	connections map[uuid.UUID]int
+	plain       map[uuid.UUID]*http.Transport
 }
 
 type attempt struct {
@@ -287,25 +288,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		<-done
 	}()
 
-	// A CONNECT tunnel serves sequential requests for one authorized origin.
-	// Its idle upstream connection belongs to this tunnel alone.
-	transport := &http.Transport{
-		Proxy:              nil,
-		DialContext:        g.dial,
-		DisableCompression: true,
-		IdleConnTimeout:    10 * time.Second,
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			RootCAs:    g.Roots,
-		},
-		TLSHandshakeTimeout:    5 * time.Second,
-		ResponseHeaderTimeout:  10 * time.Second,
-		MaxResponseHeaderBytes: 65536,
-		ForceAttemptHTTP2:      false,
-	}
-	defer transport.CloseIdleConnections()
-
 	if r.Method == "CONNECT" {
+		// A CONNECT tunnel serves sequential requests for one authorized origin.
+		// Its idle upstream connection belongs to this tunnel alone.
+		transport := g.newTransport()
+		defer transport.CloseIdleConnections()
 		g.connect(ctx, w, r, a, transport)
 		return
 	}
@@ -315,7 +302,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := g.forward(ctx, r, a, transport)
+	resp, err := g.forward(ctx, r, a, g.plainTransport(a))
 	if err != nil {
 		http.Error(w, "fetch blocked", 403)
 		return
@@ -331,6 +318,48 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a:      a,
 		ctx:    ctx,
 	})
+}
+
+func (g *Gateway) newTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:              nil,
+		DialContext:        g.dial,
+		DisableCompression: true,
+		IdleConnTimeout:    10 * time.Second,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    g.Roots,
+		},
+		TLSHandshakeTimeout:    5 * time.Second,
+		ResponseHeaderTimeout:  10 * time.Second,
+		MaxResponseHeaderBytes: 65536,
+		ForceAttemptHTTP2:      false,
+	}
+}
+
+// Each plain HTTP request enters ServeHTTP separately. Pool connections
+// per attempt across those calls, with a bound across all destinations.
+func (g *Gateway) plainTransport(a attempt) *http.Transport {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	id := a.id
+	if t := g.plain[id]; t != nil {
+		return t
+	}
+	if g.plain == nil {
+		g.plain = make(map[uuid.UUID]*http.Transport)
+	}
+	t := g.newTransport()
+	t.MaxIdleConns = 8
+	g.plain[id] = t
+	time.AfterFunc(time.Until(a.deadline), func() {
+		g.mu.Lock()
+		delete(g.plain, id)
+		g.mu.Unlock()
+		t.CloseIdleConnections()
+	})
+	return t
 }
 
 type upstreamError struct {
