@@ -15,12 +15,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/store"
 	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
+	"golang.org/x/net/http/httpguts"
 )
 
 // Gateway authorizes each capture against the shared attempt record and
@@ -47,6 +49,18 @@ type Gateway struct {
 	mu          sync.Mutex
 	connections map[uuid.UUID]int
 	plain       map[uuid.UUID]*http.Transport
+	https       map[tunnelKey]*tunnelPool
+}
+
+type tunnelKey struct {
+	attempt uuid.UUID
+	host    string
+}
+
+type tunnelPool struct {
+	transport *http.Transport
+	cancel    context.CancelFunc
+	tunnels   int
 }
 
 type attempt struct {
@@ -96,43 +110,32 @@ func (g *Gateway) alive(ctx context.Context, a attempt) error {
 	return nil
 }
 
-// charge counts traffic before forwarding it. One conditional update checks
-// authorization and the traffic limit across all concurrent connections.
+// The same failure payload is passed to every charge. Serialize it once.
+var networkLimitResult = sync.OnceValues(func() ([]byte, error) {
+	code, message := capture.PublicFailure(&capture.Failure{Code: "network_limit"})
+	return json.Marshal(capture.Result{ErrorCode: code, Error: message})
+})
+
+// A single update either charges the bytes or revokes the attempt and
+// stores the failure. Stale or unauthorized attempts match no row.
 func (g *Gateway) charge(ctx context.Context, a attempt, n int) error {
-	q := sharedstate.New(g.DB.Shared)
-	charged, err := q.ChargeCaptureTraffic(ctx, sharedstate.ChargeCaptureTrafficParams{
+	result, err := networkLimitResult()
+	if err != nil {
+		return err
+	}
+	revoked, err := sharedstate.New(g.DB.Shared).ChargeCaptureTraffic(ctx, sharedstate.ChargeCaptureTrafficParams{
 		AttemptID:    a.id,
 		GatewayID:    g.Instance,
 		Bytes:        int64(n),
 		TrafficLimit: g.Config.Crawler.SizeLimitBytes * g.Config.Crawler.NetworkRatio,
+		LimitResult:  result,
 	})
 	if err != nil {
 		return err
 	}
-
-	if charged != 1 {
-		// The attempt may have expired. Report a traffic limit failure only
-		// if the token is still valid.
-		if err := g.alive(ctx, a); err != nil {
-			return err
-		}
-
-		failure := &capture.Failure{Code: "network_limit"}
-		code, message := capture.PublicFailure(failure)
-		result, err := json.Marshal(capture.Result{ErrorCode: code, Error: message})
-		if err != nil {
-			return err
-		}
-
-		// Use the same update as webshotd so the traffic limit failure and
-		// token revocation commit together.
-		_, err = q.SubmitCaptureResult(ctx, sharedstate.SubmitCaptureResultParams{
-			AttemptID: a.id,
-			Result:    result,
-		})
-		return errors.Join(failure, err)
+	if revoked {
+		return &capture.Failure{Code: "network_limit"}
 	}
-
 	return nil
 }
 
@@ -289,11 +292,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if r.Method == "CONNECT" {
-		// A CONNECT tunnel serves sequential requests for one authorized origin.
-		// Its idle upstream connection belongs to this tunnel alone.
-		transport := g.newTransport()
-		defer transport.CloseIdleConnections()
-		g.connect(ctx, w, r, a, transport)
+		g.connect(ctx, w, r, a)
 		return
 	}
 
@@ -302,28 +301,96 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := g.forward(ctx, r, a, g.plainTransport(a))
+	rc := http.NewResponseController(w)
+	var upload *uploadBody
+	if r.Body != nil && r.Body != http.NoBody {
+		// The transport may still be sending the upload when the origin
+		// flushes its headers. Leave the body to that single reader.
+		if err := rc.EnableFullDuplex(); err != nil {
+			http.Error(w, "full duplex unavailable", http.StatusInternalServerError)
+			return
+		}
+		upload = newUpload(r.Body, func() { _ = rc.SetReadDeadline(time.Now()) })
+		defer upload.Close()
+	}
+
+	// A revoked attempt may be waiting for either side of the client
+	// socket, even for a GET with no request body.
+	interrupt := sync.OnceFunc(func() {
+		now := time.Now()
+		_ = rc.SetWriteDeadline(now)
+		_ = rc.SetReadDeadline(now)
+	})
+	stopIO := context.AfterFunc(ctx, interrupt)
+	defer func() {
+		// A ResponseController must not outlive the handler.
+		if !stopIO() {
+			interrupt()
+		}
+	}()
+
+	resp, err := g.forward(ctx, r, a, g.plainTransport(a), upload)
+	// An early final response does not imply the request body was consumed.
+	if upload != nil && !upload.eof.Load() {
+		w.Header().Set("Connection", "close")
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			panic(http.ErrAbortHandler)
+		}
 		http.Error(w, "fetch blocked", 403)
 		return
 	}
 
 	defer resp.Body.Close()
 
-	maps.Copy(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, &chargedReader{
-		Reader: resp.Body,
-		g:      g,
-		a:      a,
-		ctx:    ctx,
-	})
+	body := &chargedBody{ReadCloser: resp.Body, g: g, a: a, ctx: ctx}
+	if err := writePlainResponse(w, resp, body); err != nil {
+		// A normal return would finish the chunked message successfully.
+		panic(http.ErrAbortHandler)
+	}
 }
 
-func (g *Gateway) newTransport() *http.Transport {
+// Detach the pool's close callback when the transport retires a connection.
+type upstreamConn struct {
+	net.Conn
+	stop   func() bool
+	life   context.Context
+	cancel context.CancelFunc
+}
+
+func (c *upstreamConn) Close() error {
+	c.stop()
+	c.cancel()
+	return c.Conn.Close()
+}
+
+func (g *Gateway) newTransport(pool context.Context) *http.Transport {
 	return &http.Transport{
-		Proxy:              nil,
-		DialContext:        g.dial,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			// net/http detaches dials from request cancellation for reuse.
+			if err := pool.Err(); err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(pool, cancel)
+			defer stop()
+			conn, err := g.dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+
+			// HTTP/2 sets and clears write deadlines as it makes progress.
+			// Close the socket independently, even during a blocked write.
+			life, retire := context.WithCancel(pool)
+			return &upstreamConn{
+				Conn:   conn,
+				stop:   context.AfterFunc(life, func() { conn.Close() }),
+				life:   life,
+				cancel: retire,
+			}, nil
+		},
 		DisableCompression: true,
 		IdleConnTimeout:    10 * time.Second,
 		TLSClientConfig: &tls.Config{
@@ -331,9 +398,51 @@ func (g *Gateway) newTransport() *http.Transport {
 			RootCAs:    g.Roots,
 		},
 		TLSHandshakeTimeout:    5 * time.Second,
+		ExpectContinueTimeout:  time.Second,
 		ResponseHeaderTimeout:  10 * time.Second,
 		MaxResponseHeaderBytes: 65536,
-		ForceAttemptHTTP2:      false,
+	}
+}
+
+// Chromium sends one request at a time in each tunnel. Share a transport
+// across simultaneous tunnels so they can use separate HTTP/2 streams on
+// one upstream connection. CONNECT only accepts port 443.
+func (g *Gateway) httpsTransport(a attempt, host string) (*http.Transport, func()) {
+	key := tunnelKey{a.id, strings.ToLower(host)}
+	g.mu.Lock()
+	if g.https == nil {
+		g.https = make(map[tunnelKey]*tunnelPool)
+	}
+	p := g.https[key]
+	if p == nil {
+		ctx, cancel := context.WithDeadline(context.Background(), a.deadline)
+		t := g.newTransport(ctx)
+		t.ForceAttemptHTTP2 = true
+		t.HTTP2 = &http.HTTP2Config{
+			WriteByteTimeout: 5 * time.Second,
+			// Bound response data buffered before Chromium's TLS writes
+			// are charged, including concurrent streams on one connection.
+			MaxReceiveBufferPerStream:     64 << 10,
+			MaxReceiveBufferPerConnection: 1 << 20,
+		}
+		p = &tunnelPool{transport: t, cancel: cancel}
+		g.https[key] = p
+	}
+	p.tunnels++
+	g.mu.Unlock()
+
+	return p.transport, func() {
+		g.mu.Lock()
+		p.tunnels--
+		last := p.tunnels == 0
+		if last {
+			delete(g.https, key)
+		}
+		g.mu.Unlock()
+		if last {
+			p.cancel()
+			p.transport.CloseIdleConnections()
+		}
 	}
 }
 
@@ -350,10 +459,12 @@ func (g *Gateway) plainTransport(a attempt) *http.Transport {
 	if g.plain == nil {
 		g.plain = make(map[uuid.UUID]*http.Transport)
 	}
-	t := g.newTransport()
+	ctx, cancel := context.WithCancel(context.Background())
+	t := g.newTransport(ctx)
 	t.MaxIdleConns = 8
 	g.plain[id] = t
 	time.AfterFunc(time.Until(a.deadline), func() {
+		cancel()
 		g.mu.Lock()
 		delete(g.plain, id)
 		g.mu.Unlock()
@@ -371,6 +482,7 @@ func (g *Gateway) forward(
 	r *http.Request,
 	a attempt,
 	t *http.Transport,
+	upload *uploadBody,
 ) (*http.Response, error) {
 	if err := g.alive(ctx, a); err != nil {
 		return nil, err
@@ -388,19 +500,25 @@ func (g *Gateway) forward(
 	u := r.Clone(ctx)
 	u.URL = normalized
 	u.RequestURI = ""
-	u.Header = r.Header.Clone()
 	u.Host = u.URL.Host
 	stripHopHeaders(u.Header)
+	if u.URL.Scheme == "https" {
+		// Connection: close ends only the requesting Chromium tunnel.
+		u.Close = false
+	}
 
 	// Preserve NoBody so the transport can retry a bodyless request if an
 	// idle upstream connection closes just as it is reused.
-	if u.Body != nil && u.Body != http.NoBody {
-		u.Body = io.NopCloser(&chargedReader{
-			Reader: u.Body,
-			g:      g,
-			a:      a,
-			ctx:    ctx,
-		})
+	if upload != nil {
+		u.Body = upload
+		if len(r.TransferEncoding) != 0 || r.Trailer != nil {
+			// ReadRequest fills the original trailer map at EOF.
+			u.Body = withTrailers(upload, &r.Trailer, r.Header)
+			u.Trailer = r.Trailer
+		}
+		u.Body = &chargedBody{ReadCloser: u.Body, g: g, a: a, ctx: ctx}
+		u = u.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: upload.gotConn}))
+		defer upload.detach()
 	}
 
 	resp, err := t.RoundTrip(u)
@@ -413,16 +531,24 @@ func (g *Gateway) forward(
 		return nil, errors.New("protocol upgrade denied")
 	}
 
+	if resp.Trailer != nil || len(resp.TransferEncoding) != 0 || (resp.ProtoMajor == 2 && resp.Body != http.NoBody) {
+		resp.Body = withTrailers(resp.Body, &resp.Trailer, resp.Header)
+	}
 	stripHopHeaders(resp.Header)
 
 	return resp, nil
 }
 
-func stripHopHeaders(h http.Header) {
-	for k := range strings.SplitSeq(h.Get("Connection"), ",") {
-		h.Del(strings.TrimSpace(k))
+func stripConnectionFields(h http.Header, fields []string) {
+	for _, field := range fields {
+		for k := range strings.SplitSeq(field, ",") {
+			h.Del(strings.TrimSpace(k))
+		}
 	}
+}
 
+func stripHopHeaders(h http.Header) {
+	stripConnectionFields(h, h.Values("Connection"))
 	for _, k := range []string{
 		"Connection",
 		"Proxy-Connection",
@@ -438,17 +564,51 @@ func stripHopHeaders(h http.Header) {
 	}
 }
 
-// chargedReader counts request bodies and plain HTTP response bodies in
+// Filter both the initial declaration and the values populated by the
+// final read, including any fields omitted from the declaration.
+type trailerBody struct {
+	io.ReadCloser
+	trailer    http.Header
+	connection []string
+}
+
+func withTrailers(body io.ReadCloser, trailer *http.Header, header http.Header) *trailerBody {
+	if *trailer == nil {
+		*trailer = make(http.Header)
+	}
+	b := &trailerBody{body, *trailer, header.Values("Connection")}
+	b.filter()
+	return b
+}
+
+func (b *trailerBody) filter() {
+	stripConnectionFields(b.trailer, b.connection)
+	for k := range b.trailer {
+		if !httpguts.ValidTrailerHeader(k) || k == "Upgrade" {
+			delete(b.trailer, k)
+		}
+	}
+}
+
+func (b *trailerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.filter()
+	}
+	return n, err
+}
+
+// chargedBody counts request bodies and plain HTTP response bodies in
 // chunks of up to 32 KiB. bufferedConn counts TLS writes for CONNECT.
-type chargedReader struct {
-	io.Reader
+type chargedBody struct {
+	io.ReadCloser
 	g   *Gateway
 	a   attempt
 	ctx context.Context
 }
 
-func (b *chargedReader) Read(p []byte) (int, error) {
-	n, err := b.Reader.Read(p[:min(len(p), 32768)])
+func (b *chargedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p[:min(len(p), 32768)])
 	if n > 0 {
 		if e := b.g.charge(b.ctx, b.a, n); e != nil {
 			return 0, e
@@ -516,7 +676,6 @@ func (g *Gateway) connect(
 	w http.ResponseWriter,
 	r *http.Request,
 	a attempt,
-	t *http.Transport,
 ) {
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil || port != "443" || host == "" {
@@ -547,6 +706,8 @@ func (g *Gateway) connect(
 
 	defer conn.Close()
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	closeOnCancel := context.AfterFunc(ctx, func() {
 		conn.Close()
 	})
@@ -590,7 +751,10 @@ func (g *Gateway) connect(
 		return
 	}
 
-	reader := bufio.NewReaderSize(tlsConn, 65536)
+	t, release := g.httpsTransport(a, host)
+	defer release()
+
+	reader := bufio.NewReaderSize(tlsConn, maxTunnelHeader+1)
 	writer := bufio.NewWriterSize(tlsConn, 32<<10)
 
 	for {
@@ -601,21 +765,36 @@ func (g *Gateway) connect(
 		}
 
 		// Keep every request on the authority established by CONNECT and SNI.
-		if inner.URL.IsAbs() || inner.Method == "CONNECT" || (inner.Host != host && inner.Host != net.JoinHostPort(host, "443")) {
-			inner.Body.Close()
+		if inner.URL.IsAbs() || inner.Method == "CONNECT" ||
+			!strings.EqualFold(strings.TrimSuffix(inner.Host, ":443"), host) {
 			return
 		}
 
 		inner.URL.Scheme = "https"
-		inner.URL.Host = net.JoinHostPort(host, "443")
-		resp, err := g.forward(ctx, inner, a, t)
+		inner.URL.Host = host
+		idle := make(chan struct{})
+		watch := func() { go watchDisconnect(reader, cancel, idle) }
+		var upload *uploadBody
+		if inner.Body != http.NoBody {
+			upload = newUpload(inner.Body, func() { _ = conn.SetReadDeadline(time.Now()) })
+			upload.onEOF = watch
+			if strings.EqualFold(inner.Header.Get("Expect"), "100-continue") {
+				upload.continueTo = tlsConn
+			}
+		} else {
+			watch()
+		}
+		resp, err := g.forward(ctx, inner, a, t, upload)
+		if upload != nil {
+			// Suppress a late 100 after the origin has sent a final response.
+			upload.start.Do(func() {})
+		}
 		if err != nil {
-			inner.Body.Close()
-
 			if _, ok := errors.AsType[upstreamError](err); ok {
 				return
 			}
 
+			// Do not drain a denied upload. The client may be waiting for 100.
 			_, _ = io.WriteString(
 				tlsConn,
 				"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -624,13 +803,31 @@ func (g *Gateway) connect(
 			return
 		}
 
-		resp.Close = inner.Close
+		resp.Close = inner.Close || (upload != nil && !upload.eof.Load())
 		err = writeResponse(writer, resp)
-		resp.Body.Close()
-		inner.Body.Close()
-		if err != nil || inner.Close {
+		if err != nil || resp.Close {
 			return
 		}
+
+		// Interrupt the peek and reclaim the reader before parsing the
+		// next request. Any pipelined bytes remain in its buffer.
+		if conn.SetReadDeadline(time.Now()) != nil {
+			return
+		}
+		<-idle
+		if ctx.Err() != nil || conn.SetReadDeadline(a.deadline) != nil {
+			return
+		}
+	}
+}
+
+// After hijacking, watch for EOF once the current body has been read.
+// Peek keeps reading through pipelined requests until the response is
+// sent. Close a tunnel that queues more than one header buffer.
+func watchDisconnect(reader *bufio.Reader, cancel context.CancelFunc, done chan<- struct{}) {
+	defer close(done)
+	if _, err := reader.Peek(reader.Size()); !errors.Is(err, os.ErrDeadlineExceeded) {
+		cancel()
 	}
 }
 
@@ -653,8 +850,16 @@ func (c *bufferedConn) Write(p []byte) (int, error) {
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) {
-	return c.r.Read(p)
+	if c.r.Buffered() != 0 {
+		return c.r.Read(p)
+	}
+	// Once the CONNECT read-ahead is gone, read the hijacked socket
+	// directly. The server reader cancels the request on any timeout,
+	// including the one used to stop a disconnect check.
+	return c.Conn.Read(p)
 }
+
+const maxTunnelHeader = 64 << 10
 
 // Bound the next request header before parsing it, retaining the same buffer for
 // its body and subsequent requests. This also preserves pipelined TLS bytes.
@@ -666,14 +871,14 @@ func readRequest(r *bufio.Reader) (*http.Request, error) {
 		}
 
 		if end := bytes.Index(buffered, []byte("\r\n\r\n")); end >= 0 {
-			if end+4 > 65536 {
+			if end+4 > maxTunnelHeader {
 				return nil, errors.New("proxy headers too large")
 			}
 
 			return http.ReadRequest(r)
 		}
 
-		if len(buffered) >= 65536 {
+		if len(buffered) >= maxTunnelHeader {
 			return nil, errors.New("proxy headers too large")
 		}
 

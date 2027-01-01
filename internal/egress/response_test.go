@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -76,6 +78,12 @@ type bodyReadFunc func([]byte) (int, error)
 func (f bodyReadFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestWriteResponseStreams(t *testing.T) {
+	for _, protocol := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		t.Run(protocol, func(t *testing.T) { testWriteResponseStreams(t, protocol) })
+	}
+}
+
+func testWriteResponseStreams(t *testing.T, protocol string) {
 	var dst responseWrites
 	reads := 0
 	body := bodyReadFunc(func(p []byte) (int, error) {
@@ -94,15 +102,131 @@ func TestWriteResponseStreams(t *testing.T) {
 		}
 	})
 	r := &http.Response{
-		ProtoMajor: 1, ProtoMinor: 1, StatusCode: 200,
+		Request: &http.Request{Method: "GET"}, StatusCode: 200,
 		Header: http.Header{"Content-Type": {"text/plain"}},
-		Body:   io.NopCloser(body), ContentLength: -1, TransferEncoding: []string{"chunked"},
+		Body:   io.NopCloser(body), ContentLength: -1,
+	}
+	r.ProtoMajor, r.ProtoMinor, _ = http.ParseHTTPVersion(protocol)
+	if r.ProtoMajor == 1 {
+		r.TransferEncoding = []string{"chunked"}
 	}
 	if err := writeResponse(bufio.NewWriter(&dst), r); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(dst.String(), "4\r\npart\r\n0\r\n\r\n") {
-		t.Fatal("missing final chunk")
+	if !strings.HasPrefix(dst.String(), "HTTP/1.1 200 OK\r\n") || !strings.HasSuffix(dst.String(), "4\r\npart\r\n0\r\n\r\n") {
+		t.Fatalf("incorrect framing: %q", dst.String())
+	}
+}
+
+func TestResponseFraming(t *testing.T) {
+	for _, protocol := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		t.Run(protocol, func(t *testing.T) { testResponseFraming(t, protocol) })
+	}
+}
+
+func testResponseFraming(t *testing.T, protocol string) {
+	for _, tc := range []struct {
+		method string
+		status int
+		length int64
+		body   string
+		close  bool
+	}{
+		{"GET", 200, 5, "hello", false},
+		{"GET", 200, 0, "", false},
+		{"HEAD", 200, 42, "", false},
+		{"HEAD", 200, -1, "", false},
+		{"POST", 204, 0, "", true},
+		{"GET", 304, -1, "", false},
+		{"GET", 304, 42, "", false},
+	} {
+		req := &http.Request{Method: tc.method}
+		r := &http.Response{
+			StatusCode: tc.status, Request: req, ContentLength: tc.length, Close: tc.close,
+			Header: http.Header{"Set-Cookie": {"a=1", "b=2"}},
+			Body:   io.NopCloser(strings.NewReader(tc.body)),
+		}
+		r.ProtoMajor, r.ProtoMinor, _ = http.ParseHTTPVersion(protocol)
+		if tc.length == 0 {
+			r.Body = http.NoBody
+		}
+		if r.ProtoMajor == 1 && tc.status == 304 && tc.length < 0 {
+			r.TransferEncoding = []string{"chunked"}
+		}
+		length := ""
+		if tc.length >= 0 {
+			length = strconv.FormatInt(tc.length, 10)
+			r.Header.Set("Content-Length", length)
+		}
+		var transfer []string
+		if r.ProtoMajor == 2 && tc.body != "" {
+			transfer = []string{"chunked"}
+			length = ""
+		} else if tc.status == http.StatusNoContent {
+			length = ""
+		}
+		var dst bytes.Buffer
+		if err := writeResponse(bufio.NewWriter(&dst), r); err != nil {
+			t.Fatal(err)
+		}
+		dst.WriteString("next")
+		reader := bufio.NewReader(&dst)
+		got, err := http.ReadResponse(reader, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(got.Body)
+		got.Body.Close()
+		if err != nil || string(body) != tc.body || got.Proto != "HTTP/1.1" || got.StatusCode != tc.status ||
+			got.Close != tc.close || !slices.Equal(got.TransferEncoding, transfer) || len(got.Header.Values("Set-Cookie")) != 2 {
+			t.Fatalf("%+v: response %+v body %q, err=%v", tc, got, body, err)
+		}
+		if value := got.Header.Get("Content-Length"); value != length {
+			t.Fatalf("%+v: Content-Length %q, want %q", tc, value, length)
+		}
+		if remaining, _ := io.ReadAll(reader); string(remaining) != "next" {
+			t.Fatalf("%+v: lost message boundary: %q", tc, remaining)
+		}
+	}
+}
+
+func TestHTTP2TrailersUseChunkedFraming(t *testing.T) {
+	r := &http.Response{
+		ProtoMajor: 2, StatusCode: 200, Request: &http.Request{Method: "GET"}, ContentLength: 2,
+		Header:  http.Header{"Content-Length": {"2"}},
+		Trailer: http.Header{"X-Complete": {"yes"}},
+		Body:    io.NopCloser(strings.NewReader("ok")),
+	}
+	var dst bytes.Buffer
+	if err := writeResponse(bufio.NewWriter(&dst), r); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(dst.String(), "Content-Length:") ||
+		!strings.Contains(dst.String(), "Transfer-Encoding: chunked\r\n") ||
+		!strings.HasSuffix(dst.String(), "2\r\nok\r\n0\r\nX-Complete: yes\r\n\r\n") {
+		t.Fatalf("incorrect trailer framing: %q", dst.String())
+	}
+}
+
+func TestHTTP2EmptyStreamFlushesBeforeTrailers(t *testing.T) {
+	var dst bytes.Buffer
+	r := &http.Response{
+		ProtoMajor: 2, StatusCode: 200, ContentLength: 0,
+		Header: http.Header{"Content-Length": {"0"}}, Trailer: http.Header{"X-Done": nil},
+	}
+	r.Body = io.NopCloser(bodyReadFunc(func([]byte) (int, error) {
+		if !strings.HasSuffix(dst.String(), "\r\n\r\n") {
+			t.Fatal("waiting for trailers before sending headers")
+		}
+		r.Trailer.Set("X-Done", "done")
+		return 0, io.EOF
+	}))
+	if err := writeResponse(bufio.NewWriter(&dst), r); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(dst.String(), "Content-Length:") ||
+		!strings.HasSuffix(dst.String(), "\r\n\r\n0\r\nX-Done: done\r\n\r\n") {
+		t.Fatalf("incorrect trailer framing: %q", dst.String())
 	}
 }
 

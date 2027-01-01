@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"math/big"
@@ -16,16 +17,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/seriouscoder43/webshot/internal/capture"
 	"github.com/seriouscoder43/webshot/internal/egress"
 	"github.com/seriouscoder43/webshot/internal/link"
 	"github.com/seriouscoder43/webshot/internal/remote"
 	"github.com/seriouscoder43/webshot/internal/store"
+	"github.com/seriouscoder43/webshot/internal/store/sharedstate"
 )
 
 func gatewayCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
@@ -37,7 +42,7 @@ func gatewayCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 
 	cert := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		DNSNames:              []string{"test-target"},
+		DNSNames:              []string{"test-target", "other.test-target"},
 		NotBefore:             time.Now().Add(-time.Minute),
 		NotAfter:              time.Now().Add(time.Hour),
 		IsCA:                  true,
@@ -227,6 +232,150 @@ func testHTTPSPolicy(t *testing.T, origin string) {
 	}
 }
 
+func TestEgressdHTTP2Multiplexing(t *testing.T) {
+	db, c := database(t)
+	ca, roots := gatewayCertificate(t)
+	stream, release := context.WithCancel(t.Context())
+	canceled := make(chan struct{})
+	var hits atomic.Int64
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.ProtoMajor != 2 || r.TLS.NegotiatedProtocol != "h2" || r.TLS.ServerName != r.Host ||
+			r.Header.Get("Proxy-Authorization") != "" {
+			t.Errorf("unexpected upstream request: %s %s, TLS %s %s", r.Proto, r.Host, r.TLS.ServerName, r.TLS.NegotiatedProtocol)
+		}
+		w.Header().Set("X-Connection", r.RemoteAddr)
+		switch r.URL.Path {
+		case "/stream":
+			w.Header().Set("Trailer", "X-Complete")
+			io.WriteString(w, "first")
+			w.(http.Flusher).Flush()
+			select {
+			case <-stream.Done():
+				io.WriteString(w, "last")
+				w.Header().Set("X-Complete", "yes")
+			case <-r.Context().Done():
+			}
+		case "/pending":
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				close(canceled)
+			case <-stream.Done():
+			}
+		case "/redirect":
+			http.Redirect(w, r, "/resource", http.StatusFound)
+		case "/post":
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.Method != "POST" || string(body) != "payload" {
+				t.Errorf("unexpected upload: %s %q %v", r.Method, body, err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			io.WriteString(w, "ok")
+		}
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{ca}}
+	upstream.StartTLS()
+	defer upstream.Close()
+	defer release()
+	target := upstream.Listener.Addr().String()
+	proxy := httptest.NewServer(&egress.Gateway{
+		Config: c, DB: db, CA: ca, Roots: roots, Instance: "test",
+		Fixtures: map[string]string{"test-target:443": target, "other.test-target:443": target},
+	})
+	defer proxy.Close()
+	client := func(a store.Attempt) *http.Client {
+		u, _ := url.Parse(proxy.URL)
+		u.User = url.UserPassword(a.Token, "")
+		tr := &http.Transport{
+			Proxy:             http.ProxyURL(u),
+			TLSClientConfig:   &tls.Config{RootCAs: roots},
+			ForceAttemptHTTP2: true,
+		}
+		t.Cleanup(tr.CloseIdleConnections)
+		return &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	}
+
+	a := gatewayAttempt(t, db)
+	first, second := client(a), client(a)
+	resp, err := first.Get("https://test-target/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	conn := resp.Header.Get("X-Connection")
+	buf := make([]byte, 5)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != "first" || conn == "" || resp.Proto != "HTTP/1.1" {
+		t.Fatalf("stream did not start: %q, %v, %v", buf, resp, err)
+	}
+
+	// The first stream remains open while another tunnel sends a POST
+	// and closes. A new tunnel should still use the same HTTP/2 connection.
+	req, err := http.NewRequest("POST", "https://test-target/post", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Close = true
+	post, err := second.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post.Body.Close()
+	if post.StatusCode != 204 || post.Header.Get("X-Connection") != conn || post.Proto != "HTTP/1.1" {
+		t.Fatalf("POST did not share the upstream connection: %v", post)
+	}
+
+	get := func(path string, status int, shared bool) {
+		t.Helper()
+		r, err := second.Get("https://" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || r.StatusCode != status || r.Proto != "HTTP/1.1" ||
+			(r.Header.Get("X-Connection") == conn) != shared || (status == 200 && string(b) != "ok") {
+			t.Fatalf("%s: response %v, body %q, err=%v", path, r, b, err)
+		}
+	}
+	get("test-target/redirect", 200, true)
+	get("other.test-target/resource", 200, false)
+
+	// Revoking another attempt at the same origin must leave /stream intact.
+	other := gatewayAttempt(t, db)
+	pending, err := client(other).Get("https://test-target/pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pending.Body.Close()
+	if id := pending.Header.Get("X-Connection"); id == "" || id == conn {
+		t.Fatal("expected a separate upstream connection for the second attempt")
+	}
+	if err := db.Revoke(t.Context(), other.JobID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("revocation did not cancel the HTTP/2 stream")
+	}
+
+	if err := db.AddPrefix(t.Context(), mustLink(t, "test-target/resource"), false); err != nil {
+		t.Fatal(err)
+	}
+	get("test-target/resource", 403, false)
+	if hits.Load() != 6 {
+		t.Fatalf("unexpected upstream request count: %d", hits.Load())
+	}
+	release()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "last" || resp.Trailer.Get("X-Complete") != "yes" {
+		t.Fatalf("interrupted stream: %q, trailers %v, err=%v", body, resp.Trailer, err)
+	}
+}
+
 func TestEgressdPlainHTTPReuse(t *testing.T) {
 	db, c := database(t)
 	c.HTTPSOnly = false
@@ -289,6 +438,40 @@ func TestEgressdPlainHTTPReuse(t *testing.T) {
 		a, err := db.Attempt(t.Context(), tc.a.JobID)
 		if err != nil || a.Downloaded != tc.want {
 			t.Fatalf("traffic = %d, want %d, err=%v", a.Downloaded, tc.want, err)
+		}
+	}
+}
+
+func TestEgressdTrafficGrants(t *testing.T) {
+	db, _ := database(t)
+	a := gatewayAttempt(t, db)
+	ctx := t.Context()
+	grants, err := os.ReadFile("../deploy/postgres/egress-grants.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Shared.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	for _, stmt := range []string{"create role webshot_egress", string(grants), "set local role webshot_egress"} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := sharedstate.New(tx)
+	if _, err := q.BindCaptureGateway(ctx, sharedstate.BindCaptureGatewayParams{
+		GatewayID: "test", Token: a.Token,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, wantRevoked := range []bool{false, true} {
+		revoked, err := q.ChargeCaptureTraffic(ctx, sharedstate.ChargeCaptureTrafficParams{
+			Bytes: 1, TrafficLimit: 1, AttemptID: a.AttemptID, GatewayID: "test", LimitResult: []byte("limit"),
+		})
+		if err != nil || revoked != wantRevoked {
+			t.Fatalf("revoked=%t, want %t, err=%v", revoked, wantRevoked, err)
 		}
 	}
 }
@@ -356,6 +539,93 @@ func TestEgressdConcurrentTrafficLimit(t *testing.T) {
 	}
 }
 
+// Stop egressd as soon as PostgreSQL has decided the first charge, before
+// the caller can do another query or observe request cancellation.
+type chargeBarrier struct {
+	decided chan struct{}
+	resume  chan struct{}
+}
+
+func (b *chargeBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(q.SQL, "-- name: ChargeCaptureTraffic ") {
+		return context.WithValue(ctx, b, true)
+	}
+	return ctx
+}
+
+func (b *chargeBarrier) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(b) != nil {
+		close(b.decided)
+		<-b.resume
+	}
+}
+
+func TestEgressdLimitRevokesBeforeReturning(t *testing.T) {
+	db, c := database(t)
+	c.HTTPSOnly = false
+	c.Crawler.SizeLimitBytes = 1
+	c.Crawler.NetworkRatio = 1
+	a := gatewayAttempt(t, db)
+	barrier := &chargeBarrier{make(chan struct{}), make(chan struct{})}
+	cfg := db.Shared.Config()
+	cfg.ConnConfig.Tracer = barrier
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "over budget")
+	}))
+	defer origin.Close()
+	g := &egress.Gateway{
+		Config: c, DB: &store.Store{Shared: pool}, Instance: "test",
+		Fixtures: map[string]string{"test-target:80": origin.Listener.Addr().String()},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	defer proxy.Close()
+	defer close(barrier.resume)
+	u, _ := url.Parse(proxy.URL)
+	u.User = url.UserPassword(a.Token, "")
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}, Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get("http://test-target/asset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	select {
+	case <-barrier.decided:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy did not charge the response")
+	}
+	cancel()
+
+	// A worker can already have passed authorization before the refusal.
+	// Exercise its final database write directly on another connection.
+	n, err := sharedstate.New(db.Shared).SubmitCaptureResult(t.Context(), sharedstate.SubmitCaptureResultParams{
+		AttemptID: a.AttemptID, Result: []byte("late result"),
+	})
+	if err != nil || n != 0 {
+		t.Fatalf("worker saved %d results after a refused charge: %v", n, err)
+	}
+	saved, err := db.AttemptWithResult(t.Context(), a.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result capture.Result
+	if err := json.Unmarshal(saved.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !saved.Revoked || saved.Downloaded != 0 || result.ErrorCode != "network_limit" {
+		t.Fatalf("revoked=%t bytes=%d result=%q", saved.Revoked, saved.Downloaded, result.ErrorCode)
+	}
+}
+
 type countingProxyConn struct {
 	net.Conn
 	received *atomic.Int64
@@ -368,6 +638,11 @@ func (c countingProxyConn) Read(p []byte) (int, error) {
 }
 
 func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
+	t.Run("HTTP1", func(t *testing.T) { testTrafficLimitAndInstanceID(t, false) })
+	t.Run("HTTP2", func(t *testing.T) { testTrafficLimitAndInstanceID(t, true) })
+}
+
+func testTrafficLimitAndInstanceID(t *testing.T, http2 bool) {
 	db, c := database(t)
 	const limit = 2 << 20
 	c.Crawler.SizeLimitBytes = limit
@@ -376,10 +651,14 @@ func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 	up := httptest.NewUnstartedServer(
 		http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
+				if (r.ProtoMajor == 2) != http2 {
+					t.Errorf("unexpected upstream protocol: %s", r.Proto)
+				}
 				_, _ = io.WriteString(w, strings.Repeat("a", limit+1))
 			},
 		),
 	)
+	up.EnableHTTP2 = http2
 	up.TLS = &tls.Config{Certificates: []tls.Certificate{ca}}
 	up.StartTLS()
 	defer up.Close()

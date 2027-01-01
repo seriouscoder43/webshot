@@ -11,30 +11,40 @@ import (
 	"uuid"
 )
 
-const chargeCaptureTraffic = `-- name: ChargeCaptureTraffic :execrows
-update capture_attempt set downloaded = downloaded + $1::bigint
+const chargeCaptureTraffic = `-- name: ChargeCaptureTraffic :one
+update capture_attempt set
+    downloaded = case
+        when downloaded + $1::bigint <= $2::bigint then downloaded + $1::bigint
+        else downloaded
+    end,
+    revoked = downloaded + $1::bigint > $2::bigint,
+    result = case when downloaded + $1::bigint > $2::bigint then $3::bytea end,
+    result_submitted_at = case when downloaded + $1::bigint > $2::bigint then clock_timestamp() end
 where
-    attempt_id = $2 and gateway_id = $3::text
-    and not revoked and reserved and deadline > now()
-    and downloaded + $1::bigint <= $4::bigint
+    attempt_id = $4 and gateway_id = $5::text
+    and result is null and not revoked and reserved and deadline > clock_timestamp()
+returning revoked
 `
 
 type ChargeCaptureTrafficParams struct {
 	Bytes        int64
+	TrafficLimit int64
+	LimitResult  []byte
 	AttemptID    uuid.UUID
 	GatewayID    string
-	TrafficLimit int64
 }
 
-func (q *Queries) ChargeCaptureTraffic(ctx context.Context, arg ChargeCaptureTrafficParams) (int64, error) {
-	result, err := q.db.Exec(ctx, chargeCaptureTraffic,
+// Compete with worker submissions on the same row. A refused write
+// consumes no bytes and commits the failure together with revocation.
+func (q *Queries) ChargeCaptureTraffic(ctx context.Context, arg ChargeCaptureTrafficParams) (bool, error) {
+	row := q.db.QueryRow(ctx, chargeCaptureTraffic,
 		arg.Bytes,
+		arg.TrafficLimit,
+		arg.LimitResult,
 		arg.AttemptID,
 		arg.GatewayID,
-		arg.TrafficLimit,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var revoked bool
+	err := row.Scan(&revoked)
+	return revoked, err
 }

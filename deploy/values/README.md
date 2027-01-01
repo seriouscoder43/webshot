@@ -33,14 +33,10 @@ only to shared state. Its role must own no tables or schemas. After
 migration, apply the grants in `deploy/postgres/egress-grants.sql` as
 the shared database owner. The example uses the login role `webshot_egress`.
 
-Additional grant required. The example omits `result_submitted_at`.
+Every traffic charge needs permission to update `result_submitted_at`.
 When traffic exceeds the limit, `egressd` records the failure, submission
-time and token revocation together. Include the following permission
-alongside the example grants.
-
-```sql
-grant update (result_submitted_at) on capture_attempt to webshot_egress;
-```
+time and token revocation in the same update. Reapply the grants if
+the role lacks that permission.
 
 Restart the affected Deployments when rotating database credentials.
 Updating a mounted Secret leaves existing connection pools open.
