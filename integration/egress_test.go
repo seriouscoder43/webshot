@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -355,15 +356,27 @@ func TestEgressdConcurrentTrafficLimit(t *testing.T) {
 	}
 }
 
+type countingProxyConn struct {
+	net.Conn
+	received *atomic.Int64
+}
+
+func (c countingProxyConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.received.Add(int64(n))
+	return n, err
+}
+
 func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 	db, c := database(t)
-	c.Crawler.SizeLimitBytes = 1 << 20
+	const limit = 2 << 20
+	c.Crawler.SizeLimitBytes = limit
 	c.Crawler.NetworkRatio = 1
 	ca, roots := gatewayCertificate(t)
 	up := httptest.NewUnstartedServer(
 		http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.WriteString(w, strings.Repeat("a", 2<<20))
+				_, _ = io.WriteString(w, strings.Repeat("a", limit+1))
 			},
 		),
 	)
@@ -385,9 +398,17 @@ func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 	a := gatewayAttempt(t, db)
 	u, _ := url.Parse(server.URL)
 	u.User = url.UserPassword(a.Token, "")
+	var received atomic.Int64
 	tr := &http.Transport{
 		Proxy:           http.ProxyURL(u),
 		TLSClientConfig: &tls.Config{RootCAs: roots},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return countingProxyConn{conn, &received}, nil
+		},
 	}
 	defer tr.CloseIdleConnections()
 
@@ -402,7 +423,7 @@ func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 
 	b, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if err == nil || len(b) > 1<<20 {
+	if err == nil || len(b) > limit {
 		t.Fatalf("budget not enforced: %d, %v", len(b), err)
 	}
 
@@ -411,8 +432,12 @@ func TestEgressdTrafficLimitAndInstanceID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if a.Downloaded > 1<<20 || !a.Revoked {
-		t.Fatalf("invalid terminal budget: %+v", a)
+	// Only the plaintext CONNECT reply precedes accounting. Count the
+	// handshake, TLS framing, HTTP headers and body up to the refused write.
+	const connected = "HTTP/1.1 200 Connection Established\r\n\r\n"
+	wire := received.Load() - int64(len(connected))
+	if wire != a.Downloaded || wire > limit || wire*100 < limit*99 || !a.Revoked {
+		t.Fatalf("received %d TLS bytes, charged %d, revoked %t", wire, a.Downloaded, a.Revoked)
 	}
 
 	l, err := link.Parse(a.Link)
