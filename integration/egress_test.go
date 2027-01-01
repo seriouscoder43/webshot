@@ -103,12 +103,15 @@ func testHTTPSPolicy(t *testing.T, origin string) {
 	db, c := database(t)
 	ca, roots := gatewayCertificate(t)
 	const resource = "/img//logo.svg?next=//"
-	var hits atomic.Int64
+	var hits, connections atomic.Int64
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(
 		w http.ResponseWriter,
 		r *http.Request,
 	) {
 		hits.Add(1)
+		if r.URL.Path == "/close" {
+			w.Header().Set("Connection", "close")
+		}
 		if r.URL.Path == "/redirect" {
 			w.Header().Set("Location", "https://test-target"+resource)
 			w.WriteHeader(http.StatusFound)
@@ -123,6 +126,11 @@ func testHTTPSPolicy(t *testing.T, origin string) {
 		t.Fatal(err)
 	}
 	upstream.Listener = listener
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
 	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{ca}}
 	upstream.StartTLS()
 	defer upstream.Close()
@@ -173,6 +181,8 @@ func testHTTPSPolicy(t *testing.T, origin string) {
 		{"/img///denied.svg", 403, 1, ""},
 		{resource, 200, 2, "/img/logo.svg?next=//"},
 		{"/redirect", 200, 4, "/img/logo.svg?next=//"},
+		{"/close", 200, 5, "/close"},
+		{"/again", 200, 6, "/again"},
 	} {
 		r, err := client.Get("https://test-target" + tc.path)
 		if err != nil {
@@ -195,6 +205,12 @@ func testHTTPSPolicy(t *testing.T, origin string) {
 		}
 	}
 
+	// A denied path closes the first tunnel. The next tunnel reuses its
+	// upstream connection through the redirect until the origin closes it.
+	if got := connections.Load(); got != 3 {
+		t.Fatalf("got %d upstream connections for %d requests, want 3", got, hits.Load())
+	}
+
 	if err := db.Revoke(t.Context(), a.JobID); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +220,7 @@ func testHTTPSPolicy(t *testing.T, origin string) {
 		t.Fatal("egressd accepted a revoked attempt token")
 	}
 
-	if hits.Load() != 4 {
+	if hits.Load() != 6 {
 		t.Fatal("revoked capture reached upstream")
 	}
 }

@@ -287,11 +287,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		<-done
 	}()
 
+	// A CONNECT tunnel serves sequential requests for one authorized origin.
+	// Its idle upstream connection belongs to this tunnel alone.
 	transport := &http.Transport{
 		Proxy:              nil,
 		DialContext:        g.dial,
 		DisableCompression: true,
-		DisableKeepAlives:  true,
+		IdleConnTimeout:    10 * time.Second,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			RootCAs:    g.Roots,
@@ -361,7 +363,9 @@ func (g *Gateway) forward(
 	u.Host = u.URL.Host
 	stripHopHeaders(u.Header)
 
-	if u.Body != nil {
+	// Preserve NoBody so the transport can retry a bodyless request if an
+	// idle upstream connection closes just as it is reused.
+	if u.Body != nil && u.Body != http.NoBody {
 		u.Body = io.NopCloser(&chargedReader{
 			Reader: u.Body,
 			g:      g,
