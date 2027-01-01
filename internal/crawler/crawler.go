@@ -295,9 +295,6 @@ func (r *collection) collect(
 
 		navigate <- err
 	}()
-	// Fetch can pause a request before Network announces it. Keep the
-	// approved URL until then. An empty target denotes a blocked request.
-	pendingTargets := map[requestKey]string{}
 	var load pageLoad
 	var totalBody int64
 
@@ -393,14 +390,14 @@ func (r *collection) collect(
 						// This is a response-stage pause. Preserve the network error.
 						return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
 					}
+					key := requestKey{m.Session, e.NetworkID}
 					if e.ResponseStatusCode != 0 {
-						key := requestKey{m.Session, e.NetworkID}
-						q := requests.active[key]
+						q := requests.paused(key)
 						if q != nil && (e.ResponseStatusCode < 300 || e.ResponseStatusCode >= 400) {
 							// Fetch.getResponseBody waits for EOF. Event streams can
 							// remain open for the entire lifetime of the document.
 							if !q.main && eventStream(e) {
-								requests.take(key)
+								requests.skipStream(key)
 								return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
 							}
 							var body []byte
@@ -432,10 +429,7 @@ func (r *collection) collect(
 							// Fetch has the whole body even if the page never reads
 							// its response stream. Keep the entry for late Network
 							// metadata without waiting for loadingFinished.
-							requests.stopWaiting(q)
-							if q.poll != "" {
-								requests.polled[q.poll] = true
-							}
+							requests.complete(q)
 						}
 
 						return fetch.ContinueRequest(e.RequestID).Do(eventCtx)
@@ -447,30 +441,16 @@ func (r *collection) collect(
 					replyCtx, cancelReply := command(m.Session)
 					defer cancelReply()
 
+					main := e.FrameID == frame && e.ResourceType == network.ResourceTypeDocument
+					requests.intercept(key, e.Request, targetURL, main)
 					if lookupErr == nil && rejection == nil {
 						resume := fetch.ContinueRequest(e.RequestID).WithInterceptResponse(true)
 						if targetURL != e.Request.URL {
-							// Chromium reports the original URL in response events
-							// even when Fetch overrides the destination.
-							key := requestKey{m.Session, e.NetworkID}
-							if q := requests.active[key]; q != nil && q.response.URL == e.Request.URL {
-								q.response.URL = targetURL
-							} else if e.NetworkID != "" {
-								pendingTargets[key] = targetURL
-							}
 							resume = resume.WithURL(targetURL)
 						}
 						return resume.Do(replyCtx)
 					}
 
-					// Ignore Network events for requests that never reached the site.
-					if e.NetworkID != "" {
-						key := requestKey{m.Session, e.NetworkID}
-						pendingTargets[key] = ""
-						requests.take(key)
-					}
-
-					main := e.FrameID == frame && e.ResourceType == network.ResourceTypeDocument
 					if lookupErr != nil {
 						if err := fetch.FailRequest(
 							e.RequestID,
@@ -526,14 +506,6 @@ func (r *collection) collect(
 						return nil
 					}
 					key := requestKey{owner, e.RequestID}
-					requestURL := e.Request.URL
-					if target, ok := pendingTargets[key]; ok {
-						delete(pendingTargets, key)
-						if target == "" {
-							return nil
-						}
-						requestURL = target
-					}
 					if len(e.Request.URL) > r.Config.URLBytesMax {
 						return &capture.Failure{Code: "url_limit"}
 					}
@@ -548,20 +520,18 @@ func (r *collection) collect(
 							out.Resources = append(out.Resources, prev.response)
 						}
 					}
-					at := time.Now().UTC()
-					if e.WallTime != nil {
-						at = time.Time(*e.WallTime)
+					q := requests.announced(key, e.Request.URL)
+					if q == nil {
+						return nil
 					}
-					q := &requestState{
-						networkSession: m.Session,
-						frame:          e.FrameID,
-						main:           m.Session == mainSession && e.FrameID == frame && e.Type == network.ResourceTypeDocument,
-						response: archive.Response{
-							URL:          requestURL,
-							Method:       e.Request.Method,
-							Time:         at,
-							ResourceType: string(e.Type),
-						},
+					q.networkSession = m.Session
+					q.frame = e.FrameID
+					q.main = m.Session == mainSession && e.FrameID == frame && e.Type == network.ResourceTypeDocument
+					q.response.Method = e.Request.Method
+					q.response.ResourceType = string(e.Type)
+					q.response.Time = time.Now().UTC()
+					if e.WallTime != nil {
+						q.response.Time = time.Time(*e.WallTime)
 					}
 					if q.main {
 						load = pageLoad{loader: e.LoaderID}
